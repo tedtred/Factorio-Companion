@@ -1,0 +1,31 @@
+name: Extended Headless
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 5 * * *"
+
+jobs:
+  recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: docker pull factoriotools/factorio:2.0.77
+      - name: Exercise service and save recovery
+        run: python scripts/run_headless_60spm.py --science logistic --timeout 600
+      - name: Exercise conflicts, rollback, obstruction, and cancellation
+        run: python scripts/run_headless_extended.py --timeout 240
+      - name: Build, charge, and launch under one recovered mission grant
+        run: python scripts/run_headless_rocket_endgame.py --timeout 600
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: extended-headless
+          path: |
+            artifacts/headless-logistic-60spm
+            artifacts/headless-extended
+            artifacts/headless-rocket-endgame

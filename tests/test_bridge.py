@@ -1,0 +1,208 @@
+import json
+import unittest
+
+from factorio_companion.bridge import FactorioBridge, _extract_json_object
+from factorio_companion.copilot_models import (
+    MissionEnvelope,
+    MissionSpec,
+    MissionStage,
+    MissionState,
+    GoalSpec,
+    PlanRevision,
+)
+from factorio_companion.models import BuildPlan, EntityGhost, Position
+from factorio_companion.tasks import CompanionTask, TaskStatus, TaskStep, StepType
+
+
+class FakeRcon:
+    def __init__(self):
+        self.commands = []
+
+    def execute(self, command: str) -> str:
+        self.commands.append(command)
+        return '{"ok":true,"events":[]}'
+
+
+class BridgeTests(unittest.TestCase):
+    def test_extracts_json_from_noisy_output(self):
+        self.assertEqual(_extract_json_object("log line\n{\"ok\":true,\"value\":3}\n"), {"ok": True, "value": 3})
+
+    def test_bridge_includes_secret_and_compact_json(self):
+        rcon = FakeRcon()
+        bridge = FactorioBridge(rcon, secret="secret")
+        self.assertEqual(bridge.poll(), [])
+        self.assertTrue(rcon.commands[0].startswith("/fcbridge "))
+        payload = json.loads(rcon.commands[0].removeprefix("/fcbridge "))
+        self.assertEqual(payload["secret"], "secret")
+        self.assertEqual(payload["action"], "poll")
+        self.assertEqual(payload["version"], 2)
+        self.assertTrue(payload["request_id"].startswith("py-"))
+
+    def test_propose_serializes_plan(self):
+        class PlanRcon(FakeRcon):
+            def execute(self, command: str) -> str:
+                self.commands.append(command)
+                return '{"ok":true,"plan":{"status":"pending_approval"}}'
+
+        plan = BuildPlan(
+            id="fc-blue-1",
+            title="Test",
+            summary="summary",
+            target_player=1,
+            force="player",
+            surface="nauvis",
+            anchor=Position(0, 0),
+            entity_ghosts=[EntityGhost("assembling-machine-1", Position(1, 2))],
+        )
+        rcon = PlanRcon()
+        bridge = FactorioBridge(rcon)
+        self.assertEqual(bridge.propose(plan)["plan"]["status"], "pending_approval")
+        payload = json.loads(rcon.commands[0].removeprefix("/fcbridge "))
+        self.assertEqual(payload["plan"]["entity_ghosts"][0]["name"], "assembling-machine-1")
+
+    def test_upsert_task_serializes_task(self):
+        class TaskRcon(FakeRcon):
+            def execute(self, command: str) -> str:
+                self.commands.append(command)
+                return '{"ok":true,"task":{"id":"fc-task-1","status":"awaiting_approval"}}'
+
+        task = CompanionTask(
+            id="fc-task-1",
+            title="Fix power",
+            skill="fix_power",
+            goal="fix power",
+            force="player",
+            surface="nauvis",
+            target_player=1,
+            status=TaskStatus.AWAITING_APPROVAL,
+            steps=[TaskStep("inspect", StepType.INSPECT, "Inspect power")],
+        )
+        rcon = TaskRcon()
+        bridge = FactorioBridge(rcon)
+        self.assertEqual(bridge.upsert_task(task)["task"]["id"], "fc-task-1")
+        payload = json.loads(rcon.commands[0].removeprefix("/fcbridge "))
+        self.assertEqual(payload["action"], "upsert_task")
+        self.assertEqual(payload["task"]["status"], "awaiting_approval")
+
+    def test_acknowledges_events_with_an_idempotency_key(self):
+        class AckRcon(FakeRcon):
+            def execute(self, command):
+                self.commands.append(command)
+                return '{"ok":true,"acked":2}'
+
+        rcon = AckRcon()
+        response = FactorioBridge(rcon).ack_events([3, 2, 3])
+        self.assertEqual(response["acked"], 2)
+        payload = json.loads(rcon.commands[0].removeprefix("/fcbridge "))
+        self.assertEqual(payload["event_ids"], [2, 3])
+        self.assertEqual(payload["idempotency_key"], "ack:2,3")
+
+    def test_collects_paginated_catalog(self):
+        class CatalogRcon(FakeRcon):
+            def execute(self, command):
+                self.commands.append(command)
+                payload = json.loads(command.removeprefix("/fcbridge "))
+                if payload["catalog_type"] == "recipes":
+                    if "cursor" not in payload:
+                        return '{"ok":true,"recipes":[{"name":"a"}],"next_cursor":1}'
+                    return '{"ok":true,"recipes":[{"name":"b"}]}'
+                return '{"ok":true,"machines":[{"name":"assembler"}]}'
+
+        catalog = FactorioBridge(CatalogRcon()).prototype_catalog()
+        self.assertEqual([item["name"] for item in catalog["recipes"]], ["a", "b"])
+        self.assertEqual(catalog["machines"][0]["name"], "assembler")
+
+    def test_stage_plan_sends_revision_bound_task(self):
+        class StageRcon(FakeRcon):
+            def execute(self, command):
+                self.commands.append(command)
+                return '{"ok":true,"status":"pending_approval"}'
+
+        goal = GoalSpec("goal-1", "power", "Power", 1, "player", "nauvis", 4)
+        plan = PlanRevision("plan-1", 1, goal, "Power", "summary", ())
+        rcon = StageRcon()
+        FactorioBridge(rcon).stage_plan(plan)
+        payload = json.loads(rcon.commands[0].removeprefix("/fcbridge "))
+        self.assertEqual(payload["action"], "stage_plan")
+        self.assertEqual(payload["plan"]["revision_hash"], payload["task"]["revision_hash"])
+        self.assertIn(payload["plan"]["revision_hash"], payload["idempotency_key"])
+
+    def test_reads_inputs_and_advances_packages_without_request_cache(self):
+        class EndpointRcon(FakeRcon):
+            def execute(self, command):
+                self.commands.append(command)
+                payload = json.loads(command.removeprefix("/fcbridge "))
+                if payload["action"] == "inputs":
+                    return (
+                        '{"ok":true,"inputs":[{"id":"iron","item":"iron-plate",'
+                        '"rate_per_minute":120,"unit_number":4,"position":{"x":1,"y":2},'
+                        '"force":"player","surface":"nauvis"}]}'
+                    )
+                return '{"ok":true,"status":"working"}'
+
+        rcon = EndpointRcon()
+        bridge = FactorioBridge(rcon)
+        self.assertEqual(bridge.inputs("player", "nauvis")[0].item, "iron-plate")
+        bridge.work_package_step("task-1", "package-1")
+        payload = json.loads(rcon.commands[-1].removeprefix("/fcbridge "))
+        self.assertEqual(payload["action"], "work_package_step")
+        self.assertNotIn("idempotency_key", payload)
+
+    def test_stages_revision_bound_mission_envelope(self):
+        class MissionRcon(FakeRcon):
+            def execute(self, command):
+                self.commands.append(command)
+                return '{"ok":true,"status":"awaiting_approval"}'
+
+        spec = MissionSpec(
+            "mission-1",
+            "Launch a rocket.",
+            "Rocket",
+            1,
+            "player",
+        )
+        envelope = MissionEnvelope(
+            "mission-1",
+            1,
+            "player",
+            ("nauvis",),
+            (
+                {
+                    "id": "zone-1",
+                    "surface": "nauvis",
+                    "left_top_x": -100,
+                    "left_top_y": -100,
+                    "right_bottom_x": 100,
+                    "right_bottom_y": 100,
+                },
+            ),
+            material_budget={"transport-belt": 1000},
+            power_budget_kw=10000,
+            area_budget_tiles=40000,
+        )
+        mission = MissionState(
+            spec,
+            envelope,
+            (
+                MissionStage(
+                    "stage-1",
+                    "mission-1",
+                    1,
+                    "construction",
+                    "Build starter science.",
+                ),
+            ),
+        )
+        rcon = MissionRcon()
+        FactorioBridge(rcon).stage_mission(mission)
+        payload = json.loads(rcon.commands[0].removeprefix("/fcbridge "))
+        self.assertEqual(payload["action"], "stage_mission")
+        self.assertEqual(
+            payload["mission"]["envelope"]["envelope_hash"],
+            envelope.envelope_hash,
+        )
+        self.assertIn(envelope.envelope_hash, payload["idempotency_key"])
+
+
+if __name__ == "__main__":
+    unittest.main()

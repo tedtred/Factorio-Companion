@@ -1,0 +1,305 @@
+import unittest
+
+from factorio_companion.copilot_models import (
+    GoalSpec,
+    InputAllocation,
+    InputEndpoint,
+    MaterialFlow,
+    PlanAction,
+    PlanRevision,
+    ProductionBlock,
+    RiskAssessment,
+    RiskLevel,
+    VerificationSpec,
+    VerificationTarget,
+    WorkPackage,
+)
+from factorio_companion.models import Position
+from factorio_companion.tasks import StepType
+
+
+class CopilotModelTests(unittest.TestCase):
+    def goal(self):
+        return GoalSpec(
+            id="goal-1",
+            text="make green science",
+            title="Green science",
+            player_index=2,
+            force="player",
+            surface="nauvis",
+            created_event_id=7,
+            target_item="logistic-science-pack",
+            target_rate=60,
+        )
+
+    def test_input_endpoint_round_trips_reserved_egress(self):
+        endpoint = InputEndpoint(
+            "iron-bank-1",
+            "iron-plate",
+            45,
+            42,
+            Position(10.5, 20.5),
+            4,
+            "player",
+            "nauvis",
+            2,
+            egress_direction=4,
+            egress_inserter_position=Position(11.5, 20.5),
+            egress_belt_position=Position(12.5, 20.5),
+        )
+
+        restored = InputEndpoint.from_dict(endpoint.to_dict())
+
+        self.assertEqual(restored, endpoint)
+
+    def test_revision_hash_is_stable_and_binds_material_changes(self):
+        action = PlanAction(
+            id="build-1",
+            type="build",
+            description="Build assembler.",
+            payload={"entity": "assembling-machine-2", "position": {"x": 10, "y": 20}},
+        )
+        plan = PlanRevision(
+            plan_id="plan-1",
+            revision=1,
+            goal=self.goal(),
+            title="Green science",
+            summary="Plan",
+            actions=(action,),
+            entity_previews=(
+                {"name": "assembling-machine-2", "position": {"x": 10, "y": 20}, "direction": 0},
+            ),
+            anchor=Position(10, 20),
+        )
+        self.assertEqual(plan.revision_hash, PlanRevision.from_dict(plan.to_dict()).revision_hash)
+
+        changed = PlanRevision(
+            **{
+                **plan.__dict__,
+                "risk": RiskAssessment(RiskLevel.HIGH, ("deconstruction",), True),
+            }
+        )
+        self.assertNotEqual(plan.revision_hash, changed.revision_hash)
+
+    def test_plan_compiles_to_revision_bound_worker_task(self):
+        plan = PlanRevision(
+            plan_id="plan-1",
+            revision=1,
+            goal=self.goal(),
+            title="Green science",
+            summary="Plan",
+            actions=(
+                PlanAction(
+                    id="build-1",
+                    type="build",
+                    description="Build assembler.",
+                    payload={
+                        "entity": "assembling-machine-2",
+                        "item": "assembling-machine-2",
+                        "position": {"x": 10, "y": 20},
+                    },
+                ),
+            ),
+            required_items={"assembling-machine-2": 1},
+            anchor=Position(10, 20),
+        )
+        task = plan.to_task()
+        self.assertEqual(task.plan_id, "plan-1")
+        self.assertEqual(task.revision_hash, plan.revision_hash)
+        self.assertEqual(task.owner_player, 2)
+        self.assertIn(StepType.RESERVE_MATERIALS, {step.type for step in task.steps})
+        self.assertIn(StepType.MOVE, {step.type for step in task.steps})
+        self.assertTrue(
+            all(
+                step.action.get("revision_hash") == plan.revision_hash
+                for step in task.steps
+                if step.type in {StepType.MOVE, StepType.BUILD, StepType.VERIFY}
+            )
+        )
+
+    def test_package_plan_hash_and_lifecycle_bind_execution_contracts(self):
+        endpoint = InputEndpoint(
+            "input-iron",
+            "iron-plate",
+            120,
+            42,
+            Position(-10, 0),
+            2,
+            "player",
+            "nauvis",
+            2,
+        )
+        action = PlanAction(
+            "build-1",
+            "build",
+            "Build a belt.",
+            {"entity": "transport-belt", "item": "transport-belt", "position": {"x": 1, "y": 2}},
+            depends_on=("source-ready",),
+        )
+        package = WorkPackage(
+            "package-1",
+            ("build-1",),
+            {"transport-belt": 1},
+            (("build-1",),),
+        )
+        verification = VerificationSpec("automation-science-pack", 60, 54)
+        plan = PlanRevision(
+            "plan-packaged",
+            1,
+            self.goal(),
+            "Packaged",
+            "Plan",
+            (action,),
+            required_items={"transport-belt": 1},
+            input_endpoints=(endpoint,),
+            work_packages=(package,),
+            verification=verification,
+        )
+        task = plan.to_task()
+        self.assertEqual(
+            [step.type for step in task.steps],
+            [
+                StepType.INSPECT,
+                StepType.RESERVE_MATERIALS,
+                StepType.EXECUTE_PACKAGES,
+                StepType.VERIFY,
+            ],
+        )
+        changed = PlanRevision(
+            **{
+                **plan.__dict__,
+                "verification": VerificationSpec("automation-science-pack", 60, 55),
+            }
+        )
+        self.assertNotEqual(plan.revision_hash, changed.revision_hash)
+
+    def test_schema_two_hash_binds_blocks_flows_allocations_and_targets(self):
+        block = ProductionBlock(
+            "block-1",
+            "iron-gear-wheel",
+            "assembling-machine-2",
+            1,
+            0,
+            Position(0, 0),
+            {"iron-plate": 120},
+            {"iron-gear-wheel": 60},
+            ({"id": "port-1", "item": "iron-plate"},),
+            ("build-1",),
+            {
+                "left_top_x": -2,
+                "left_top_y": -2,
+                "right_bottom_x": 2,
+                "right_bottom_y": 2,
+            },
+        )
+        flow = MaterialFlow(
+            "flow-1",
+            "iron-plate",
+            120,
+            source_endpoint_id="input-1",
+            target_block_id="block-1",
+            ingredient_port_id="port-1",
+            action_ids=("build-1",),
+        )
+        allocation = InputAllocation("input-1", "iron-plate", 200, 120, 120)
+        plan = PlanRevision(
+            "plan-schema-2",
+            1,
+            self.goal(),
+            "Schema 2",
+            "Plan",
+            (
+                PlanAction(
+                    "build-1",
+                    "build",
+                    "Build.",
+                    {
+                        "entity": "transport-belt",
+                        "item": "transport-belt",
+                        "position": {"x": 0, "y": 0},
+                    },
+                ),
+            ),
+            revision_schema=2,
+            production_blocks=(block,),
+            material_flows=(flow,),
+            input_allocations=(allocation,),
+            verification=VerificationSpec(
+                "logistic-science-pack",
+                60,
+                54,
+                targets=(
+                    VerificationTarget(
+                        "logistic-science-pack",
+                        60,
+                        54,
+                        "final",
+                    ),
+                ),
+            ),
+        )
+        self.assertEqual(
+            plan.revision_hash,
+            PlanRevision.from_dict(plan.to_dict()).revision_hash,
+        )
+        changed = PlanRevision(
+            **{
+                **plan.__dict__,
+                "input_allocations": (
+                    InputAllocation("input-1", "iron-plate", 200, 120, 119),
+                ),
+            }
+        )
+        self.assertNotEqual(plan.revision_hash, changed.revision_hash)
+
+    def test_schema_one_canonical_serialization_omits_new_fields(self):
+        plan = PlanRevision(
+            "legacy",
+            1,
+            self.goal(),
+            "Legacy",
+            "Plan",
+            (),
+        )
+        canonical = plan._canonical_dict()
+        self.assertNotIn("revision_schema", canonical)
+        self.assertNotIn("production_blocks", canonical)
+        self.assertNotIn("material_flows", canonical)
+        self.assertNotIn("input_allocations", canonical)
+
+    def test_schema_three_hash_binds_mission_envelope_and_quote(self):
+        plan = PlanRevision(
+            "mission-plan",
+            1,
+            self.goal(),
+            "Mission stage",
+            "Plan",
+            (),
+            revision_schema=3,
+            mission_id="mission-1",
+            mission_stage_id="stage-1",
+            mission_envelope_hash="envelope-hash",
+            mission_quote={
+                "materials": {"transport-belt": 10},
+                "power_kw": 100,
+                "area_tiles": 200,
+            },
+        )
+        self.assertEqual(
+            plan.revision_hash,
+            PlanRevision.from_dict(plan.to_dict()).revision_hash,
+        )
+        changed = PlanRevision(
+            **{
+                **plan.__dict__,
+                "mission_quote": {
+                    **plan.mission_quote,
+                    "area_tiles": 201,
+                },
+            }
+        )
+        self.assertNotEqual(plan.revision_hash, changed.revision_hash)
+
+
+if __name__ == "__main__":
+    unittest.main()

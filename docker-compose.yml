@@ -1,0 +1,22 @@
+services:
+  factorio:
+    image: factoriotools/factorio:2.0.77
+    container_name: factorio-companion-server
+    ports:
+      - "34197:34197/udp"
+      - "27015:27015/tcp"
+    volumes:
+      - ./server:/factorio
+      - ./mods:/factorio/mods
+    restart: unless-stopped
+
+  companion:
+    build: .
+    container_name: factorio-companion-service
+    env_file:
+      - .env
+    depends_on:
+      - factorio
+    volumes:
+      - ./companion-state:/state
+    restart: unless-stopped

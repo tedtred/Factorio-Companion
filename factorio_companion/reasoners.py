@@ -1,0 +1,683 @@
+from __future__ import annotations
+
+import json
+import logging
+import os
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from typing import Any, Callable, Protocol
+
+from .factory_skills import choose_skill
+from .models import BridgeEvent, BuildIntent, WorldSnapshot
+from .state_store import CompanionStateStore
+
+
+LOGGER = logging.getLogger("factorio_companion.reasoners")
+
+
+OPENAI_DECISION_TOOLS = [
+    {
+        "type": "function",
+        "name": "reply",
+        "description": "Reply conversationally without creating a new task.",
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {"reply": {"type": "string"}},
+            "required": ["reply"],
+        },
+        "strict": True,
+    },
+    {
+        "type": "function",
+        "name": "ask_clarifying_question",
+        "description": "Ask one short question when the factory goal is ambiguous.",
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {"question": {"type": "string"}},
+            "required": ["question"],
+        },
+        "strict": True,
+    },
+    {
+        "type": "function",
+        "name": "create_goal",
+        "description": "Draft an approval-gated procedural factory goal after gathering enough evidence.",
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "reply": {"type": "string"},
+                "title": {"type": "string"},
+                "goal": {"type": "string"},
+                "target_item": {"type": "string"},
+                "target_rate": {"type": "number"},
+                "constraints": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "preserve_existing": {"type": "boolean"},
+                        "allow_deconstruction": {"type": "boolean"},
+                        "cross_surface": {"type": "boolean"},
+                        "preferred_direction": {"type": "string"},
+                    },
+                    "required": [
+                        "preserve_existing",
+                        "allow_deconstruction",
+                        "cross_surface",
+                        "preferred_direction",
+                    ],
+                },
+                "confidence": {"type": "number"},
+            },
+            "required": [
+                "reply",
+                "title",
+                "goal",
+                "target_item",
+                "target_rate",
+                "constraints",
+                "confidence",
+            ],
+        },
+        "strict": True,
+    },
+    {
+        "type": "function",
+        "name": "create_mission",
+        "description": (
+            "Draft a long-lived mission when the player asks for a multi-stage outcome "
+            "that requires technology progression, several factories, or ongoing replanning."
+        ),
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "reply": {"type": "string"},
+                "title": {"type": "string"},
+                "objective": {"type": "string"},
+                "mission_kind": {
+                    "type": "string",
+                    "enum": [
+                        "rocket_launch",
+                        "technology_progression",
+                        "factory_campaign",
+                        "production_campaign",
+                    ],
+                },
+                "completion_target": {"type": "string"},
+                "completion_amount": {"type": "number"},
+                "surface": {"type": "string"},
+                "allow_research": {"type": "boolean"},
+                "confidence": {"type": "number"},
+            },
+            "required": [
+                "reply",
+                "title",
+                "objective",
+                "mission_kind",
+                "completion_target",
+                "completion_amount",
+                "surface",
+                "allow_research",
+                "confidence",
+            ],
+        },
+        "strict": True,
+    },
+    {
+        "type": "function",
+        "name": "choose_factory_skill",
+        "description": "Choose the closest existing deterministic factory skill.",
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "skill": {
+                    "type": "string",
+                    "enum": [
+                        "fix_power",
+                        "expand_smelting",
+                        "start_red_science",
+                        "start_green_science",
+                        "defend_base",
+                        "progress_to_blue_science",
+                    ],
+                },
+                "title": {"type": "string"},
+                "reason": {"type": "string"},
+            },
+            "required": ["skill", "title", "reason"],
+        },
+        "strict": True,
+    },
+    {
+        "type": "function",
+        "name": "update_task",
+        "description": "Acknowledge a requested update to an existing task. Validation and plan revision happen separately.",
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {"reply": {"type": "string"}, "task_id": {"type": "string"}},
+            "required": ["reply", "task_id"],
+        },
+        "strict": True,
+    },
+    {
+        "type": "function",
+        "name": "revise_plan",
+        "description": "Request a new immutable revision of an existing unexecuted plan.",
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "reply": {"type": "string"},
+                "plan_id": {"type": "string"},
+                "change_request": {"type": "string"},
+            },
+            "required": ["reply", "plan_id", "change_request"],
+        },
+        "strict": True,
+    },
+]
+
+
+def _observation_tool(name: str, description: str) -> dict[str, Any]:
+    return {
+        "type": "function",
+        "name": name,
+        "description": description,
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "player_index": {"type": "integer"},
+                "force": {"type": "string"},
+                "surface": {"type": "string"},
+            },
+            "required": ["player_index", "force", "surface"],
+        },
+        "strict": True,
+    }
+
+
+OPENAI_OBSERVATION_TOOLS = [
+    _observation_tool("inspect_factory", "Inspect a bounded overview of the player's current factory."),
+    _observation_tool("inspect_production", "Inspect recent item and fluid production rates."),
+    _observation_tool("inspect_power", "Inspect electric-network health and machine power status."),
+    _observation_tool("inspect_logistics", "Inspect companion supplies and logistic-network availability."),
+    _observation_tool("inspect_workers", "Inspect companion workers, assignments, and blockers."),
+    _observation_tool("inspect_threats", "Inspect pollution and nearby enemy pressure."),
+]
+
+
+@dataclass(frozen=True)
+class ReasonerDecision:
+    intent: str
+    reply: str
+    skill: str
+    title: str
+    confidence: float = 1.0
+    goal: str = ""
+    target_item: str = ""
+    target_rate: float = 0.0
+    constraints: dict[str, Any] | None = None
+    plan_id: str = ""
+    change_request: str = ""
+    mission_kind: str = ""
+    mission_objective: str = ""
+    completion_target: str = ""
+    completion_amount: float = 0.0
+    mission_surface: str = ""
+    allow_research: bool = True
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "ReasonerDecision":
+        return cls(
+            intent=str(data.get("intent", "create_task")),
+            reply=str(data.get("reply", "")),
+            skill=str(data.get("skill", "fix_power")),
+            title=str(data.get("title", "")),
+            confidence=float(data.get("confidence", 0.0)),
+            goal=str(data.get("goal", "")),
+            target_item=str(data.get("target_item", "")),
+            target_rate=float(data.get("target_rate", 0.0)),
+            constraints=dict(data.get("constraints") or {}),
+            plan_id=str(data.get("plan_id", "")),
+            change_request=str(data.get("change_request", "")),
+            mission_kind=str(data.get("mission_kind", "")),
+            mission_objective=str(data.get("mission_objective", "")),
+            completion_target=str(data.get("completion_target", "")),
+            completion_amount=float(data.get("completion_amount", 0.0)),
+            mission_surface=str(data.get("mission_surface", "")),
+            allow_research=bool(data.get("allow_research", True)),
+        )
+
+
+class Reasoner(Protocol):
+    def decide(self, event: BridgeEvent, snapshot: WorldSnapshot, open_tasks: list) -> ReasonerDecision:
+        ...
+
+    def interpret_order(self, event: BridgeEvent, snapshot: WorldSnapshot) -> BuildIntent:
+        ...
+
+
+class RuleBasedReasoner:
+    """Offline-safe reasoner used for development and tests."""
+
+    def decide(self, event: BridgeEvent, snapshot: WorldSnapshot, open_tasks: list | None = None) -> ReasonerDecision:
+        text = str(event.payload.get("text", "")).strip()
+        lowered = text.lower()
+        if lowered in {"hello", "hi", "hey", "status"}:
+            return ReasonerDecision(
+                intent="reply",
+                reply="I'm here. Give me a factory goal like 'fix power' or 'get green science running'.",
+                skill="",
+                title="",
+            )
+        if _is_mission_request(lowered):
+            target = "rocket-launch" if _mentions_rocket_launch(lowered) else ""
+            kind = (
+                "rocket_launch"
+                if target
+                else "technology_progression"
+                if "research" in lowered or "unlock" in lowered
+                else "factory_campaign"
+            )
+            return ReasonerDecision(
+                intent="create_mission",
+                reply=(
+                    "I can manage that as an approval-gated mission. I will plan each "
+                    "stage from the force's live capabilities and pause if the strategy "
+                    "needs to leave the approved envelope."
+                ),
+                skill="",
+                title="Launch a rocket" if target else (text[:64] or "Factory mission"),
+                confidence=0.86,
+                mission_kind=kind,
+                mission_objective=text,
+                completion_target=target,
+                completion_amount=1.0 if target else 0.0,
+                allow_research=True,
+            )
+
+        skill = choose_skill(text)
+        title = _title_for_skill(skill, text)
+        return ReasonerDecision(
+            intent="create_task",
+            reply=f"I can take that on as a goal-level task: {title}. I will use registered supply chests and normal materials.",
+            skill=skill,
+            title=title,
+            confidence=0.82,
+        )
+
+    def interpret_order(self, event: BridgeEvent, snapshot: WorldSnapshot) -> BuildIntent:
+        decision = self.decide(event, snapshot, [])
+        goal = "blue_science" if decision.skill == "progress_to_blue_science" else decision.skill
+        return BuildIntent(goal=goal, title=decision.title or "Factory task", rationale=decision.reply)
+
+
+class OpenAIReasoner:
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gpt-5.6-terra",
+        timeout: float = 30.0,
+        reasoning_effort: str = "medium",
+        store_responses: bool = False,
+        tool_executor: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+        state_store: CompanionStateStore | None = None,
+        max_tool_rounds: int = 4,
+    ):
+        if not api_key:
+            raise ValueError("OPENAI_API_KEY is required for FC_REASONER=openai")
+        self.api_key = api_key
+        self.model = model
+        self.timeout = timeout
+        self.reasoning_effort = reasoning_effort
+        self.store_responses = store_responses
+        self.tool_executor = tool_executor
+        self.state_store = state_store
+        self.max_tool_rounds = max_tool_rounds
+
+    def decide(self, event: BridgeEvent, snapshot: WorldSnapshot, open_tasks: list | None = None) -> ReasonerDecision:
+        text = str(event.payload.get("text", ""))
+        player_index = int(event.payload.get("player_index", 0))
+        player = snapshot.player_for_event(event)
+        force = player.force if player else str(event.payload.get("force", "player"))
+        surface = player.surface if player else str(event.payload.get("surface", "nauvis"))
+        conversation = self.state_store.recent_conversation(player_index, 10) if self.state_store else []
+        if conversation and conversation[-1] == {"role": "user", "content": text}:
+            conversation = conversation[:-1]
+        memories = self.state_store.memories(player_index) if self.state_store else {}
+        observations = (
+            [item.to_dict() for item in self.state_store.latest_observations(player_index, 6)]
+            if self.state_store
+            else []
+        )
+        input_items: list[dict[str, Any]] = [
+            {
+                "role": "system",
+                "content": (
+                    "You are Factorio Companion, a practical in-game teammate. "
+                    "Use read-only inspection tools before making claims about live factory state. "
+                    "For build requests, gather enough evidence and call create_goal. "
+                    "For outcomes requiring multiple technology or construction stages, "
+                    "call create_mission instead of create_goal. "
+                    "The deterministic planner owns recipes, coordinates, routing, validation, risk, and mutations. "
+                    "Never emit Lua, coordinates, console commands, or direct world mutations. "
+                    "Plans require player approval and must preserve existing structures by default."
+                ),
+            },
+        ]
+        input_items.extend(conversation)
+        input_items.append(
+            {
+                "role": "user",
+                "content": json.dumps(
+                    {
+                        "message": text,
+                        "player": event.payload.get("player_name"),
+                        "player_index": player_index,
+                        "force": force,
+                        "surface": surface,
+                        "open_tasks": [_task_summary(task) for task in (open_tasks or [])],
+                        "memory": memories,
+                        "recent_observations": observations,
+                        "snapshot": _snapshot_summary(snapshot, player_index),
+                    },
+                    separators=(",", ":"),
+                ),
+            }
+        )
+        payload = {
+            "model": self.model,
+            "input": input_items,
+            "tools": OPENAI_OBSERVATION_TOOLS + OPENAI_DECISION_TOOLS,
+            "tool_choice": "required",
+            "store": self.store_responses,
+            "reasoning": {"effort": self.reasoning_effort, "context": "current_turn"},
+        }
+        tool_transcript = list(input_items)
+        raw: dict[str, Any] = {}
+        for _ in range(self.max_tool_rounds):
+            try:
+                raw = self._post_response(payload)
+                if self.state_store:
+                    self.state_store.record_model_trace(player_index, payload, raw)
+            except Exception as exc:
+                if self.state_store:
+                    self.state_store.record_model_trace(player_index, payload, None, str(exc))
+                raise
+
+            read_calls = [
+                item
+                for item in raw.get("output", [])
+                if item.get("type") == "function_call"
+                and item.get("name") in {tool["name"] for tool in OPENAI_OBSERVATION_TOOLS}
+            ]
+            if not read_calls:
+                break
+            tool_outputs: list[dict[str, Any]] = []
+            for call in read_calls:
+                arguments = json.loads(call.get("arguments") or "{}")
+                arguments.setdefault("player_index", player_index)
+                arguments.setdefault("force", force)
+                arguments.setdefault("surface", surface)
+                if self.tool_executor is None:
+                    result = {"ok": True, "observation": _snapshot_summary(snapshot, player_index)}
+                else:
+                    result = self.tool_executor(str(call.get("name", "")), arguments)
+                tool_outputs.append(
+                    {
+                        "type": "function_call_output",
+                        "call_id": call.get("call_id"),
+                        "output": json.dumps(result, separators=(",", ":")),
+                    }
+                )
+            tool_transcript.extend(raw.get("output", []))
+            tool_transcript.extend(tool_outputs)
+            payload = {
+                **payload,
+                "input": tool_transcript,
+            }
+        data = _extract_output_json(raw)
+        decision = ReasonerDecision.from_dict(data)
+        if decision.intent == "create_task" and not decision.skill:
+            return ReasonerDecision("ask_clarifying_question", "Which factory goal should I work on?", "", "", 0.0)
+        return decision
+
+    def interpret_order(self, event: BridgeEvent, snapshot: WorldSnapshot) -> BuildIntent:
+        decision = self.decide(event, snapshot, [])
+        return BuildIntent(goal=decision.skill, title=decision.title, rationale=decision.reply)
+
+    def _post_response(self, payload: dict) -> dict:
+        request = urllib.request.Request(
+            "https://api.openai.com/v1/responses",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"OpenAI Responses API error {exc.code}: {detail}") from exc
+
+
+class UnconfiguredExternalReasoner:
+    def __init__(self, provider_name: str):
+        self.provider_name = provider_name
+
+    def decide(self, event: BridgeEvent, snapshot: WorldSnapshot, open_tasks: list | None = None) -> ReasonerDecision:
+        raise RuntimeError(
+            f"Reasoner provider '{self.provider_name}' is not configured. "
+            "Use FC_REASONER=rule_based or FC_REASONER=openai with OPENAI_API_KEY."
+        )
+
+    def interpret_order(self, event: BridgeEvent, snapshot: WorldSnapshot) -> BuildIntent:
+        raise RuntimeError(f"Reasoner provider '{self.provider_name}' is not configured.")
+
+
+class ResilientReasoner:
+    def __init__(self, primary: Reasoner, fallback: Reasoner | None = None):
+        self.primary = primary
+        self.fallback = fallback or RuleBasedReasoner()
+
+    def decide(self, event: BridgeEvent, snapshot: WorldSnapshot, open_tasks: list | None = None) -> ReasonerDecision:
+        try:
+            return self.primary.decide(event, snapshot, open_tasks or [])
+        except Exception as exc:
+            LOGGER.warning("Primary reasoner failed; using deterministic fallback: %s", exc)
+            return self.fallback.decide(event, snapshot, open_tasks or [])
+
+    def interpret_order(self, event: BridgeEvent, snapshot: WorldSnapshot) -> BuildIntent:
+        try:
+            return self.primary.interpret_order(event, snapshot)
+        except Exception as exc:
+            LOGGER.warning("Primary reasoner failed; using deterministic fallback: %s", exc)
+            return self.fallback.interpret_order(event, snapshot)
+
+
+def create_reasoner(
+    name: str,
+    api_key: str = "",
+    model: str = "gpt-5.6-terra",
+    reasoning_effort: str = "medium",
+    store_responses: bool = False,
+    tool_executor: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+    state_store: CompanionStateStore | None = None,
+) -> Reasoner:
+    normalized = name.strip().lower()
+    if normalized in {"", "rule_based", "local", "mock"}:
+        return RuleBasedReasoner()
+    if normalized in {"openai", "responses"}:
+        return ResilientReasoner(
+            OpenAIReasoner(
+                api_key=api_key or os.getenv("OPENAI_API_KEY", ""),
+                model=model,
+                reasoning_effort=reasoning_effort,
+                store_responses=store_responses,
+                tool_executor=tool_executor,
+                state_store=state_store,
+            )
+        )
+    return UnconfiguredExternalReasoner(normalized)
+
+
+def _title_for_skill(skill: str, text: str) -> str:
+    if skill == "fix_power":
+        return "Fix power"
+    if skill == "expand_smelting":
+        return "Expand smelting"
+    if skill == "start_red_science":
+        return "Start red science"
+    if skill == "start_green_science":
+        return "Start green science"
+    if skill == "defend_base":
+        return "Defend base"
+    if skill == "progress_to_blue_science":
+        return "Progress to blue science"
+    return text[:64] or "Factory task"
+
+
+def _extract_output_json(response: dict) -> dict:
+    for item in response.get("output", []):
+        if item.get("type") == "function_call":
+            return _decision_from_tool_call(item.get("name", ""), item.get("arguments", "{}"))
+    if "output_text" in response:
+        return json.loads(response["output_text"])
+    for item in response.get("output", []):
+        for content in item.get("content", []):
+            if content.get("type") in {"output_text", "text"} and "text" in content:
+                return json.loads(content["text"])
+    raise RuntimeError("OpenAI response did not contain structured output text")
+
+
+def _decision_from_tool_call(name: str, arguments: str) -> dict:
+    args = json.loads(arguments or "{}")
+    if name == "reply":
+        return {"intent": "reply", "reply": args.get("reply", ""), "skill": "", "title": "", "confidence": 1}
+    if name == "ask_clarifying_question":
+        return {
+            "intent": "ask_clarifying_question",
+            "reply": args.get("question", ""),
+            "skill": "",
+            "title": "",
+            "confidence": 1,
+        }
+    if name == "create_task":
+        return {
+            "intent": "create_task",
+            "reply": args.get("reply", ""),
+            "skill": args.get("skill", ""),
+            "title": args.get("title", ""),
+            "confidence": args.get("confidence", 0),
+        }
+    if name == "create_goal":
+        return {
+            "intent": "create_goal",
+            "reply": args.get("reply", ""),
+            "skill": "procedural",
+            "title": args.get("title", ""),
+            "goal": args.get("goal", ""),
+            "target_item": args.get("target_item", ""),
+            "target_rate": args.get("target_rate", 0),
+            "constraints": args.get("constraints", {}),
+            "confidence": args.get("confidence", 0),
+        }
+    if name == "create_mission":
+        return {
+            "intent": "create_mission",
+            "reply": args.get("reply", ""),
+            "skill": "",
+            "title": args.get("title", ""),
+            "mission_kind": args.get("mission_kind", ""),
+            "mission_objective": args.get("objective", ""),
+            "completion_target": args.get("completion_target", ""),
+            "completion_amount": args.get("completion_amount", 0),
+            "mission_surface": args.get("surface", ""),
+            "allow_research": args.get("allow_research", True),
+            "confidence": args.get("confidence", 0),
+        }
+    if name == "choose_factory_skill":
+        return {
+            "intent": "create_task",
+            "reply": args.get("reason", ""),
+            "skill": args.get("skill", ""),
+            "title": args.get("title", ""),
+            "confidence": 0.75,
+        }
+    if name == "update_task":
+        return {"intent": "reply", "reply": args.get("reply", ""), "skill": "", "title": "", "confidence": 0.5}
+    if name == "revise_plan":
+        return {
+            "intent": "revise_plan",
+            "reply": args.get("reply", ""),
+            "skill": "procedural",
+            "title": "",
+            "plan_id": args.get("plan_id", ""),
+            "change_request": args.get("change_request", ""),
+            "confidence": 1,
+        }
+    raise RuntimeError(f"Unsupported OpenAI tool call: {name}")
+
+
+def _snapshot_summary(snapshot: WorldSnapshot, player_index: int) -> dict[str, Any]:
+    player = next((value for value in snapshot.players if value.index == player_index), None)
+    return {
+        "tick": snapshot.tick,
+        "paused": snapshot.paused,
+        "surface": player.surface if player else "",
+        "pollution": player.pollution if player else 0,
+        "nearby_entities": player.nearby_entities if player else {},
+        "nearby_enemies": player.nearby_enemies if player else {},
+        "production": snapshot.production,
+        "power": snapshot.power,
+        "machine_status": snapshot.machine_status,
+        "workers": snapshot.workers,
+        "task_count": len(snapshot.tasks),
+    }
+
+
+def _task_summary(task: Any) -> dict[str, Any]:
+    if hasattr(task, "to_dict"):
+        data = task.to_dict()
+    elif isinstance(task, dict):
+        data = task
+    else:
+        return {"value": str(task)}
+    return {
+        "id": data.get("id"),
+        "title": data.get("title"),
+        "status": data.get("status"),
+        "progress_note": data.get("progress_note"),
+        "blocker": data.get("blocker"),
+    }
+
+
+def _mentions_rocket_launch(text: str) -> bool:
+    return "rocket" in text and any(
+        word in text for word in ("launch", "send", "space", "silo")
+    )
+
+
+def _is_mission_request(text: str) -> bool:
+    if _mentions_rocket_launch(text):
+        return True
+    progression_terms = (
+        "research all",
+        "research to ",
+        "unlock ",
+        "get to blue science",
+        "get to production science",
+        "get to utility science",
+        "build the whole",
+        "build a complete base",
+        "manage the factory",
+        "take us to ",
+    )
+    return any(term in text for term in progression_terms)

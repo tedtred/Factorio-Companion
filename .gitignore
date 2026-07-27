@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+
+# Local config and secrets
+.env
+server/config/rconpw
+server/config/server-id.json
+server/config/player-data.json
+
+# Factorio runtime data
+server/saves/
+server/mods/
+server/script-output/
+server/temp/
+server/*.log
+server/smoke/
+server/smoke-mods/
+companion-state/
+artifacts/
+
+# Packaged mods
+*.zip

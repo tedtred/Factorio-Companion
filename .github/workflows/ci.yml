@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run Python and Lua contract tests
+        run: python -m unittest discover -s tests -v
+      - name: Package production mod
+        run: python scripts/package_mod.py
+
+  headless-60spm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        science: [red, logistic]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Pull pinned Factorio runtime
+        run: docker pull factoriotools/factorio:2.0.77
+      - name: Run ${{ matrix.science }} 60 SPM acceptance workflow
+        run: python scripts/run_headless_60spm.py --science ${{ matrix.science }} --timeout 600
+      - name: Upload scenario artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: headless-${{ matrix.science }}-60spm
+          path: artifacts/headless-${{ matrix.science }}-60spm
