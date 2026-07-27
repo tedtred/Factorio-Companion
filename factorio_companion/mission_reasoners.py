@@ -13,6 +13,15 @@ from .copilot_models import (
     PlanSketch,
     ResearchPlan,
     TechnologySpec,
+    TopologyBlock,
+    TopologyFlow,
+    ValidationIssue,
+)
+from .foreman_tools import (
+    ForemanToolRegistry,
+    ResponsesToolLoop,
+    ToolContext,
+    ToolPermission,
 )
 from .mission_engine import (
     MissionStrategist,
@@ -53,6 +62,10 @@ MISSION_READ_TOOLS = [
     _read_tool("inspect_production", "Inspect measured production and science availability."),
     _read_tool("inspect_logistics", "Inspect supplies, depots, workers, and logistics."),
     _read_tool("inspect_resources", "Inspect bounded terrain, resources, water, and existing structures."),
+    _read_tool(
+        "inspect_rail_network",
+        "Inspect bounded rail, signal, stop, train, and ore-patch context.",
+    ),
     _read_tool("inspect_verification", "Inspect the latest structural or throughput verification failure."),
 ]
 
@@ -61,8 +74,9 @@ PLAN_SKETCH_TOOL = {
     "type": "function",
     "name": "propose_plan_sketch",
     "description": (
-        "Propose only relative topology and acceptance metrics. Deterministic code "
-        "will choose recipes, counts, routes, coordinates, and mutations."
+        "Propose unlocked recipe objectives, relative topology, logistics preferences, "
+        "and acceptance metrics. Deterministic code confirms recipes and chooses counts, "
+        "routes, coordinates, and mutations."
     ),
     "parameters": {
         "type": "object",
@@ -79,11 +93,79 @@ PLAN_SKETCH_TOOL = {
                     "additionalProperties": False,
                     "properties": {
                         "id": {"type": "string"},
+                        "capability": {"type": "string"},
+                        "objective": {"type": "string"},
                         "recipe": {"type": "string"},
-                        "machine": {"type": "string"},
-                        "purpose": {"type": "string"},
+                        "target_item": {"type": "string"},
+                        "target_rate_per_minute": {"type": "number"},
+                        "zone_id": {"type": "string"},
+                        "inputs": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "additionalProperties": False,
+                                "properties": {
+                                    "material_kind": {
+                                        "type": "string",
+                                        "enum": ["item", "fluid"],
+                                    },
+                                    "material_name": {"type": "string"},
+                                    "rate_per_minute": {"type": "number"},
+                                },
+                                "required": [
+                                    "material_kind",
+                                    "material_name",
+                                    "rate_per_minute",
+                                ],
+                            },
+                        },
+                        "outputs": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "additionalProperties": False,
+                                "properties": {
+                                    "material_kind": {
+                                        "type": "string",
+                                        "enum": ["item", "fluid"],
+                                    },
+                                    "material_name": {"type": "string"},
+                                    "rate_per_minute": {"type": "number"},
+                                },
+                                "required": [
+                                    "material_kind",
+                                    "material_name",
+                                    "rate_per_minute",
+                                ],
+                            },
+                        },
+                        "strategy_preferences": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "logistics_mode": {"type": "string"},
+                                "buffer_kind": {"type": "string"},
+                                "prefer_underground": {"type": "boolean"},
+                            },
+                            "required": [
+                                "logistics_mode",
+                                "buffer_kind",
+                                "prefer_underground",
+                            ],
+                        },
                     },
-                    "required": ["id", "recipe", "machine", "purpose"],
+                    "required": [
+                        "id",
+                        "capability",
+                        "objective",
+                        "recipe",
+                        "target_item",
+                        "target_rate_per_minute",
+                        "zone_id",
+                        "inputs",
+                        "outputs",
+                        "strategy_preferences",
+                    ],
                 },
             },
             "flows": {
@@ -93,16 +175,28 @@ PLAN_SKETCH_TOOL = {
                     "additionalProperties": False,
                     "properties": {
                         "id": {"type": "string"},
-                        "item": {"type": "string"},
-                        "source_block": {"type": "string"},
-                        "target_block": {"type": "string"},
+                        "material_kind": {
+                            "type": "string",
+                            "enum": ["item", "fluid"],
+                        },
+                        "material_name": {"type": "string"},
+                        "source_id": {"type": "string"},
+                        "target_id": {"type": "string"},
+                        "rate_per_minute": {"type": "number"},
+                        "logistics_modes": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                        },
                         "target_port": {"type": "string"},
                     },
                     "required": [
                         "id",
-                        "item",
-                        "source_block",
-                        "target_block",
+                        "material_kind",
+                        "material_name",
+                        "source_id",
+                        "target_id",
+                        "rate_per_minute",
+                        "logistics_modes",
                         "target_port",
                     ],
                 },
@@ -184,6 +278,7 @@ class OpenAIMissionStrategist:
         reasoning_effort: str = "medium",
         store_responses: bool = False,
         tool_executor: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+        tool_registry: ForemanToolRegistry | None = None,
         state_store: CompanionStateStore | None = None,
         max_tool_rounds: int = 6,
     ):
@@ -195,6 +290,7 @@ class OpenAIMissionStrategist:
         self.reasoning_effort = reasoning_effort
         self.store_responses = store_responses
         self.tool_executor = tool_executor
+        self.tool_registry = tool_registry
         self.state_store = state_store
         self.max_tool_rounds = max_tool_rounds
 
@@ -217,24 +313,78 @@ class OpenAIMissionStrategist:
                 "provide coordinates, directions, Lua, RCON, commands, or mutations."
             ),
         )
+        return self._arguments_to_sketch(
+            mission,
+            stage,
+            capabilities,
+            arguments,
+            sketch_id=(
+                f"{mission.spec.id}-{stage.id}-sketch-"
+                f"{capabilities.fingerprint}"
+            ),
+        )
+
+    def repair_plan_sketch(
+        self,
+        mission: MissionState,
+        stage: MissionStage,
+        capabilities: CapabilitySnapshot,
+        technologies: tuple[TechnologySpec, ...],
+        previous: PlanSketch,
+        issues: tuple[ValidationIssue, ...],
+        attempt: int,
+    ) -> PlanSketch:
+        arguments = self._run(
+            mission,
+            stage,
+            capabilities,
+            technologies,
+            PLAN_SKETCH_TOOL,
+            (
+                "Repair the rejected topology using only the legal repair options "
+                "in validation_issues. Inspect current capabilities or material "
+                "sources when needed. This is repair attempt "
+                f"{attempt} of 3. Never provide coordinates, directions, Lua, "
+                "RCON, commands, or mutations."
+            ),
+            context_additions={
+                "previous_topology": previous.to_dict(),
+                "validation_issues": [
+                    issue.to_dict() for issue in issues
+                ],
+                "repair_attempt": attempt,
+            },
+        )
+        return self._arguments_to_sketch(
+            mission,
+            stage,
+            capabilities,
+            arguments,
+            sketch_id=(
+                f"{mission.spec.id}-{stage.id}-sketch-"
+                f"{capabilities.fingerprint}-repair-{attempt}"
+            ),
+        )
+
+    @staticmethod
+    def _arguments_to_sketch(
+        mission: MissionState,
+        stage: MissionStage,
+        capabilities: CapabilitySnapshot,
+        arguments: dict[str, Any],
+        *,
+        sketch_id: str,
+    ) -> PlanSketch:
         blocks = tuple(
-            {
-                key: value
-                for key, value in block.items()
-                if value not in {"", None}
-            }
+            TopologyBlock.from_dict(block).to_dict()
             for block in arguments.get("blocks", [])
         )
         flows = tuple(
-            {
-                key: value
-                for key, value in flow.items()
-                if value not in {"", None}
-            }
+            TopologyFlow.from_dict(flow).to_dict()
             for flow in arguments.get("flows", [])
         )
         return PlanSketch(
-            id=f"{mission.spec.id}-{stage.id}-sketch-{capabilities.fingerprint}",
+            id=sketch_id,
             mission_id=mission.spec.id,
             stage_id=stage.id,
             objective=str(arguments.get("objective", stage.objective)),
@@ -268,6 +418,7 @@ class OpenAIMissionStrategist:
                 if metric.get("item")
             },
             capability_fingerprint=capabilities.fingerprint,
+            sketch_schema=2,
         )
 
     def research_plan(
@@ -323,6 +474,7 @@ class OpenAIMissionStrategist:
         technologies: tuple[TechnologySpec, ...],
         output_tool: dict[str, Any],
         instruction: str,
+        context_additions: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         player_index = mission.spec.owner_player
         context = {
@@ -341,6 +493,7 @@ class OpenAIMissionStrategist:
                 }
                 for technology in technologies
             ],
+            **(context_additions or {}),
         }
         input_items: list[dict[str, Any]] = [
             {
@@ -358,7 +511,39 @@ class OpenAIMissionStrategist:
                 "content": json.dumps(context, separators=(",", ":")),
             },
         ]
-        tools = [*MISSION_READ_TOOLS, output_tool]
+        tool_context = ToolContext(
+            player_index=player_index,
+            force=mission.spec.force,
+            surface=mission.envelope.approved_surfaces[0],
+            mission_id=mission.spec.id,
+            stage_id=stage.id,
+            capability_fingerprint=capabilities.fingerprint,
+            session_kind="mission",
+            allowed_permissions=frozenset(
+                {
+                    ToolPermission.READ,
+                    ToolPermission.ANALYZE,
+                }
+            ),
+        )
+        if self.tool_registry is not None:
+            read_names = self.tool_registry.names(
+                permissions=(
+                    ToolPermission.READ,
+                    ToolPermission.ANALYZE,
+                ),
+                groups=(
+                    "mission",
+                    "inspection",
+                    "analysis",
+                    "shared",
+                ),
+            )
+            read_tools = self.tool_registry.schemas(read_names)
+        else:
+            read_tools = list(MISSION_READ_TOOLS)
+            read_names = tuple(str(tool["name"]) for tool in read_tools)
+        tools = [*read_tools, output_tool]
         payload = {
             "model": self.model,
             "input": input_items,
@@ -370,69 +555,43 @@ class OpenAIMissionStrategist:
                 "context": "current_turn",
             },
         }
-        transcript = list(input_items)
-        read_names = {tool["name"] for tool in MISSION_READ_TOOLS}
-        for _ in range(self.max_tool_rounds):
-            try:
-                response = self._post_response(payload)
-                if self.state_store:
-                    self.state_store.record_model_trace(
-                        player_index,
-                        payload,
-                        response,
-                    )
-            except Exception as exc:
-                if self.state_store:
-                    self.state_store.record_model_trace(
-                        player_index,
-                        payload,
-                        None,
-                        str(exc),
-                    )
-                raise
-            for item in response.get("output", []):
-                if (
-                    item.get("type") == "function_call"
-                    and item.get("name") == output_tool["name"]
-                ):
-                    return json.loads(item.get("arguments") or "{}")
-            read_calls = [
-                item
-                for item in response.get("output", [])
-                if item.get("type") == "function_call"
-                and item.get("name") in read_names
-            ]
-            if not read_calls:
-                raise MissionStrategyRequired(
-                    "model did not return a typed mission strategy"
+
+        def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            normalized = {
+                **arguments,
+                "mission_id": mission.spec.id,
+                "stage_id": stage.id,
+                "force": mission.spec.force,
+                "surface": mission.envelope.approved_surfaces[0],
+            }
+            if self.tool_registry is not None:
+                return self.tool_registry.execute(
+                    name,
+                    normalized,
+                    tool_context,
                 )
-            outputs = []
-            for call in read_calls:
-                arguments = json.loads(call.get("arguments") or "{}")
-                arguments.update(
-                    {
-                        "mission_id": mission.spec.id,
-                        "stage_id": stage.id,
-                        "force": mission.spec.force,
-                        "surface": mission.envelope.approved_surfaces[0],
-                    }
-                )
-                result = (
-                    self.tool_executor(str(call.get("name", "")), arguments)
-                    if self.tool_executor
-                    else context
-                )
-                outputs.append(
-                    {
-                        "type": "function_call_output",
-                        "call_id": call.get("call_id"),
-                        "output": json.dumps(result, separators=(",", ":")),
-                    }
-                )
-            transcript.extend(response.get("output", []))
-            transcript.extend(outputs)
-            payload = {**payload, "input": transcript}
-        raise MissionStrategyRequired("mission strategy tool loop exceeded its round limit")
+            if self.tool_executor is not None:
+                return self.tool_executor(name, normalized)
+            return context
+
+        response = ResponsesToolLoop(
+            post_response=self._post_response,
+            tools=tools,
+            executable_tool_names=read_names,
+            execute_tool=execute_tool,
+            max_rounds=self.max_tool_rounds,
+            state_store=self.state_store,
+            player_index=player_index,
+        ).run(payload)
+        for item in response.get("output", []):
+            if (
+                item.get("type") == "function_call"
+                and item.get("name") == output_tool["name"]
+            ):
+                return json.loads(item.get("arguments") or "{}")
+        raise MissionStrategyRequired(
+            "model did not return a typed mission strategy before the round limit"
+        )
 
     def _post_response(self, payload: dict[str, Any]) -> dict[str, Any]:
         request = urllib.request.Request(
@@ -517,3 +676,28 @@ class ResilientMissionStrategist:
                 capabilities,
                 technologies,
             )
+
+    def repair_plan_sketch(
+        self,
+        mission: MissionState,
+        stage: MissionStage,
+        capabilities: CapabilitySnapshot,
+        technologies: tuple[TechnologySpec, ...],
+        previous: PlanSketch,
+        issues: tuple[ValidationIssue, ...],
+        attempt: int,
+    ) -> PlanSketch:
+        repair = getattr(self.primary, "repair_plan_sketch", None)
+        if not callable(repair):
+            raise MissionStrategyRequired(
+                "the active mission strategist cannot repair a rejected topology"
+            )
+        return repair(
+            mission,
+            stage,
+            capabilities,
+            technologies,
+            previous,
+            issues,
+            attempt,
+        )

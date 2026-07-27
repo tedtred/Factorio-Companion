@@ -102,6 +102,7 @@ class WorldSnapshot:
     machine_status: dict[str, Any] = field(default_factory=dict)
     platforms: list[dict[str, Any]] = field(default_factory=list)
     input_endpoints: list[dict[str, Any]] = field(default_factory=list)
+    fluid_endpoints: list[dict[str, Any]] = field(default_factory=list)
     site_context: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -123,6 +124,9 @@ class WorldSnapshot:
             machine_status=dict(data.get("machine_status") or {}),
             platforms=[dict(value) for value in data.get("platforms", [])],
             input_endpoints=[dict(value) for value in data.get("input_endpoints", [])],
+            fluid_endpoints=[
+                dict(value) for value in data.get("fluid_endpoints", [])
+            ],
             site_context=dict(data.get("site_context") or {}),
         )
 

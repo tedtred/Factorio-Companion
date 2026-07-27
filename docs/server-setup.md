@@ -40,6 +40,8 @@ The bridge command refuses normal player calls and only answers RCON calls, wher
 /fc input add iron-plate 120
 /fc input add copper-plate 60
 /fc input list
+/fc fluid add lubricant 600
+/fc fluid list
 /fc
 /fc expand red science to 60 spm
 /fc status
@@ -69,6 +71,12 @@ allocates exactly 330 iron plate/minute and 90 copper plate/minute. A chest may
 declare more, but this milestone caps usable extraction at 120/minute per chest.
 The Plans panel shows required materials, per-endpoint allocations, block counts,
 and all verification targets.
+
+For a fluid source, select a storage tank or connected pipe and run
+`/fc fluid add <fluid> <rate-per-minute>`. The endpoint identity, connection
+position and direction, temperature bounds, force, surface, and declared rate
+are bound into the plan revision. New generic plans only use recipes and machines
+present in the force's current capability fingerprint.
 
 Long-horizon objectives such as `launch a rocket` are drafted as missions rather
 than single plans. Review the objective, expansion zone, allowed actions, risk,
@@ -109,6 +117,8 @@ through a test-only helper mod:
 ```powershell
 python scripts/run_headless_60spm.py --science red --timeout 600
 python scripts/run_headless_60spm.py --science logistic --timeout 600
+python scripts/run_headless_generic_production.py --timeout 1200
+python scripts/run_headless_rail_outpost.py --technology unlocked --skip-restarts --timeout 900
 ```
 
 The run restarts the Python scheduler during construction and reloads the save
@@ -122,6 +132,21 @@ accounting, a matching approval hash, and idempotent completed-package replay.
 Use `--skip-restarts` only for a quick local smoke run. Results and the Factorio
 log are written to science-specific directories under `artifacts/`.
 
+The generic-production scenario constructs electric-engine units from
+registered iron, copper, steel, and lubricant sources. It validates two-worker
+construction, managed output, measured intermediate and final throughput,
+service/save recovery, and a complete capability classification for the pinned
+Base and Space Age prototype catalog.
+
+The rail-outpost scenario sends the exact north-deposit request through the
+offline foreman, constructs separate two-wagon iron and copper shuttles with
+two physical workers, and verifies two loaded deliveries per service at 80% of
+the 900 items/minute deterministic quote. The mine is deliberately provisioned
+with modest drill headroom, and trains depart after one second without a cargo
+transfer. Use `--technology locked` to exercise legal prerequisite research.
+Omit `--skip-restarts` to restart the Python scheduler during construction and
+reload the Factorio save before delivery verification.
+
 The extended nightly/manual suite exercises the adverse paths:
 
 ```powershell
@@ -129,6 +154,7 @@ python scripts/run_headless_extended.py --timeout 240
 python scripts/run_headless_rocket_construction.py --timeout 600
 python scripts/run_headless_rocket_launch.py --timeout 180
 python scripts/run_headless_rocket_endgame.py --timeout 600
+python scripts/run_headless_rail_outpost.py --technology locked --timeout 1200
 ```
 
 It verifies overlap queuing without shared reservations or workers, rollback from a
@@ -138,6 +164,9 @@ multi-depot silo supply, two-worker construction, save reload while the silo is
 charging, exact construction-material accounting, and launch idempotency.
 The endgame runner additionally requires both subplans to share one mission
 grant and drives the authoritative mission state to `complete`.
+The locked rail run additionally proves capability-fingerprint refresh,
+research-to-construction transition, worker recovery, schedule persistence, and
+delivery continuity.
 
 The helper mod is not present in `mods/mod-list.json` or the production package.
 The production remote approval hook returns an error unless the helper is active.

@@ -1,6 +1,8 @@
 import unittest
 
 from factorio_companion.copilot_models import (
+    CapabilityCoverage,
+    FluidEndpoint,
     GoalSpec,
     InputAllocation,
     InputEndpoint,
@@ -10,6 +12,9 @@ from factorio_companion.copilot_models import (
     ProductionBlock,
     RiskAssessment,
     RiskLevel,
+    TopologyBlock,
+    TopologyFlow,
+    ValidationIssue,
     VerificationSpec,
     VerificationTarget,
     WorkPackage,
@@ -51,6 +56,79 @@ class CopilotModelTests(unittest.TestCase):
         restored = InputEndpoint.from_dict(endpoint.to_dict())
 
         self.assertEqual(restored, endpoint)
+
+    def test_fluid_endpoint_round_trips_connection_and_temperature(self):
+        endpoint = FluidEndpoint(
+            "lubricant-tank",
+            "lubricant",
+            900,
+            84,
+            Position(4.5, 8.5),
+            4,
+            "player",
+            "nauvis",
+            2,
+            fluidbox_index=1,
+            connection_position=Position(6.5, 8.5),
+            connection_direction=4,
+            minimum_temperature=15,
+            maximum_temperature=100,
+        )
+
+        restored = FluidEndpoint.from_dict(endpoint.to_dict())
+
+        self.assertEqual(restored, endpoint)
+        self.assertEqual(restored.available_rate, 900)
+
+    def test_schema_two_topology_types_round_trip(self):
+        block = TopologyBlock(
+            "electric-engines",
+            "generic-production",
+            "Produce electric engine units.",
+            recipe="electric-engine-unit",
+            target_item="electric-engine-unit",
+            target_rate_per_minute=30,
+            zone_id="east-yard",
+            inputs=(
+                {
+                    "material_kind": "fluid",
+                    "material_name": "lubricant",
+                },
+            ),
+        )
+        flow = TopologyFlow(
+            "lubricant-flow",
+            "fluid",
+            "lubricant",
+            "lubricant-tank",
+            block.id,
+            450,
+            ("pipe",),
+            "lubricant",
+        )
+        issue = ValidationIssue(
+            "missing_source",
+            "No lubricant source is registered.",
+            block.id,
+            "blocks[0].inputs[0]",
+            ("register_source",),
+        )
+        coverage = CapabilityCoverage(
+            "electric-engine-unit",
+            "recipe",
+            "generic-production",
+            "supported",
+            ("lubricant",),
+            capability_id="generic-production-v1",
+        )
+
+        self.assertEqual(TopologyBlock.from_dict(block.to_dict()), block)
+        self.assertEqual(TopologyFlow.from_dict(flow.to_dict()), flow)
+        self.assertEqual(ValidationIssue.from_dict(issue.to_dict()), issue)
+        self.assertEqual(
+            CapabilityCoverage.from_dict(coverage.to_dict()),
+            coverage,
+        )
 
     def test_revision_hash_is_stable_and_binds_material_changes(self):
         action = PlanAction(

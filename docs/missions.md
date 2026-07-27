@@ -43,20 +43,36 @@ The greenfield Nauvis mission currently has deterministic planners for:
 2. Electric mining into registered output buffers.
 3. Burner-furnace iron/copper smelting into registered plate buffers.
 4. Enabled solid-item assembly with up to five ingredients.
-5. Powered lab banks supplied from registered science outputs.
-6. Basic oil chemistry, sulfuric electronics, water-fed recipes, and advanced
+5. Generic fixed item/fluid production from registered chests, tanks, or pipe
+   connections, composed from typed topology and compiled against live ports.
+6. Powered lab banks supplied from registered science outputs.
+7. Basic oil chemistry, sulfuric electronics, water-fed recipes, and advanced
    oil processing.
-7. Rocket propellant, live-prototype silo construction, assembled-rocket
+8. Rocket propellant, live-prototype silo construction, assembled-rocket
    verification, and approval-bound launch.
-8. Explicit belt and inserter replenishment stages whose output buffers become
+9. Explicit belt and inserter replenishment stages whose output buffers become
    registered physical worker supply.
-9. Legal research queue progression and unlock-triggered capability refresh.
+10. Legal research queue progression and unlock-triggered capability refresh.
+11. Dedicated iron/copper rail outposts with powered mines, loading and
+    unloading buffers, bidirectional two-wagon trains, managed output
+    endpoints, and measured delivery contracts.
 
 Each domain above has deterministic unit or headless coverage. The remaining
 campaign milestone is integration: run every stage from surveyed raw resources
 through live research and one launch under a single mission grant. The foreman
-still pauses at unsupported retrofit, train, military, cross-surface, or
-planet-specific boundaries.
+still pauses at unsupported retrofit, shared-network rail modification,
+military, cross-surface, or planet-specific boundaries.
+
+The north-deposit rail mission inspects bounded ore samples, current railway
+technology, power, terrain, supplies, and existing rail infrastructure. It
+queues only missing legal rail prerequisites, then compiles separate iron and
+copper services. The first strategy intentionally uses dedicated straight lines
+when safe attachment to an existing network cannot be proven; it does not
+modify existing signals. Each service must retain its approved train, schedule,
+stops, fuel, and managed outputs and complete two loaded deliveries at 80% of
+the quoted 900 items/minute rate. The compiler provisions 32 drills per
+unmodified base-game ore service, giving the mine a small deterministic
+capacity reserve without inflating the approved delivery quote.
 
 Rocket construction leases registered processing-unit, low-density-structure,
 rocket-fuel, and manufactured-silo outputs. A worker physically collects the

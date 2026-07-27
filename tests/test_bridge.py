@@ -138,15 +138,59 @@ class BridgeTests(unittest.TestCase):
                         '"rate_per_minute":120,"unit_number":4,"position":{"x":1,"y":2},'
                         '"force":"player","surface":"nauvis"}]}'
                     )
+                if payload["action"] == "fluid_inputs":
+                    return (
+                        '{"ok":true,"fluid_inputs":[{"id":"lubricant",'
+                        '"fluid":"lubricant","rate_per_minute":900,'
+                        '"unit_number":5,"position":{"x":3,"y":4},'
+                        '"connection_position":{"x":5,"y":4},'
+                        '"force":"player","surface":"nauvis"}]}'
+                    )
                 return '{"ok":true,"status":"working"}'
 
         rcon = EndpointRcon()
         bridge = FactorioBridge(rcon)
         self.assertEqual(bridge.inputs("player", "nauvis")[0].item, "iron-plate")
+        fluid = bridge.fluid_inputs("player", "nauvis")[0]
+        self.assertEqual(fluid.fluid, "lubricant")
+        self.assertEqual(fluid.connection_position.x, 5)
         bridge.work_package_step("task-1", "package-1")
         payload = json.loads(rcon.commands[-1].removeprefix("/fcbridge "))
         self.assertEqual(payload["action"], "work_package_step")
         self.assertNotIn("idempotency_key", payload)
+
+    def test_reads_paginated_authoritative_rail_services(self):
+        class RailRcon(FakeRcon):
+            def execute(self, command):
+                self.commands.append(command)
+                payload = json.loads(command.removeprefix("/fcbridge "))
+                if "cursor" not in payload:
+                    return (
+                        '{"ok":true,"rail_services":[{"id":"iron-shuttle",'
+                        '"item":"iron-ore","delivery_count":2}],'
+                        '"next_cursor":1}'
+                    )
+                return (
+                    '{"ok":true,"rail_services":[{"id":"copper-shuttle",'
+                    '"item":"copper-ore","delivery_count":3}]}'
+                )
+
+        rcon = RailRcon()
+        services = FactorioBridge(rcon).rail_services(
+            force="player",
+            surface="nauvis",
+            mission_id="mission-1",
+        )
+        self.assertEqual(
+            [service["id"] for service in services],
+            ["iron-shuttle", "copper-shuttle"],
+        )
+        for command in rcon.commands:
+            payload = json.loads(command.removeprefix("/fcbridge "))
+            self.assertEqual(payload["action"], "rail_services")
+            self.assertEqual(payload["force"], "player")
+            self.assertEqual(payload["surface"], "nauvis")
+            self.assertEqual(payload["mission_id"], "mission-1")
 
     def test_stages_revision_bound_mission_envelope(self):
         class MissionRcon(FakeRcon):

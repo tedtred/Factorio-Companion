@@ -15,7 +15,7 @@ from .copilot_models import (
 )
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class CompanionStateStore:
@@ -322,6 +322,82 @@ class CompanionStateStore:
         )
         self.connection.commit()
 
+    def record_tool_trace(
+        self,
+        tool_name: str,
+        permission: str,
+        context: dict[str, Any],
+        arguments: dict[str, Any],
+        result: dict[str, Any] | None,
+        error: str = "",
+    ) -> None:
+        self.connection.execute(
+            """
+            INSERT INTO tool_traces(
+                session_kind, player_index, tool_name, permission,
+                context_json, arguments_json, result_json, error, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(context.get("session_kind", "conversation")),
+                int(context.get("player_index", 0)),
+                tool_name,
+                permission,
+                json.dumps(context, separators=(",", ":"), sort_keys=True),
+                json.dumps(arguments, separators=(",", ":"), sort_keys=True),
+                json.dumps(result or {}, separators=(",", ":"), sort_keys=True),
+                error,
+                time.time(),
+            ),
+        )
+        self.connection.commit()
+
+    def recent_tool_traces(
+        self,
+        *,
+        player_index: int | None = None,
+        mission_id: str = "",
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        parameters: list[Any] = []
+        if player_index is not None:
+            clauses.append("player_index = ?")
+            parameters.append(int(player_index))
+        if mission_id:
+            clauses.append(
+                "json_extract(context_json, '$.mission_id') = ?"
+            )
+            parameters.append(mission_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        parameters.append(max(1, min(500, int(limit))))
+        rows = self.connection.execute(
+            f"""
+            SELECT session_kind, player_index, tool_name, permission,
+                   context_json, arguments_json, result_json, error, created_at
+            FROM tool_traces
+            {where}
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            tuple(parameters),
+        ).fetchall()
+        return [
+            {
+                "session_kind": str(row["session_kind"]),
+                "player_index": int(row["player_index"]),
+                "tool_name": str(row["tool_name"]),
+                "permission": str(row["permission"]),
+                "context": json.loads(str(row["context_json"])),
+                "arguments": json.loads(str(row["arguments_json"])),
+                "result": json.loads(str(row["result_json"])),
+                "error": str(row["error"]),
+                "created_at": float(row["created_at"]),
+            }
+            for row in rows
+        ]
+
     def register_alert(self, alert: Alert, cooldown_seconds: float) -> bool:
         now = time.time()
         row = self.connection.execute(
@@ -478,6 +554,23 @@ class CompanionStateStore:
                 error TEXT NOT NULL,
                 created_at REAL NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS tool_traces(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_kind TEXT NOT NULL,
+                player_index INTEGER NOT NULL,
+                tool_name TEXT NOT NULL,
+                permission TEXT NOT NULL,
+                context_json TEXT NOT NULL,
+                arguments_json TEXT NOT NULL,
+                result_json TEXT NOT NULL,
+                error TEXT NOT NULL,
+                created_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_tool_traces_player
+                ON tool_traces(player_index, id);
+            CREATE INDEX IF NOT EXISTS idx_tool_traces_name
+                ON tool_traces(tool_name, id);
 
             CREATE TABLE IF NOT EXISTS processed_events(
                 event_id INTEGER PRIMARY KEY,

@@ -2,6 +2,11 @@
 
 `/fcbridge` is a private JSON-over-RCON command. In-game players cannot invoke it. Configure `fc-bridge-secret` when RCON is exposed beyond the local container network.
 
+The Python client keeps one authenticated RCON connection per bridge and
+reconnects with bounded retries after a server restart. Long-running schedulers
+must close the bridge when replacing it; opening a socket for every worker
+action can exhaust local ephemeral ports.
+
 ## Protocol v2 Envelope
 
 Requests use:
@@ -48,7 +53,11 @@ Unacknowledged events remain in Factorio save data and are replayed after a serv
 - `capabilities`: the force's deterministic fingerprint over currently enabled
   recipes, machines, entities, surfaces, researched technologies, and modifiers.
 - `inputs`: paginated registered production-input contracts.
-- `site_context`: bounded endpoints, blockers, and electric poles near a build site.
+- `fluid_inputs`: paginated registered tank and pipe-connection contracts.
+- `site_context`: bounded item/fluid endpoints, blockers, resources, water,
+  electric poles, rails, signals, and train stops near a build site.
+- `rail_services`: paginated authoritative train bindings, schedules, delivery
+  counts, and measured service state.
 - `missions`: paginated authoritative mission, stage, grant, budget, research,
   and active-plan summaries.
 - `plans` and `tasks`: paginated save-state records.
@@ -125,6 +134,11 @@ completed action or package does not consume more items or place another entity.
 Workers spawn only at a registered same-surface depot, use Factorio path requests,
 and return for inventory-safe supply trips.
 
+Rail package actions add station naming, atomic train fueling, schedule
+configuration, and managed-output registration. Rolling-stock verification
+follows the authoritative train ID after it moves instead of requiring a
+locomotive to remain at its construction coordinate.
+
 Schema-v2 sequential tasks continue through `worker_step` unchanged.
 
 ## Verification
@@ -142,10 +156,16 @@ than assuming the transient `rocket_parts` counter is monotonic. Launch
 verification separately binds that silo identity and requires the force launch
 statistic to increase after the approved worker action.
 
+Rail-delivery verification binds each train, its two uniquely named connected
+stops, cargo item, fuel, and schedule. It requires two loaded arrivals per
+service and at least 80% of the approved delivery quote before completing.
+
 ## Save Migration
 
-`ensure_storage` upgrades older saves to schema version 5 in place. Existing IDs,
+`ensure_storage` upgrades older saves to schema version 6 in place. Existing IDs,
 actions, revision hashes, and approval grants are retained. Mission, grant,
-research, input, package, verification, path-request, and action-result
-collections are defaulted without rewriting older plan revisions. Legacy workers
-are adopted as owner `0` until replaced by per-player workers.
+research, item/fluid input, topology, package, verification, path-request, and
+action-result collections are defaulted without rewriting older plan revisions.
+Rail service and delivery collections are likewise defaulted without changing
+existing mission or plan hashes.
+Legacy workers are adopted as owner `0` until replaced by per-player workers.

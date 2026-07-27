@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import re
 import unittest
 
 
@@ -8,6 +9,26 @@ PRODUCTION_MOD_LIST = json.loads(Path("mods/mod-list.json").read_text(encoding="
 
 
 class LuaStaticTests(unittest.TestCase):
+    def test_control_chunk_keeps_headroom_below_lua_local_limit(self):
+        local_bindings = 0
+        for line in CONTROL.splitlines():
+            if re.match(r"^local function\s+[A-Za-z_][A-Za-z0-9_]*", line):
+                local_bindings += 1
+                continue
+            declaration = re.match(r"^local\s+([^=]+?)(?:\s*=|$)", line)
+            if declaration is None:
+                continue
+            names = [
+                name.strip()
+                for name in declaration.group(1).split(",")
+            ]
+            if names and all(
+                re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
+                for name in names
+            ):
+                local_bindings += len(names)
+        self.assertLessEqual(local_bindings, 190)
+
     def test_registers_player_and_bridge_commands(self):
         self.assertIn('COMMAND_NAME = "fc"', CONTROL)
         self.assertIn('BRIDGE_COMMAND_NAME = "fcbridge"', CONTROL)
@@ -55,6 +76,14 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn('GUI_FRAME = "fc_companion_frame"', CONTROL)
         self.assertIn("on_gui_click", CONTROL)
 
+    def test_plan_validation_checks_mutual_planned_collisions(self):
+        self.assertIn("mission_api.planned_collision_box", CONTROL)
+        self.assertIn("mission_api.planned_collision_layers", CONTROL)
+        self.assertIn("mission_api.planned_entities_collide", CONTROL)
+        self.assertIn("mission_api.planned_collision_record", CONTROL)
+        self.assertIn("local bucket_size = 8", CONTROL)
+        self.assertIn("planned collision between", CONTROL)
+
     def test_worker_withdrawal_preflights_capacity_and_rolls_back(self):
         self.assertIn("get_insertable_count", CONTROL)
         self.assertIn("entry.inventory.insert", CONTROL)
@@ -63,6 +92,23 @@ class LuaStaticTests(unittest.TestCase):
             "total_supply_items(task.force, task.surface, nil)",
             CONTROL,
         )
+
+    def test_worker_reaches_supply_aggregation_origin_before_withdrawal(self):
+        start = CONTROL.index("if not package.batch_supplied then")
+        end = CONTROL.index("local ok_supply, supply_error", start)
+        supply_trip = CONTROL[start:end]
+        self.assertIn(
+            "distance(worker.position, origin) > WORKER_SUPPLY_ARRIVAL_DISTANCE",
+            supply_trip,
+        )
+        self.assertNotIn(
+            "distance(worker.position, origin) > WORKER_REACH_DISTANCE",
+            supply_trip,
+        )
+        self.assertIn("WORKER_REACH_DISTANCE - 2", CONTROL)
+        self.assertIn("local WORKER_SUPPLY_ARRIVAL_DISTANCE = 2.5", CONTROL)
+        self.assertIn("mission_api.finish_worker_movement", supply_trip)
+        self.assertIn("source_positions[first].x + source_positions[second].x", CONTROL)
 
     def test_richer_observations_and_catalog_are_exposed(self):
         self.assertIn('action == "observe"', CONTROL)
@@ -123,8 +169,22 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("silo is starved for ingredients", CONTROL)
         self.assertIn("depleted endpoints=", CONTROL)
 
-    def test_schema_five_missions_and_package_execution_are_present(self):
-        self.assertIn("local SCHEMA_VERSION = 5", CONTROL)
+    def test_rail_services_are_identity_bound_and_delivery_verified(self):
+        self.assertIn("mission_api.worker_fuel_train", CONTROL)
+        self.assertIn("mission_api.worker_configure_train", CONTROL)
+        self.assertIn("mission_api.rail_carriage_action_valid", CONTROL)
+        self.assertIn('domain == "rail-deliveries"', CONTROL)
+        self.assertIn('action == "rail_services"', CONTROL)
+        self.assertIn("state.rail_services", CONTROL)
+        self.assertIn("state.rail_deliveries", CONTROL)
+        self.assertIn("on_train_changed_state", CONTROL)
+        self.assertIn("approved rail schedule changed", CONTROL)
+        self.assertIn("service.expected_cargo_wagons", CONTROL)
+        self.assertIn("approved rail service composition changed", CONTROL)
+        self.assertIn("verified two deliveries per rail service", CONTROL)
+
+    def test_schema_six_missions_endpoints_and_package_execution_are_present(self):
+        self.assertIn("local SCHEMA_VERSION = 6", CONTROL)
         self.assertIn("local MAX_SITE_CONTEXT_ENTITIES = 20000", CONTROL)
         self.assertIn("local MAX_PLAN_GHOSTS = 5000", CONTROL)
         self.assertIn("local function validate_input_egress", CONTROL)
@@ -145,6 +205,11 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("force.set_cease_fire(enemy, true)", CONTROL)
         self.assertIn("enemy.set_cease_fire(force, true)", CONTROL)
         self.assertIn('action == "inputs"', CONTROL)
+        self.assertIn('action == "fluid_inputs"', CONTROL)
+        self.assertIn("state.fluid_endpoints", CONTROL)
+        self.assertIn("state.fluid_rate_allocations", CONTROL)
+        self.assertIn("mission_api.store_fluid_endpoint", CONTROL)
+        self.assertIn('if action == "fluid" then', CONTROL)
         self.assertIn('action == "site_context"', CONTROL)
         self.assertIn('action == "work_package_step"', CONTROL)
         self.assertIn("surface.request_path", CONTROL)

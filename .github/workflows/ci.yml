@@ -39,3 +39,41 @@ jobs:
         with:
           name: headless-${{ matrix.science }}-60spm
           path: artifacts/headless-${{ matrix.science }}-60spm
+
+  headless-generic-production:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Pull pinned Factorio runtime
+        run: docker pull factoriotools/factorio:2.0.77
+      - name: Run generic solid and fluid acceptance workflow
+        run: python scripts/run_headless_generic_production.py --timeout 1200
+      - name: Upload scenario artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: headless-generic-production
+          path: artifacts/headless-generic-production
+
+  headless-rail-outpost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Pull pinned Factorio runtime
+        run: docker pull factoriotools/factorio:2.0.77
+      - name: Run unlocked north-deposit rail smoke workflow
+        run: python scripts/run_headless_rail_outpost.py --technology unlocked --skip-restarts --timeout 900
+      - name: Upload scenario artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: headless-rail-outpost-unlocked
+          path: artifacts/headless-rail-outpost-unlocked

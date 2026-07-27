@@ -1,4 +1,5 @@
 local MOD_VERSION = "1.0.0"
+local mission_api = {}
 local COMMAND_NAME = "fc"
 local BRIDGE_COMMAND_NAME = "fcbridge"
 local MAX_EVENTS_PER_POLL = 50
@@ -9,7 +10,9 @@ local MAX_SITE_CONTEXT_RESOURCE_SAMPLES = 1024
 local MAX_SITE_CONTEXT_RESOURCE_SAMPLES_PER_NAME = 256
 local MAX_WATER_ROW_RUNS = 8192
 local WORKER_REACH_DISTANCE = 12
-local SCHEMA_VERSION = 5
+local WORKER_APPROACH_MARGIN = 4
+local WORKER_SUPPLY_ARRIVAL_DISTANCE = 2.5
+local SCHEMA_VERSION = 6
 local DEFAULT_MAX_WORKERS_PER_PLAYER_SURFACE = 2
 local MAX_IDEMPOTENCY_RECORDS = 2000
 local GUI_TOGGLE = "fc_toggle_button"
@@ -22,6 +25,10 @@ local GUI_ENDPOINT_ITEM = "fc_endpoint_item"
 local GUI_ENDPOINT_RATE = "fc_endpoint_rate"
 local GUI_ENDPOINT_ADD = "fc_endpoint_add"
 local GUI_ENDPOINT_REMOVE = "fc_endpoint_remove"
+mission_api.GUI_FLUID_ENDPOINT_ITEM = "fc_fluid_endpoint_item"
+mission_api.GUI_FLUID_ENDPOINT_RATE = "fc_fluid_endpoint_rate"
+mission_api.GUI_FLUID_ENDPOINT_ADD = "fc_fluid_endpoint_add"
+mission_api.GUI_FLUID_ENDPOINT_REMOVE = "fc_fluid_endpoint_remove"
 local clear_plan_preview
 local render_plan_preview
 local toggle_companion_gui
@@ -30,7 +37,6 @@ local release_task_reservation
 local release_task_workers
 local sorted_keys
 local page_bounds
-local mission_api = {}
 
 local function trim(value)
   if value == nil then
@@ -81,6 +87,11 @@ local function ensure_storage()
   state.supply_chests = state.supply_chests or {}
   state.input_endpoints = state.input_endpoints or {}
   state.input_rate_allocations = state.input_rate_allocations or {}
+  state.fluid_endpoints = state.fluid_endpoints or {}
+  state.fluid_rate_allocations = state.fluid_rate_allocations or {}
+  state.topology_drafts = state.topology_drafts or {}
+  state.rail_services = state.rail_services or {}
+  state.rail_deliveries = state.rail_deliveries or {}
   state.workers = state.workers or {}
   state.reservations = state.reservations or {}
   state.executed_actions = state.executed_actions or {}
@@ -153,6 +164,19 @@ local function ensure_storage()
       mission.blocker = mission.blocker or ""
     end
     state.schema_version = 5
+  end
+  if state.schema_version < 6 then
+    state.fluid_endpoints = state.fluid_endpoints or {}
+    state.fluid_rate_allocations = state.fluid_rate_allocations or {}
+    state.topology_drafts = state.topology_drafts or {}
+    for _, plan in pairs(state.plans) do
+      plan.fluid_endpoints = plan.fluid_endpoints or {}
+      plan.fluid_allocations = plan.fluid_allocations or {}
+    end
+    for _, mission in pairs(state.missions) do
+      mission.fluid_allocations = mission.fluid_allocations or {}
+    end
+    state.schema_version = 6
   end
   return state
 end
@@ -597,6 +621,27 @@ local function release_input_allocations(task)
       end
     end
   end
+  for _, allocation in ipairs(plan.fluid_allocations or {}) do
+    local endpoint_id = tostring(allocation.endpoint_id or "")
+    local rates = state.fluid_rate_allocations[endpoint_id]
+    local rate = rates and tonumber(rates[tostring(plan.id)]) or nil
+    if rate ~= nil then
+      rates[tostring(plan.id)] = nil
+      if next(rates) == nil then
+        state.fluid_rate_allocations[endpoint_id] = nil
+      end
+    end
+    if rate ~= nil and mission ~= nil and
+      mission.fluid_allocations ~= nil and rate > 0 then
+      mission.fluid_allocations[endpoint_id] = math.max(
+        0,
+        (tonumber(mission.fluid_allocations[endpoint_id]) or 0) - rate
+      )
+      if mission.fluid_allocations[endpoint_id] == 0 then
+        mission.fluid_allocations[endpoint_id] = nil
+      end
+    end
+  end
 end
 
 local function release_unstarted_input_allocations(task)
@@ -624,6 +669,26 @@ local function cancel_task_record(task, actor_name, actor_index)
   if plan ~= nil and plan.revision_hash == task.revision_hash then
     plan.status = "cancelled"
     plan.cancelled_tick = game.tick
+  end
+  for service_id, service in pairs(state.rail_services) do
+    if tostring(service.task_id or "") == tostring(task.id or "") then
+      local surface = get_surface(service.surface)
+      local force = get_force(service.force)
+      for _, locomotive in ipairs(surface.find_entities_filtered({
+        type = "locomotive",
+        force = force
+      })) do
+        if locomotive.valid and locomotive.train ~= nil and
+          tonumber(locomotive.train.id) == tonumber(service.train_id) then
+          locomotive.train.manual_mode = true
+          break
+        end
+      end
+      service.status = "cancelled"
+      service.cancelled_tick = game.tick
+      state.rail_deliveries[service_id] =
+        state.rail_deliveries[service_id] or {}
+    end
   end
   add_event("task_cancelled", {
     task_id = task.id,
@@ -861,6 +926,7 @@ local function register_supply_chest(player)
     surface = entity.surface.name,
     position = position_to_table(entity.position),
     name = entity.name,
+    entity_name = entity.name,
     force = player.force.name
   }
   print_to_player(player, "Registered " .. entity.name .. " as a companion supply chest.")
@@ -1022,6 +1088,206 @@ local function input_list_text(player)
   return table.concat(lines, "\n")
 end
 
+mission_api.fluid_connection_for_entity = function(entity, fluidbox_index)
+  local connection_position = nil
+  local connection_direction = nil
+  local ok_connections, connections = pcall(function()
+    return entity.fluidbox.get_pipe_connections(fluidbox_index)
+  end)
+  if ok_connections and type(connections) == "table" then
+    for _, connection in pairs(connections) do
+      local position =
+        connection.target_position or connection.position
+      if position ~= nil then
+        connection_position = position_to_table(position)
+        local dx = position.x - entity.position.x
+        local dy = position.y - entity.position.y
+        if math.abs(dx) >= math.abs(dy) then
+          connection_direction =
+            dx >= 0 and defines.direction.east or defines.direction.west
+        else
+          connection_direction =
+            dy >= 0 and defines.direction.south or defines.direction.north
+        end
+        break
+      end
+    end
+  end
+  return connection_position, connection_direction
+end
+
+mission_api.store_fluid_endpoint = function(
+  entity,
+  fluid,
+  rate,
+  owner_player,
+  endpoint_id
+)
+  if entity == nil or not entity.valid or entity.unit_number == nil then
+    return false, "fluid endpoint entity is unavailable"
+  end
+  if prototypes.fluid[fluid] == nil or tonumber(rate) == nil or
+    tonumber(rate) <= 0 then
+    return false, "fluid endpoint fluid and rate are invalid"
+  end
+  local ok_fluidbox, fluidbox = pcall(function()
+    return entity.fluidbox
+  end)
+  if not ok_fluidbox or fluidbox == nil or #fluidbox == 0 then
+    return false, "fluid endpoint entity has no fluid connection"
+  end
+  local ok_contents, contents = pcall(function()
+    return entity.get_fluid_contents()
+  end)
+  if ok_contents and type(contents) == "table" then
+    for name, amount in pairs(contents) do
+      if name ~= fluid and (tonumber(amount) or 0) > 0 then
+        return false, "fluid endpoint currently contains " .. tostring(name)
+      end
+    end
+  end
+
+  local fluidbox_index = 1
+  local temperature = nil
+  for index = 1, #fluidbox do
+    local current = fluidbox[index]
+    if current ~= nil and current.name == fluid then
+      fluidbox_index = index
+      temperature = tonumber(current.temperature)
+      break
+    end
+  end
+  local connection_position, connection_direction =
+    mission_api.fluid_connection_for_entity(entity, fluidbox_index)
+  endpoint_id = trim(endpoint_id)
+  if endpoint_id == "" then
+    endpoint_id =
+      "fc-fluid-" .. tostring(entity.unit_number) .. "-" .. fluid
+  end
+  local state = ensure_storage()
+  local existing = state.fluid_endpoints[endpoint_id]
+  if existing ~= nil then
+    if existing.unit_number == entity.unit_number and
+      existing.fluid == fluid and
+      tonumber(existing.rate_per_minute) == tonumber(rate) then
+      return true, existing, true
+    end
+    return false, "fluid endpoint ID already binds another contract"
+  end
+  local endpoint = {
+    id = endpoint_id,
+    fluid = fluid,
+    rate_per_minute = tonumber(rate),
+    unit_number = entity.unit_number,
+    name = entity.name,
+    position = position_to_table(entity.position),
+    direction = entity.direction or defines.direction.east,
+    force = entity.force.name,
+    surface = entity.surface.name,
+    owner_player = tonumber(owner_player) or 0,
+    fluidbox_index = fluidbox_index,
+    connection_position = connection_position,
+    connection_direction = connection_direction,
+    minimum_temperature = temperature,
+    maximum_temperature = temperature,
+    created_tick = game.tick
+  }
+  state.fluid_endpoints[endpoint_id] = endpoint
+  return true, endpoint, false
+end
+
+mission_api.register_fluid_endpoint = function(player, parameters)
+  local entity = player.selected
+  if entity == nil or not entity.valid or entity.unit_number == nil or
+    entity.force.name ~= player.force.name then
+    print_to_player(
+      player,
+      "Select a same-force tank, pipe, pump, or fluid machine first."
+    )
+    return
+  end
+  local fluid, rate_text = split_first(trim(parameters))
+  local rate = tonumber(rate_text)
+  if fluid == "" or prototypes.fluid[fluid] == nil or
+    rate == nil or rate <= 0 then
+    print_to_player(
+      player,
+      "Usage: /fc fluid add <fluid-name> <rate-per-minute>"
+    )
+    return
+  end
+  local ok, endpoint_or_error = mission_api.store_fluid_endpoint(
+    entity,
+    fluid,
+    rate,
+    player.index,
+    nil
+  )
+  if not ok then
+    print_to_player(player, endpoint_or_error)
+    return
+  end
+  print_to_player(
+    player,
+    "Registered " .. entity.name .. " as " .. fluid ..
+      " input at " .. tostring(rate) .. "/min."
+  )
+end
+
+mission_api.remove_fluid_endpoint = function(player, endpoint_id)
+  local state = ensure_storage()
+  local removed = 0
+  if endpoint_id ~= nil and trim(endpoint_id) ~= "" then
+    local endpoint = state.fluid_endpoints[trim(endpoint_id)]
+    if endpoint ~= nil and
+      (endpoint.owner_player == player.index or
+        endpoint.force == player.force.name or player.admin) then
+      state.fluid_endpoints[trim(endpoint_id)] = nil
+      removed = 1
+    end
+  else
+    local selected = player.selected
+    if selected == nil or not selected.valid or selected.unit_number == nil then
+      print_to_player(
+        player,
+        "Select a registered fluid endpoint or provide its endpoint ID."
+      )
+      return
+    end
+    for id, endpoint in pairs(state.fluid_endpoints) do
+      if endpoint.unit_number == selected.unit_number and
+        (endpoint.owner_player == player.index or player.admin) then
+        state.fluid_endpoints[id] = nil
+        removed = removed + 1
+      end
+    end
+  end
+  print_to_player(player, "Removed " .. tostring(removed) ..
+    " fluid endpoint(s).")
+end
+
+local function fluid_list_text(player)
+  local lines = {"Companion fluid inputs:"}
+  local count = 0
+  for id, endpoint in pairs(ensure_storage().fluid_endpoints) do
+    if endpoint.force == player.force.name and
+      endpoint.surface == player.surface.name then
+      count = count + 1
+      table.insert(
+        lines,
+        " - " .. id .. ": " .. endpoint.fluid .. " at " ..
+          tostring(endpoint.rate_per_minute) .. "/min (" ..
+          tostring(endpoint.position.x) .. "," ..
+          tostring(endpoint.position.y) .. ")"
+      )
+    end
+  end
+  if count == 0 then
+    table.insert(lines, " - none registered on this surface")
+  end
+  return table.concat(lines, "\n")
+end
+
 local function worker_status_text(player_index, force_name)
   local state = ensure_storage()
   local lines = {"Companion workers:"}
@@ -1165,6 +1431,24 @@ local function handle_fc(command)
       print_to_player(player, input_list_text(player))
     else
       print_to_player(player, "Usage: /fc input add <item> <rate/min>|remove [id]|list")
+    end
+    return
+  end
+
+  if action == "fluid" then
+    local fluid_action, fluid_parameters = split_first(rest)
+    fluid_action = string.lower(fluid_action)
+    if fluid_action == "add" then
+      mission_api.register_fluid_endpoint(player, fluid_parameters)
+    elseif fluid_action == "remove" then
+      mission_api.remove_fluid_endpoint(player, fluid_parameters)
+    elseif fluid_action == "list" or fluid_action == "" then
+      print_to_player(player, fluid_list_text(player))
+    else
+      print_to_player(
+        player,
+        "Usage: /fc fluid add <fluid> <rate/min>|remove [id]|list"
+      )
     end
     return
   end
@@ -1572,6 +1856,62 @@ local function input_endpoint_summaries(force_name, surface_name, player_index)
   return result
 end
 
+mission_api.fluid_endpoint_summaries = function(
+  force_name,
+  surface_name,
+  player_index
+)
+  local result = {}
+  local state = ensure_storage()
+  local endpoints = state.fluid_endpoints
+  for _, id in ipairs(sorted_keys(endpoints)) do
+    local endpoint = endpoints[id]
+    local entity = resolve_entity(endpoint)
+    if entity ~= nil and entity.valid and
+      (force_name == nil or force_name == "" or
+        endpoint.force == force_name) and
+      (surface_name == nil or surface_name == "" or
+        endpoint.surface == surface_name) and
+      (player_index == nil or player_index == 0 or
+        endpoint.owner_player == player_index or
+        endpoint.force == force_name) then
+      endpoint.position = position_to_table(entity.position)
+      endpoint.direction = entity.direction or endpoint.direction
+      local connection_position, connection_direction =
+        mission_api.fluid_connection_for_entity(
+          entity,
+          tonumber(endpoint.fluidbox_index) or 1
+        )
+      endpoint.connection_position =
+        connection_position or endpoint.connection_position
+      endpoint.connection_direction =
+        connection_direction or endpoint.connection_direction
+      local summary = {}
+      for key, value in pairs(endpoint) do
+        summary[key] = value
+      end
+      local allocated = 0
+      for _, rate in pairs(state.fluid_rate_allocations[id] or {}) do
+        allocated = allocated + (tonumber(rate) or 0)
+      end
+      local capacity = math.max(
+        0,
+        tonumber(endpoint.rate_per_minute) or 0
+      )
+      summary.allocated_rate_per_minute = allocated
+      summary.available_rate_per_minute =
+        math.max(0, capacity - allocated)
+      local ok_contents, contents = pcall(function()
+        return entity.get_fluid_contents()
+      end)
+      summary.contents =
+        ok_contents and type(contents) == "table" and contents or {}
+      table.insert(result, summary)
+    end
+  end
+  return result
+end
+
 local function site_context_summary(
   force,
   surface,
@@ -1602,6 +1942,12 @@ local function site_context_summary(
   local water_rows = {}
   local water_coverage_complete = true
   local offshore_pump_placements = {}
+  local rail_infrastructure = {
+    rails = {},
+    signals = {},
+    stops = {},
+    rolling_stock = {}
+  }
   local entities = surface.find_entities_filtered({area = area})
   table.sort(entities, function(left, right)
     local left_dx = left.position.x - center.x
@@ -1670,6 +2016,108 @@ local function site_context_summary(
     end
   end
   for _, entity in ipairs(entities) do
+    if entity.valid and entity.force == force then
+      if entity.type == "straight-rail" or
+        entity.type == "curved-rail-a" or
+        entity.type == "curved-rail-b" or
+        entity.type == "half-diagonal-rail" or
+        entity.type == "elevated-straight-rail" or
+        entity.type == "elevated-curved-rail-a" or
+        entity.type == "elevated-curved-rail-b" or
+        entity.type == "elevated-half-diagonal-rail" then
+        if #rail_infrastructure.rails < MAX_SITE_CONTEXT_ENTITIES then
+          local ok_length, segment_length = pcall(function()
+            return entity.get_rail_segment_length()
+          end)
+          table.insert(rail_infrastructure.rails, {
+            name = entity.name,
+            type = entity.type,
+            unit_number = entity.unit_number,
+            position = position_to_table(entity.position),
+            direction = entity.direction,
+            segment_length =
+              ok_length and tonumber(segment_length) or nil,
+            trains_in_block = tonumber(
+              mission_api.safe_property(
+                entity,
+                "trains_in_block",
+                0
+              )
+            ) or 0
+          })
+        end
+      elseif entity.type == "rail-signal" or
+        entity.type == "rail-chain-signal" then
+        if #rail_infrastructure.signals < MAX_SITE_CONTEXT_ENTITIES then
+          local ok_rails, connected_rails = pcall(function()
+            return entity.get_connected_rails()
+          end)
+          table.insert(rail_infrastructure.signals, {
+            name = entity.name,
+            type = entity.type,
+            unit_number = entity.unit_number,
+            position = position_to_table(entity.position),
+            direction = entity.direction,
+            connected_rail_count =
+              ok_rails and #(connected_rails or {}) or 0,
+            signal_state = mission_api.safe_property(
+              entity,
+              "signal_state",
+              nil
+            )
+          })
+        end
+      elseif entity.type == "train-stop" then
+        if #rail_infrastructure.stops < MAX_SITE_CONTEXT_ENTITIES then
+          local connected = mission_api.safe_property(
+            entity,
+            "connected_rail",
+            nil
+          )
+          table.insert(rail_infrastructure.stops, {
+            name = entity.name,
+            type = entity.type,
+            unit_number = entity.unit_number,
+            position = position_to_table(entity.position),
+            direction = entity.direction,
+            station_name = mission_api.safe_property(
+              entity,
+              "backer_name",
+              ""
+            ),
+            connected_rail_unit_number =
+              connected and connected.unit_number or nil,
+            connected_rail_position =
+              connected and position_to_table(connected.position) or nil
+          })
+        end
+      elseif entity.type == "locomotive" or
+        entity.type == "cargo-wagon" or
+        entity.type == "fluid-wagon" or
+        entity.type == "artillery-wagon" then
+        if #rail_infrastructure.rolling_stock <
+          MAX_SITE_CONTEXT_ENTITIES then
+          local train = mission_api.safe_property(
+            entity,
+            "train",
+            nil
+          )
+          table.insert(rail_infrastructure.rolling_stock, {
+            name = entity.name,
+            type = entity.type,
+            unit_number = entity.unit_number,
+            position = position_to_table(entity.position),
+            direction = entity.direction,
+            train_id = train and train.id or nil,
+            train_state = train and train.state or nil,
+            manual_mode = train and train.manual_mode or nil,
+            has_path = train and train.has_path or nil,
+            station_name = train and train.station and
+              train.station.backer_name or nil
+          })
+        end
+      end
+    end
     if entity.valid and entity.type ~= "electric-pole" and
       entity.type ~= "character" and entity.type ~= "resource" and
       entity.type ~= "item-entity" and entity.type ~= "corpse" then
@@ -1903,7 +2351,14 @@ local function site_context_summary(
       right_bottom_y = water_bottom
     },
     offshore_pump_placements = offshore_pump_placements,
-    input_endpoints = input_endpoint_summaries(force.name, surface.name, nil)
+    rail_infrastructure = rail_infrastructure,
+    input_endpoints = input_endpoint_summaries(force.name, surface.name, nil),
+    fluid_endpoints =
+      mission_api.fluid_endpoint_summaries(
+        force.name,
+        surface.name,
+        nil
+      )
   }
 end
 
@@ -1919,6 +2374,24 @@ local function bridge_inputs(payload)
     table.insert(result, endpoints[index])
   end
   return {ok = true, inputs = result, next_cursor = next_cursor}
+end
+
+local function bridge_fluid_inputs(payload)
+  local endpoints = mission_api.fluid_endpoint_summaries(
+    trim(payload.force),
+    trim(payload.surface),
+    tonumber(payload.player_index)
+  )
+  local first, last, next_cursor = page_bounds(payload, #endpoints)
+  local result = {}
+  for index = first, last do
+    table.insert(result, endpoints[index])
+  end
+  return {
+    ok = true,
+    fluid_inputs = result,
+    next_cursor = next_cursor
+  }
 end
 
 local function bridge_site_context(payload)
@@ -2030,6 +2503,8 @@ local function build_snapshot(payload)
     tasks = task_summaries(),
     supply_chests = supply_summaries(),
     input_endpoints = input_endpoint_summaries(nil, nil, nil),
+    fluid_endpoints =
+      mission_api.fluid_endpoint_summaries(nil, nil, nil),
     workers = worker_summaries(),
     production = production,
     fluids = fluids,
@@ -2063,7 +2538,11 @@ local function serialize_ingredient(ingredient)
     name = ingredient.name,
     type = ingredient.type or "item",
     amount = ingredient.amount or ingredient.amount_min or 1,
-    fluidbox_index = ingredient.fluidbox_index
+    fluidbox_index = ingredient.fluidbox_index,
+    minimum_temperature = ingredient.minimum_temperature,
+    maximum_temperature = ingredient.maximum_temperature,
+    catalyst_amount = ingredient.catalyst_amount,
+    ignored_by_productivity = ingredient.ignored_by_productivity
   }
 end
 
@@ -2233,8 +2712,24 @@ local function bridge_catalog(payload)
             type = product.type or "item",
             amount = product.amount or product.amount_min or 1,
             probability = product.probability or 1,
-            fluidbox_index = product.fluidbox_index
+            fluidbox_index = product.fluidbox_index,
+            temperature = product.temperature,
+            catalyst_amount = product.catalyst_amount,
+            ignored_by_productivity = product.ignored_by_productivity
           })
+        end
+        local surface_conditions = {}
+        local ok_conditions, conditions = pcall(function()
+          return recipe.prototype.surface_conditions
+        end)
+        if ok_conditions and conditions ~= nil then
+          for _, condition in pairs(conditions) do
+            table.insert(surface_conditions, {
+              property = condition.property,
+              min = condition.min,
+              max = condition.max
+            })
+          end
         end
         table.insert(result, {
           name = recipe.name,
@@ -2243,7 +2738,8 @@ local function bridge_catalog(payload)
           hidden = recipe.hidden,
           categories = recipe_categories(recipe),
           ingredients = ingredients,
-          products = products
+          products = products,
+          surface_conditions = surface_conditions
         })
       end
     end
@@ -2315,7 +2811,17 @@ local function bridge_catalog(payload)
       table.insert(result, {
         name = prototype.name,
         stack_size = prototype.stack_size,
-        available = item_is_available(force, prototype.name)
+        available = item_is_available(force, prototype.name),
+        spoil_ticks = tonumber(mission_api.safe_property(
+          prototype,
+          "spoil_ticks",
+          0
+        )) or 0,
+        spoil_result = mission_api.safe_property(
+          mission_api.safe_property(prototype, "spoil_result", nil),
+          "name",
+          nil
+        )
       })
     end
     return {ok = true, items = result, next_cursor = next_cursor}
@@ -2900,6 +3406,13 @@ local function validate_plan_shape(plan)
       flows[flow_id] = true
     end
   end
+  if tonumber(plan.revision_schema or 1) >= 4 then
+    if type(plan.fluid_endpoints) ~= "table" or
+      type(plan.fluid_allocations) ~= "table" then
+      return false,
+        "schema-4 plans require fluid endpoints and fluid allocations"
+    end
+  end
   return true, nil
 end
 
@@ -3015,17 +3528,314 @@ render_plan_preview = function(plan)
   return #objects
 end
 
+mission_api.planned_collision_box = function(ghost)
+  local prototype = prototypes.entity[tostring(ghost.name or "")]
+  local position = table_to_position(ghost.position)
+  if prototype == nil or position == nil then
+    return nil
+  end
+  local raw = prototype.collision_box
+  local left_top = raw.left_top or raw[1]
+  local right_bottom = raw.right_bottom or raw[2]
+  local corners = {
+    {x = left_top.x, y = left_top.y},
+    {x = left_top.x, y = right_bottom.y},
+    {x = right_bottom.x, y = left_top.y},
+    {x = right_bottom.x, y = right_bottom.y}
+  }
+  local orientation = math.floor((tonumber(ghost.direction) or 0) / 4) % 4
+  local minimum_x = math.huge
+  local minimum_y = math.huge
+  local maximum_x = -math.huge
+  local maximum_y = -math.huge
+  for _, corner in ipairs(corners) do
+    local x = corner.x
+    local y = corner.y
+    if orientation == 1 then
+      x, y = -y, x
+    elseif orientation == 2 then
+      x, y = -x, -y
+    elseif orientation == 3 then
+      x, y = y, -x
+    end
+    minimum_x = math.min(minimum_x, position.x + x)
+    minimum_y = math.min(minimum_y, position.y + y)
+    maximum_x = math.max(maximum_x, position.x + x)
+    maximum_y = math.max(maximum_y, position.y + y)
+  end
+  return {
+    left = minimum_x,
+    top = minimum_y,
+    right = maximum_x,
+    bottom = maximum_y
+  }
+end
+
+mission_api.planned_collision_layers = function(ghost)
+  local prototype = prototypes.entity[tostring(ghost.name or "")]
+  if prototype == nil then
+    return {}, 0
+  end
+  local ok_mask, mask = pcall(function()
+    return prototype.collision_mask
+  end)
+  if not ok_mask or mask == nil then
+    return {}, 0
+  end
+  local ok_layers, layers = pcall(function()
+    return mask.layers
+  end)
+  local source = ok_layers and layers or mask
+  local result = {}
+  local count = 0
+  local ok_pairs = pcall(function()
+    for key, value in pairs(source or {}) do
+      local layer = type(key) == "number" and value or key
+      local enabled = type(key) == "number" or value == true
+      if enabled and layer ~= nil and not result[tostring(layer)] then
+        result[tostring(layer)] = true
+        count = count + 1
+      end
+    end
+  end)
+  if not ok_pairs then
+    return {}, 0
+  end
+  return result, count
+end
+
+mission_api.planned_entities_collide = function(left, right)
+  local left_box = mission_api.planned_collision_box(left)
+  local right_box = mission_api.planned_collision_box(right)
+  if left_box == nil or right_box == nil then
+    return false
+  end
+  local boxes_overlap =
+    left_box.left < right_box.right and
+    right_box.left < left_box.right and
+    left_box.top < right_box.bottom and
+    right_box.top < left_box.bottom
+  if not boxes_overlap then
+    return false
+  end
+  local left_layers, left_count =
+    mission_api.planned_collision_layers(left)
+  local right_layers, right_count =
+    mission_api.planned_collision_layers(right)
+  if left_count == 0 or right_count == 0 then
+    return false
+  end
+  for layer, _ in pairs(left_layers) do
+    if right_layers[layer] then
+      return true
+    end
+  end
+  return false
+end
+
+mission_api.planned_collision_record = function(ghost)
+  local layers, layer_count =
+    mission_api.planned_collision_layers(ghost)
+  return {
+    ghost = ghost,
+    box = mission_api.planned_collision_box(ghost),
+    layers = layers,
+    layer_count = layer_count
+  }
+end
+
+mission_api.planned_collision_records_collide = function(left, right)
+  if left.box == nil or right.box == nil then
+    return false
+  end
+  local boxes_overlap =
+    left.box.left < right.box.right and
+    right.box.left < left.box.right and
+    left.box.top < right.box.bottom and
+    right.box.top < left.box.bottom
+  if not boxes_overlap or
+    left.layer_count == 0 or right.layer_count == 0 then
+    return false
+  end
+  for layer, _ in pairs(left.layers) do
+    if right.layers[layer] then
+      return true
+    end
+  end
+  return false
+end
+
+mission_api.planned_rail_dependent_placement_valid = function(
+  surface,
+  force,
+  ghost,
+  planned_rails
+)
+  local name = tostring(ghost.name or "")
+  if name ~= "locomotive" and name ~= "cargo-wagon" and
+    name ~= "fluid-wagon" and name ~= "artillery-wagon" and
+    name ~= "train-stop" then
+    return false
+  end
+  local position = table_to_position(ghost.position)
+  if position == nil then
+    return false
+  end
+  local supported = false
+  if name == "train-stop" then
+    local direction = tonumber(ghost.direction) or defines.direction.north
+    for _, rail in ipairs(planned_rails or {}) do
+      local rail_position = table_to_position(rail.position)
+      if rail_position ~= nil then
+        if (direction == defines.direction.north or
+            direction == defines.direction.south) and
+          math.abs(
+            rail_position.x -
+              (
+                direction == defines.direction.north and
+                  (position.x - 2) or
+                  (position.x + 2)
+              )
+          ) < 0.2 and
+          math.abs(rail_position.y - position.y) <= 6 then
+          supported = true
+          break
+        elseif (direction == defines.direction.east or
+            direction == defines.direction.west) and
+          math.abs(rail_position.y - (position.y - 2)) < 0.2 and
+          math.abs(rail_position.x - position.x) <= 6 then
+          supported = true
+          break
+        end
+      end
+    end
+  else
+    for _, rail in ipairs(planned_rails or {}) do
+      local rail_position = table_to_position(rail.position)
+      if rail_position ~= nil and
+        math.abs(rail_position.x - position.x) < 0.2 and
+        math.abs(rail_position.y - position.y) <= 1.1 then
+        supported = true
+        break
+      end
+    end
+  end
+  if not supported then
+    return false
+  end
+  local box = mission_api.planned_collision_box(ghost)
+  if box == nil then
+    return false
+  end
+  for x = math.floor(box.left), math.ceil(box.right) - 1 do
+    for y = math.floor(box.top), math.ceil(box.bottom) - 1 do
+      local tile = surface.get_tile(x, y)
+      if tile == nil or not tile.valid or
+        string.find(string.lower(tile.name), "water", 1, true) ~= nil then
+        return false
+      end
+    end
+  end
+  for _, entity in ipairs(surface.find_entities_filtered({
+    area = {
+      {box.left, box.top},
+      {box.right, box.bottom}
+    }
+  })) do
+    if entity.valid and entity.force ~= force and
+      entity.type ~= "resource" and entity.type ~= "item-entity" and
+      entity.type ~= "corpse" and entity.type ~= "character" then
+      return false
+    end
+    if entity.valid and entity.force == force and
+      entity.type ~= "straight-rail" and
+      entity.type ~= "curved-rail-a" and
+      entity.type ~= "curved-rail-b" and
+      entity.type ~= "half-diagonal-rail" and
+      entity.type ~= "resource" and entity.type ~= "item-entity" and
+      entity.type ~= "corpse" and entity.type ~= "character" then
+      return false
+    end
+  end
+  return true
+end
+
 local function validate_plan_placements(plan)
   local surface = get_surface(plan.surface)
   local force = get_force(plan.force)
   local errors = {}
+  local bucket_size = 8
+  local buckets = {}
+  local planned_rails = {}
+  for _, ghost in ipairs(plan.entity_ghosts or {}) do
+    if tostring(ghost.name or "") == "straight-rail" or
+      tostring(ghost.name or "") == "curved-rail-a" or
+      tostring(ghost.name or "") == "curved-rail-b" or
+      tostring(ghost.name or "") == "half-diagonal-rail" then
+      table.insert(planned_rails, ghost)
+    end
+  end
   for _, ghost in ipairs(plan.entity_ghosts or {}) do
     local ok, error_message = can_place_entity_ghost(surface, force, ghost)
+    if not ok and mission_api.planned_rail_dependent_placement_valid(
+      surface,
+      force,
+      ghost,
+      planned_rails
+    ) then
+      ok = true
+      error_message = nil
+    end
     if not ok then
       table.insert(errors, tostring(error_message))
-      if #errors >= 25 then
-        break
+    else
+      local record = mission_api.planned_collision_record(ghost)
+      local candidates = {}
+      local candidate_seen = {}
+      if record.box ~= nil and record.layer_count > 0 then
+        local minimum_x = math.floor(record.box.left / bucket_size)
+        local maximum_x = math.floor(record.box.right / bucket_size)
+        local minimum_y = math.floor(record.box.top / bucket_size)
+        local maximum_y = math.floor(record.box.bottom / bucket_size)
+        for bucket_x = minimum_x, maximum_x do
+          for bucket_y = minimum_y, maximum_y do
+            local key = tostring(bucket_x) .. ":" .. tostring(bucket_y)
+            for _, prior in ipairs(buckets[key] or {}) do
+              if not candidate_seen[prior] then
+                candidate_seen[prior] = true
+                table.insert(candidates, prior)
+              end
+            end
+          end
+        end
+        for _, prior in ipairs(candidates) do
+          if mission_api.planned_collision_records_collide(prior, record) then
+            local prior_position = table_to_position(prior.ghost.position)
+            local ghost_position = table_to_position(ghost.position)
+            table.insert(
+              errors,
+              "planned collision between " ..
+                tostring(prior.ghost.name) .. " at " ..
+                tostring(prior_position.x) .. "," ..
+                tostring(prior_position.y) .. " and " ..
+                tostring(ghost.name) .. " at " ..
+                tostring(ghost_position.x) .. "," ..
+                tostring(ghost_position.y)
+            )
+            break
+          end
+        end
+        for bucket_x = minimum_x, maximum_x do
+          for bucket_y = minimum_y, maximum_y do
+            local key = tostring(bucket_x) .. ":" .. tostring(bucket_y)
+            buckets[key] = buckets[key] or {}
+            table.insert(buckets[key], record)
+          end
+        end
       end
+    end
+    if #errors >= 25 then
+      break
     end
   end
   return errors
@@ -3474,6 +4284,7 @@ mission_api.summary = function(mission)
     consumed_power_kw = mission.consumed_power_kw or 0,
     consumed_area_tiles = mission.consumed_area_tiles or 0,
     input_allocations = mission.input_allocations or {},
+    fluid_allocations = mission.fluid_allocations or {},
     active_plan_ids = mission.active_plan_ids or {},
     capability_fingerprint = mission.capability_fingerprint or "",
     blocker = mission.blocker or "",
@@ -3646,7 +4457,13 @@ mission_api.validate_subplan = function(plan, task)
       not envelope.allow_deconstruction then
       return false, "mission subplan contains unapproved deconstruction"
     end
-    if (action_type == "register_input" or action_type == "register_supply") and
+    if (
+      action_type == "register_input" or
+      action_type == "register_supply" or
+      action_type == "set_station_name" or
+      action_type == "fuel_train" or
+      action_type == "configure_train"
+    ) and
       not mission_api.value_in_list(envelope.allowed_actions, "configuration") then
       return false, "mission subplan contains unapproved configuration"
     end
@@ -3683,6 +4500,42 @@ mission_api.validate_subplan = function(plan, task)
     )
     if used + requested > capacity + 0.000001 then
       return false, "mission input capacity exceeded for " .. endpoint_id ..
+        ": requested " .. tostring(requested) .. ", available " ..
+        tostring(math.max(0, capacity - used)) .. "/min"
+    end
+  end
+  for _, allocation in ipairs(plan.fluid_allocations or {}) do
+    local endpoint_id = tostring(allocation.endpoint_id or "")
+    local endpoint = state.fluid_endpoints[endpoint_id]
+    local requested = tonumber(allocation.allocated_rate_per_minute) or 0
+    if endpoint == nil then
+      return false,
+        "mission fluid allocation references missing endpoint " ..
+        endpoint_id
+    end
+    if tostring(endpoint.fluid or "") ~=
+      tostring(allocation.fluid or "") then
+      return false,
+        "mission fluid allocation changed for " .. endpoint_id
+    end
+    if requested < 0 then
+      return false, "mission fluid allocation rate cannot be negative"
+    end
+    local used = 0
+    for allocation_plan_id, rate in pairs(
+      state.fluid_rate_allocations[endpoint_id] or {}
+    ) do
+      if tostring(allocation_plan_id) ~= tostring(plan.id) then
+        used = used + (tonumber(rate) or 0)
+      end
+    end
+    local capacity = math.max(
+      0,
+      tonumber(endpoint.rate_per_minute) or 0
+    )
+    if used + requested > capacity + 0.000001 then
+      return false,
+        "mission fluid capacity exceeded for " .. endpoint_id ..
         ": requested " .. tostring(requested) .. ", available " ..
         tostring(math.max(0, capacity - used)) .. "/min"
     end
@@ -3798,6 +4651,18 @@ mission_api.commit_subplan = function(context, plan, task)
         (tonumber(mission.input_allocations[endpoint_id]) or 0) + rate
     end
   end
+  mission.fluid_allocations = mission.fluid_allocations or {}
+  for _, allocation in ipairs(plan.fluid_allocations or {}) do
+    local endpoint_id = tostring(allocation.endpoint_id or "")
+    local rate = tonumber(allocation.allocated_rate_per_minute) or 0
+    if endpoint_id ~= "" and rate > 0 then
+      state.fluid_rate_allocations[endpoint_id] =
+        state.fluid_rate_allocations[endpoint_id] or {}
+      state.fluid_rate_allocations[endpoint_id][tostring(plan.id)] = rate
+      mission.fluid_allocations[endpoint_id] =
+        (tonumber(mission.fluid_allocations[endpoint_id]) or 0) + rate
+    end
+  end
   if not mission_api.value_in_list(mission.active_plan_ids, plan.id) then
     table.insert(mission.active_plan_ids, plan.id)
   end
@@ -3850,6 +4715,7 @@ mission_api.bridge_stage = function(payload)
   mission.consumed_area_tiles = tonumber(mission.consumed_area_tiles) or 0
   mission.active_plan_ids = mission.active_plan_ids or {}
   mission.input_allocations = mission.input_allocations or {}
+  mission.fluid_allocations = mission.fluid_allocations or {}
   mission.capability_fingerprint = mission.capability_fingerprint or ""
   mission.blocker = ""
   mission.revision = tonumber(mission.revision) or 1
@@ -4563,7 +5429,7 @@ local function chest_inventory(chest_record)
   return nil
 end
 
-local function supply_chest_is_local(chest, surface_name, position)
+local function supply_chest_is_local(chest, surface_name, position, reach_distance)
   if surface_name ~= nil and chest.surface ~= surface_name then
     return false
   end
@@ -4571,15 +5437,17 @@ local function supply_chest_is_local(chest, surface_name, position)
     return true
   end
   local chest_position = table_to_position(chest.position)
-  return chest_position ~= nil and distance(chest_position, position) <= WORKER_REACH_DISTANCE
+  return chest_position ~= nil and
+    distance(chest_position, position) <=
+      (tonumber(reach_distance) or WORKER_REACH_DISTANCE)
 end
 
-local function total_supply_items(force_name, surface_name, position)
+local function total_supply_items(force_name, surface_name, position, reach_distance)
   local state = ensure_storage()
   local chests = state.supply_chests[supply_key(force_name)] or {}
   local counts = {}
   for _, chest in pairs(chests) do
-    if supply_chest_is_local(chest, surface_name, position) then
+    if supply_chest_is_local(chest, surface_name, position, reach_distance) then
       local inventory = chest_inventory(chest)
       if inventory ~= nil and inventory.valid then
         for name, count in pairs(inventory_to_table(inventory)) do
@@ -4604,27 +5472,50 @@ local function worker_supply_origin(task, surface, items)
   end
   local state = ensure_storage()
   local chests = state.supply_chests[supply_key(task.force)] or {}
+  local candidates = {}
+  local source_positions = {}
   for _, unit_number in ipairs(sorted_keys(chests)) do
     local chest = chests[unit_number]
     if chest.surface == surface.name then
       local entity = resolve_entity(chest)
       if entity ~= nil and entity.valid then
-        local available = total_supply_items(
-          task.force,
-          surface.name,
-          entity.position
-        )
-        local sufficient = true
-        for name, count in pairs(items or {}) do
-          if (available[name] or 0) < (tonumber(count) or 0) then
-            sufficient = false
-            break
-          end
-        end
-        if sufficient then
-          return entity.position
+        local position = {
+          x = entity.position.x,
+          y = entity.position.y
+        }
+        table.insert(candidates, position)
+        if #source_positions < 32 then
+          table.insert(source_positions, position)
         end
       end
+    end
+  end
+  for first = 1, #source_positions do
+    for second = first + 1, #source_positions do
+      table.insert(candidates, {
+        x = (source_positions[first].x + source_positions[second].x) / 2,
+        y = (source_positions[first].y + source_positions[second].y) / 2
+      })
+    end
+  end
+  for _, candidate in ipairs(candidates) do
+    -- Workers stop beside a chest or midpoint. Keep two tiles of margin so
+    -- every chest counted here remains reachable from the standing position.
+    local available = total_supply_items(
+      task.force,
+      surface.name,
+      candidate,
+      WORKER_REACH_DISTANCE - 2
+    )
+    local sufficient = true
+    for name, count in pairs(items or {}) do
+      if (available[name] or 0) < (tonumber(count) or 0) then
+        sufficient = false
+        break
+      end
+    end
+    if sufficient then
+      return candidate
     end
   end
   return worker_origin(task, surface)
@@ -4863,6 +5754,8 @@ local function request_worker_path(record, entity, destination)
   record.path_requested_tick = game.tick
   record.path = {}
   record.path_index = 1
+  record.last_waypoint = nil
+  record.last_waypoint_distance = nil
   state.path_requests[request_id] = record.id
   entity.walking_state = {walking = false, direction = defines.direction.north}
   return true, nil
@@ -4902,6 +5795,23 @@ local function set_worker_destination(record, entity, destination, task_id)
     return false, record.path_error or "no physical path found after two attempts"
   end
   return true, nil
+end
+
+mission_api.finish_worker_movement = function(record, worker, status)
+  local state = ensure_storage()
+  if record.path_request_id ~= nil then
+    state.path_requests[record.path_request_id] = nil
+  end
+  record.path_request_id = nil
+  record.destination = nil
+  record.path = {}
+  record.path_index = 1
+  record.path_status = "complete"
+  record.status = status or (record.current_task and "working" or "idle")
+  worker.walking_state = {
+    walking = false,
+    direction = defines.direction.north
+  }
 end
 
 local function worker_build_entity(worker, surface, force, action)
@@ -5002,7 +5912,7 @@ local function worker_build_entity(worker, surface, force, action)
   return true, "built " .. entity_name
 end
 
-local function worker_position_is_stable(surface, force, position, worker)
+mission_api.worker_position_is_stable = function(surface, force, position, worker)
   if not surface.can_place_entity({
     name = "character",
     position = position,
@@ -5024,7 +5934,7 @@ local function worker_position_is_stable(surface, force, position, worker)
   }) == 0
 end
 
-local function worker_stand_position(
+mission_api.worker_stand_position = function(
   surface,
   force,
   build_position,
@@ -5069,7 +5979,12 @@ local function worker_stand_position(
       x = build_position.x + offset.x,
       y = build_position.y + offset.y
     }
-    if worker_position_is_stable(surface, force, candidate, worker) then
+    if mission_api.worker_position_is_stable(
+      surface,
+      force,
+      candidate,
+      worker
+    ) then
       return candidate
     end
   end
@@ -5080,7 +5995,7 @@ local function worker_stand_position(
     0.5,
     true
   )
-  if fallback ~= nil and worker_position_is_stable(
+  if fallback ~= nil and mission_api.worker_position_is_stable(
     surface,
     force,
     fallback,
@@ -5091,14 +6006,16 @@ local function worker_stand_position(
   return nil
 end
 
-local function worker_approach_positions(
+mission_api.worker_approach_positions = function(
   surface,
   force,
   build_position,
   worker,
   origin
 )
-  local outer_radius = math.floor(WORKER_REACH_DISTANCE - 2)
+  local outer_radius = math.floor(
+    WORKER_REACH_DISTANCE - WORKER_APPROACH_MARGIN
+  )
   local inner_radius = math.max(2, outer_radius - 2)
   local reference = origin or worker.position
   local candidates = {}
@@ -5111,7 +6028,12 @@ local function worker_approach_positions(
           x = build_position.x + offset_x,
           y = build_position.y + offset_y
         }
-        if worker_position_is_stable(surface, force, candidate, worker) then
+        if mission_api.worker_position_is_stable(
+          surface,
+          force,
+          candidate,
+          worker
+        ) then
           table.insert(candidates, candidate)
         end
       end
@@ -5157,7 +6079,7 @@ local function worker_approach_positions(
     0.5,
     true
   )
-  if fallback ~= nil and worker_position_is_stable(
+  if fallback ~= nil and mission_api.worker_position_is_stable(
     surface,
     force,
     fallback,
@@ -5168,7 +6090,7 @@ local function worker_approach_positions(
   return {}
 end
 
-local function worker_blocks_build_site(surface, force, worker, action)
+mission_api.worker_blocks_build_site = function(surface, force, worker, action)
   local entity_name = tostring(action.entity or "")
   local position = table_to_position(action.position)
   if entity_name == "" or position == nil then
@@ -5360,6 +6282,371 @@ mission_api.worker_register_supply = function(worker, surface, force, action)
   return false, "approved supply chest does not exist"
 end
 
+mission_api.train_for_action = function(surface, force, action)
+  local position = table_to_position(action.position)
+  if position == nil then
+    return nil, nil, "train action requires a locomotive position"
+  end
+  local locomotives = surface.find_entities_filtered({
+    position = position,
+    radius = 1.5,
+    type = "locomotive",
+    force = force
+  })
+  table.sort(locomotives, function(left, right)
+    local left_distance = distance(left.position, position)
+    local right_distance = distance(right.position, position)
+    if left_distance ~= right_distance then
+      return left_distance < right_distance
+    end
+    return (left.unit_number or 0) < (right.unit_number or 0)
+  end)
+  local locomotive = locomotives[1]
+  if locomotive == nil or not locomotive.valid or locomotive.train == nil then
+    return nil, nil, "approved locomotive does not belong to a train"
+  end
+  return locomotive.train, locomotive, nil
+end
+
+mission_api.train_by_id = function(surface, force, train_id)
+  local expected_id = tonumber(train_id)
+  if expected_id == nil then
+    return nil
+  end
+  for _, locomotive in ipairs(surface.find_entities_filtered({
+    type = "locomotive",
+    force = force
+  })) do
+    if locomotive.valid and locomotive.train ~= nil and
+      tonumber(locomotive.train.id) == expected_id then
+      return locomotive.train
+    end
+  end
+  return nil
+end
+
+mission_api.rail_carriage_action_valid = function(
+  surface,
+  force,
+  payload
+)
+  local service_id = trim(payload.rail_service_id)
+  if service_id == "" then
+    return false
+  end
+  local service = ensure_storage().rail_services[service_id]
+  if service == nil or tostring(service.surface or "") ~= surface.name or
+    tostring(service.force or "") ~= force.name then
+    return false
+  end
+  local train = mission_api.train_by_id(surface, force, service.train_id)
+  if train == nil then
+    return false
+  end
+  local locomotive_count = 0
+  local cargo_wagon_count = 0
+  local other_count = 0
+  for _, carriage in pairs(train.carriages or {}) do
+    if carriage.valid and carriage.type == "locomotive" then
+      locomotive_count = locomotive_count + 1
+    elseif carriage.valid and carriage.type == "cargo-wagon" then
+      cargo_wagon_count = cargo_wagon_count + 1
+    elseif carriage.valid then
+      other_count = other_count + 1
+    end
+  end
+  local expected_locomotives = math.max(
+    1,
+    math.floor(tonumber(service.expected_locomotives) or 2)
+  )
+  local expected_cargo_wagons = math.max(
+    1,
+    math.floor(tonumber(service.expected_cargo_wagons) or 1)
+  )
+  return locomotive_count == expected_locomotives and
+    cargo_wagon_count == expected_cargo_wagons and
+    other_count == 0
+end
+
+mission_api.worker_set_station_name = function(
+  worker,
+  surface,
+  force,
+  action
+)
+  local position = table_to_position(action.position)
+  local station_name = trim(action.station_name)
+  if position == nil or station_name == "" then
+    return false, "set_station_name requires a stop position and station name"
+  end
+  if distance(worker.position, position) > WORKER_REACH_DISTANCE then
+    return false, "worker is too far from the approved train stop"
+  end
+  local stop = surface.find_entity(
+    tostring(action.entity or "train-stop"),
+    position
+  )
+  if stop == nil or not stop.valid or stop.type ~= "train-stop" or
+    stop.force.name ~= force.name then
+    return false, "approved train stop does not exist"
+  end
+  local connected_rail = mission_api.safe_property(
+    stop,
+    "connected_rail",
+    nil
+  )
+  if connected_rail == nil or not connected_rail.valid then
+    return false, "approved train stop is not connected to rail"
+  end
+  stop.backer_name = station_name
+  return true, "configured train stop " .. station_name
+end
+
+mission_api.worker_fuel_train = function(
+  worker,
+  surface,
+  force,
+  action
+)
+  local position = table_to_position(action.position)
+  if position == nil then
+    return false, "fuel_train requires a locomotive position"
+  end
+  if distance(worker.position, position) > WORKER_REACH_DISTANCE then
+    return false, "worker is too far from the approved locomotive"
+  end
+  local train, _, train_error =
+    mission_api.train_for_action(surface, force, action)
+  if train == nil then
+    return false, train_error
+  end
+  local item = trim(action.item or "coal")
+  local requested = math.max(1, math.floor(tonumber(action.count) or 100))
+  local worker_inventory = worker.get_main_inventory()
+  if worker_inventory == nil or not worker_inventory.valid or
+    worker_inventory.get_item_count(item) < requested then
+    return false, "worker is missing " .. tostring(requested) .. " " .. item
+  end
+  local locomotives = {}
+  for _, group in pairs(train.locomotives or {}) do
+    for _, locomotive in pairs(group or {}) do
+      if locomotive.valid then
+        table.insert(locomotives, locomotive)
+      end
+    end
+  end
+  table.sort(locomotives, function(left, right)
+    return (left.unit_number or 0) < (right.unit_number or 0)
+  end)
+  local expected = math.max(
+    1,
+    math.floor(tonumber(action.expected_locomotives) or 1)
+  )
+  if #locomotives ~= expected then
+    return false, "approved train has " .. tostring(#locomotives) ..
+      " locomotives; expected " .. tostring(expected)
+  end
+  local shares = {}
+  local remaining = requested
+  for index, locomotive in ipairs(locomotives) do
+    local slots_left = #locomotives - index + 1
+    local count = math.ceil(remaining / slots_left)
+    local ok_inventory, fuel_inventory = pcall(function()
+      return locomotive.get_fuel_inventory()
+    end)
+    if not ok_inventory or fuel_inventory == nil or
+      not fuel_inventory.valid or
+      not fuel_inventory.can_insert({name = item, count = count}) then
+      return false, "approved locomotive cannot accept its fuel allocation"
+    end
+    table.insert(shares, {
+      inventory = fuel_inventory,
+      count = count
+    })
+    remaining = remaining - count
+  end
+  local removed = worker_inventory.remove({
+    name = item,
+    count = requested
+  })
+  if removed ~= requested then
+    if removed > 0 then
+      worker_inventory.insert({name = item, count = removed})
+    end
+    return false, "fuel withdrawal changed before commit"
+  end
+  local inserted = 0
+  for _, share in ipairs(shares) do
+    local amount = share.inventory.insert({
+      name = item,
+      count = share.count
+    })
+    share.inserted = amount
+    inserted = inserted + amount
+    if amount ~= share.count then
+      break
+    end
+  end
+  if inserted ~= requested then
+    for _, share in ipairs(shares) do
+      local returned = share.inventory.remove({
+        name = item,
+        count = share.inserted or 0
+      })
+      if returned > 0 then
+        worker_inventory.insert({name = item, count = returned})
+      end
+    end
+    return false, "train fuel insertion rolled back without consuming supplies"
+  end
+  return true, "fuelled approved train with " ..
+    tostring(requested) .. " " .. item
+end
+
+mission_api.worker_configure_train = function(
+  worker,
+  surface,
+  force,
+  action,
+  task
+)
+  local position = table_to_position(action.position)
+  if position == nil then
+    return false, "configure_train requires a locomotive position"
+  end
+  if distance(worker.position, position) > WORKER_REACH_DISTANCE then
+    return false, "worker is too far from the approved locomotive"
+  end
+  local train, _, train_error =
+    mission_api.train_for_action(surface, force, action)
+  if train == nil then
+    return false, train_error
+  end
+  local locomotive_count = 0
+  local cargo_wagon_count = 0
+  local other_wagon_count = 0
+  for _, carriage in pairs(train.carriages or {}) do
+    if carriage.type == "locomotive" then
+      locomotive_count = locomotive_count + 1
+    elseif carriage.type == "cargo-wagon" then
+      cargo_wagon_count = cargo_wagon_count + 1
+    else
+      other_wagon_count = other_wagon_count + 1
+    end
+  end
+  local expected_locomotives = math.max(
+    1,
+    math.floor(tonumber(action.expected_locomotives) or 2)
+  )
+  local expected_cargo_wagons = math.max(
+    1,
+    math.floor(tonumber(action.expected_cargo_wagons) or 1)
+  )
+  if locomotive_count ~= expected_locomotives or
+    cargo_wagon_count ~= expected_cargo_wagons or
+    other_wagon_count ~= 0 then
+    return false, "approved train composition changed before configuration"
+  end
+  local loading_station = trim(action.loading_station)
+  local unloading_station = trim(action.unloading_station)
+  if loading_station == "" or unloading_station == "" or
+    loading_station == unloading_station then
+    return false, "train service requires distinct loading and unloading stops"
+  end
+  local found_stations = {}
+  for _, stop in ipairs(surface.find_entities_filtered({
+    type = "train-stop",
+    force = force
+  })) do
+    if stop.valid and
+      (stop.backer_name == loading_station or
+        stop.backer_name == unloading_station) then
+      if stop.connected_rail == nil or not stop.connected_rail.valid then
+        return false, "approved service stop is no longer connected to rail"
+      end
+      found_stations[stop.backer_name] =
+        (found_stations[stop.backer_name] or 0) + 1
+    end
+  end
+  if found_stations[loading_station] ~= 1 or
+    found_stations[unloading_station] ~= 1 then
+    return false, "approved service requires exactly one stop with each name"
+  end
+  local service_id = trim(action.service_id)
+  if service_id == "" then
+    return false, "configure_train requires a rail service ID"
+  end
+  local material_item = trim(action.item)
+  if material_item == "" then
+    return false, "configure_train requires a dedicated cargo item"
+  end
+  local state = ensure_storage()
+  local previous = state.rail_services[service_id]
+  if previous ~= nil and tonumber(previous.train_id) ~= tonumber(train.id) then
+    return false, "rail service ID is already bound to another train"
+  end
+  local inactivity_ticks = math.max(
+    60,
+    math.floor(tonumber(action.inactivity_ticks) or 300)
+  )
+  train.manual_mode = true
+  train.schedule = {
+    current = 1,
+    records = {
+      {
+        station = loading_station,
+        wait_conditions = {{
+          type = "inactivity",
+          compare_type = "and",
+          ticks = inactivity_ticks
+        }}
+      },
+      {
+        station = unloading_station,
+        wait_conditions = {{
+          type = "inactivity",
+          compare_type = "and",
+          ticks = inactivity_ticks
+        }}
+      }
+    }
+  }
+  state.rail_services[service_id] = {
+    id = service_id,
+    mission_id = task.mission_id,
+    task_id = task.id,
+    plan_id = task.plan_id,
+    revision_hash = task.revision_hash,
+    force = force.name,
+    surface = surface.name,
+    train_id = train.id,
+    item = material_item,
+    target_rate_per_minute =
+      tonumber(action.target_rate_per_minute) or 0,
+    minimum_rate_per_minute =
+      tonumber(action.minimum_rate_per_minute) or 0,
+    loading_station = loading_station,
+    unloading_station = unloading_station,
+    expected_locomotives = expected_locomotives,
+    expected_cargo_wagons = expected_cargo_wagons,
+    configured_tick = game.tick,
+    last_arrival_tick = nil,
+    delivery_count = 0,
+    delivered_items = 0
+  }
+  state.rail_deliveries[service_id] =
+    state.rail_deliveries[service_id] or {}
+  task.verification_state = task.verification_state or {}
+  task.verification_state.rail_services =
+    task.verification_state.rail_services or {}
+  task.verification_state.rail_services[service_id] = {
+    train_id = train.id,
+    configured_tick = game.tick
+  }
+  train.manual_mode = false
+  return true, "configured dedicated rail service " .. service_id
+end
+
 mission_api.worker_launch_rocket = function(
   worker,
   surface,
@@ -5440,6 +6727,55 @@ local function validate_input_contracts(state, task, plan)
     end
     if entity.force.name ~= task.force or entity.surface.name ~= task.surface then
       return false, "input endpoint " .. tostring(expected.id) .. " moved outside the approved force or surface"
+    end
+  end
+  for _, expected in ipairs(plan.fluid_endpoints or {}) do
+    local endpoint_id = tostring(expected.id or "")
+    local current = state.fluid_endpoints[endpoint_id]
+    if current == nil then
+      return false,
+        "fluid endpoint " .. endpoint_id ..
+        " is no longer registered; create a new revision"
+    end
+    local entity = resolve_entity(current)
+    if entity == nil or not entity.valid then
+      return false,
+        "fluid endpoint " .. endpoint_id ..
+        " no longer exists; create a new revision"
+    end
+    local expected_position = table_to_position(expected.position)
+    if current.unit_number ~= expected.unit_number or
+      current.fluid ~= expected.fluid or
+      tostring(current.name or current.entity_name or "") ~=
+        tostring(expected.entity_name or expected.name or "") or
+      tonumber(current.rate_per_minute) ~=
+        tonumber(expected.rate_per_minute) or
+      current.force ~= task.force or current.surface ~= task.surface or
+      tonumber(current.fluidbox_index or 1) ~=
+        tonumber(expected.fluidbox_index or 1) or
+      expected_position == nil or
+      distance(entity.position, expected_position) > 0.1 then
+      return false,
+        "fluid endpoint " .. endpoint_id ..
+        " changed after approval; create a new revision"
+    end
+    if entity.force.name ~= task.force or
+      entity.surface.name ~= task.surface then
+      return false,
+        "fluid endpoint " .. endpoint_id ..
+        " moved outside the approved force or surface"
+    end
+    local ok_contents, contents = pcall(function()
+      return entity.get_fluid_contents()
+    end)
+    if ok_contents and type(contents) == "table" then
+      for fluid, amount in pairs(contents) do
+        if fluid ~= expected.fluid and (tonumber(amount) or 0) > 0 then
+          return false,
+            "fluid endpoint " .. endpoint_id .. " now contains " ..
+            tostring(fluid) .. "; create a new revision"
+        end
+      end
     end
   end
   return true, nil
@@ -5579,10 +6915,21 @@ local function verify_structure(plan, surface, force)
     if action.type == "build" and payload.entity ~= nil and payload.position ~= nil then
       local position = table_to_position(payload.position)
       local entity = position and surface.find_entity(payload.entity, position) or nil
-      if entity == nil or not entity.valid or entity.force.name ~= force.name then
+      local rail_carriage =
+        (payload.entity == "locomotive" or
+          payload.entity == "cargo-wagon") and
+        trim(payload.rail_service_id) ~= ""
+      local moving_rail_carriage = rail_carriage and
+        mission_api.rail_carriage_action_valid(
+          surface,
+          force,
+          payload
+        ) or false
+      if (entity == nil or not entity.valid or entity.force.name ~= force.name) and
+        not moving_rail_carriage then
         table.insert(missing, tostring(payload.entity) .. "@" .. tostring(position and position.x or "?") ..
           "," .. tostring(position and position.y or "?"))
-      else
+      elseif not moving_rail_carriage then
         if payload.direction ~= nil and entity.direction ~= tonumber(payload.direction) then
           table.insert(missing, tostring(payload.entity) .. " has the wrong direction")
         end
@@ -5615,7 +6962,15 @@ local function verify_structure(plan, surface, force)
             entity,
             drop_position
           )
-          if pickup_entity == nil or drop_entity == nil then
+          local rail_transfer =
+            payload.rail_station_transfer == true
+          if (
+            not rail_transfer and
+            (pickup_entity == nil or drop_entity == nil)
+          ) or (
+            rail_transfer and
+            pickup_entity == nil and drop_entity == nil
+          ) then
             table.insert(
               missing,
               tostring(action.id) .. " " .. tostring(payload.entity) ..
@@ -5663,6 +7018,22 @@ local function verify_structure(plan, surface, force)
   if tonumber(plan.revision_schema or 1) >= 2 then
     local actions = planned_action_map(plan)
     for _, flow in ipairs(plan.material_flows or {}) do
+      if tostring(flow.material_kind or "item") == "fluid" then
+        local has_pipe = false
+        for _, action_id in ipairs(flow.action_ids or {}) do
+          local action = actions[tostring(action_id)]
+          local payload = action and plan_action_payload(action) or {}
+          if payload.entity == "pipe" or
+            payload.entity == "pipe-to-ground" then
+            has_pipe = true
+            break
+          end
+        end
+        if not has_pipe then
+          return false, "material flow " .. tostring(flow.id) ..
+            " has no pipe actions", false
+        end
+      else
       local belt_steps = {}
       for _, action_id in ipairs(flow.action_ids or {}) do
         local action = actions[tostring(action_id)]
@@ -5728,6 +7099,7 @@ local function verify_structure(plan, surface, force)
           end
         end
       end
+      end
     end
   end
   return true, nil, false
@@ -5744,7 +7116,7 @@ mission_api.verify_observation_contract = function(state, task, spec, surface, f
     domain ~= "rocket-propellant-outputs" and
     domain ~= "rocket-construction" and
     domain ~= "science-labs" and domain ~= "research-trigger" and
-    domain ~= "rocket-launch" then
+    domain ~= "rocket-launch" and domain ~= "rail-deliveries" then
     return nil, nil
   end
   local mission = state.missions[tostring(task.mission_id or "")]
@@ -5916,6 +7288,217 @@ mission_api.verify_observation_contract = function(state, task, spec, surface, f
     end
     return "working", "building rocket parts " ..
       tostring(completed_parts) .. "/" .. tostring(required_parts)
+  end
+  if domain == "rail-deliveries" then
+    local verification = task.verification_state or {}
+    task.verification_state = verification
+    verification.rail_started_tick =
+      verification.rail_started_tick or game.tick
+    verification.rail_services = verification.rail_services or {}
+    local deadline = tonumber(spec.deadline_ticks) or 21600
+    local waiting = {}
+    local first_failure = nil
+    for _, contract in ipairs(contracts.endpoints or {}) do
+      local endpoint_id = tostring(contract.endpoint_id or "")
+      local endpoint = state.input_endpoints[endpoint_id]
+      local entity = endpoint and resolve_entity(endpoint) or nil
+      local expected_position = table_to_position(contract.position)
+      if endpoint == nil or entity == nil or not entity.valid or
+        expected_position == nil or
+        tostring(endpoint.item or "") ~= tostring(contract.item or "") or
+        tonumber(endpoint.rate_per_minute) ~=
+          tonumber(contract.rate_per_minute) or
+        distance(entity.position, expected_position) > 0.1 or
+        entity.force.name ~= force.name or
+        entity.surface.name ~= surface.name then
+        return "blocked", "managed rail output changed: " .. endpoint_id
+      end
+    end
+    for _, contract in ipairs(contracts.services or {}) do
+      local service_id = tostring(contract.id or "")
+      local service = state.rail_services[service_id]
+      if service == nil or tostring(service.task_id or "") ~= task.id or
+        tostring(service.revision_hash or "") ~=
+          tostring(task.revision_hash or "") then
+        return "blocked", "approved rail service is not configured: " ..
+          service_id
+      end
+      local train = nil
+      for _, locomotive in ipairs(surface.find_entities_filtered({
+        type = "locomotive",
+        force = force
+      })) do
+        if locomotive.valid and locomotive.train ~= nil and
+          tonumber(locomotive.train.id) == tonumber(service.train_id) then
+          train = locomotive.train
+          break
+        end
+      end
+      if train == nil then
+        return "blocked", "approved rail service train is missing: " ..
+          service_id
+      end
+      local locomotive_count = 0
+      local cargo_wagon_count = 0
+      local other_wagon_count = 0
+      for _, carriage in pairs(train.carriages or {}) do
+        if carriage.valid and carriage.type == "locomotive" then
+          locomotive_count = locomotive_count + 1
+        elseif carriage.valid and carriage.type == "cargo-wagon" then
+          cargo_wagon_count = cargo_wagon_count + 1
+        elseif carriage.valid then
+          other_wagon_count = other_wagon_count + 1
+        end
+      end
+      if locomotive_count ~=
+          math.max(
+            1,
+            math.floor(tonumber(service.expected_locomotives) or 2)
+          ) or
+        cargo_wagon_count ~=
+          math.max(
+            1,
+            math.floor(tonumber(service.expected_cargo_wagons) or 1)
+          ) or
+        other_wagon_count ~= 0 then
+        return "blocked", "approved rail service composition changed: " ..
+          service_id
+      end
+      local schedule = train.schedule
+      local records = schedule and schedule.records or {}
+      if #records ~= 2 or
+        tostring(records[1].station or "") ~=
+          tostring(service.loading_station or "") or
+        tostring(records[2].station or "") ~=
+          tostring(service.unloading_station or "") then
+        return "blocked", "approved rail schedule changed: " .. service_id
+      end
+      if train.manual_mode then
+        return "blocked", "approved rail service is in manual mode: " ..
+          service_id
+      end
+      local stops = {}
+      for _, stop in ipairs(surface.find_entities_filtered({
+        type = "train-stop",
+        force = force
+      })) do
+        if stop.valid and
+          (stop.backer_name == service.loading_station or
+            stop.backer_name == service.unloading_station) then
+          stops[stop.backer_name] = (stops[stop.backer_name] or 0) + 1
+          if stop.connected_rail == nil or not stop.connected_rail.valid then
+            return "blocked", "approved rail stop lost its rail connection: " ..
+              stop.backer_name
+          end
+        end
+      end
+      if stops[service.loading_station] ~= 1 or
+        stops[service.unloading_station] ~= 1 then
+        return "blocked", "approved rail service stop identity changed: " ..
+          service_id
+      end
+      local fuel_count = 0
+      for _, group in pairs(train.locomotives or {}) do
+        for _, locomotive in pairs(group or {}) do
+          local ok_inventory, fuel_inventory = pcall(function()
+            return locomotive.get_fuel_inventory()
+          end)
+          if ok_inventory and fuel_inventory ~= nil and
+            fuel_inventory.valid then
+            for _, count in pairs(inventory_to_table(fuel_inventory)) do
+              fuel_count = fuel_count + (tonumber(count) or 0)
+            end
+          end
+        end
+      end
+      if fuel_count <= 0 then
+        first_failure = first_failure or
+          (service_id .. " has no locomotive fuel")
+      end
+      local deliveries = state.rail_deliveries[service_id] or {}
+      local measured_rate = 0
+      if #deliveries >= 2 then
+        local first = deliveries[1]
+        local latest = deliveries[#deliveries]
+        local delivered_after_first = 0
+        for index = 2, #deliveries do
+          delivered_after_first = delivered_after_first +
+            (tonumber(deliveries[index].amount) or 0)
+        end
+        local elapsed = math.max(
+          1,
+          (tonumber(latest.tick) or game.tick) -
+            (tonumber(first.tick) or game.tick)
+        )
+        measured_rate = delivered_after_first * 3600 / elapsed
+      end
+      local minimum_rate =
+        tonumber(contract.minimum_rate_per_minute) or
+        tonumber(service.minimum_rate_per_minute) or
+        (tonumber(service.target_rate_per_minute) or 0) * 0.8
+      verification.rail_services[service_id] = {
+        train_id = service.train_id,
+        delivery_count = #deliveries,
+        measured_rate_per_minute = measured_rate,
+        fuel_count = fuel_count,
+        train_state = train.state,
+        station = train.station and train.station.backer_name or nil
+      }
+      if #deliveries < 2 then
+        table.insert(
+          waiting,
+          service_id .. " deliveries=" .. tostring(#deliveries) .. "/2"
+        )
+      elseif measured_rate < minimum_rate then
+        first_failure = first_failure or string.format(
+          "%s delivered %.2f/min; need %.2f/min",
+          service_id,
+          measured_rate,
+          minimum_rate
+        )
+      end
+    end
+    for _, position_data in ipairs(contracts.mining_drills or {}) do
+      local position = table_to_position(position_data)
+      local drill = position and
+        surface.find_entity("electric-mining-drill", position) or nil
+      if drill == nil or not drill.valid or drill.force.name ~= force.name then
+        return "blocked", "approved rail outpost mining drill is missing"
+      end
+      if (tonumber(drill.energy) or 0) <= 0 or
+        drill.status == defines.entity_status.no_power or
+        drill.status == defines.entity_status.low_power then
+        first_failure = first_failure or
+          ("mining drill has no usable power at " ..
+            tostring(position.x) .. "," .. tostring(position.y))
+      end
+    end
+    if #waiting == 0 and first_failure == nil then
+      local rates = {}
+      for _, service_id in ipairs(sorted_keys(verification.rail_services)) do
+        local service_summary =
+          verification.rail_services[service_id] or {}
+        table.insert(
+          rates,
+          string.format(
+            "%s %.2f/min",
+            service_id,
+            tonumber(service_summary.measured_rate_per_minute) or 0
+          )
+        )
+      end
+      return "complete", "verified two deliveries per rail service: " ..
+        table.concat(rates, ", ")
+    end
+    if game.tick - verification.rail_started_tick >= deadline then
+      return "blocked", "rail delivery verification deadline: " ..
+        tostring(first_failure or table.concat(waiting, ", "))
+    end
+    if first_failure ~= nil then
+      table.insert(waiting, first_failure)
+    end
+    return "working", "waiting for rail service verification: " ..
+      table.concat(waiting, ", ")
   end
   if domain == "resource-discovery" then
     local found = {}
@@ -6701,6 +8284,46 @@ local function bridge_worker_step(payload)
       status = "blocked"
       message = supply_message
     end
+  elseif step_type == "set_station_name" then
+    local ok, station_message = mission_api.worker_set_station_name(
+      worker,
+      surface,
+      force,
+      action
+    )
+    if ok then
+      message = station_message
+    else
+      status = "blocked"
+      message = station_message
+    end
+  elseif step_type == "fuel_train" then
+    local ok, fuel_message = mission_api.worker_fuel_train(
+      worker,
+      surface,
+      force,
+      action
+    )
+    if ok then
+      message = fuel_message
+    else
+      status = "blocked"
+      message = fuel_message
+    end
+  elseif step_type == "configure_train" then
+    local ok, train_message = mission_api.worker_configure_train(
+      worker,
+      surface,
+      force,
+      action,
+      task
+    )
+    if ok then
+      message = train_message
+    else
+      status = "blocked"
+      message = train_message
+    end
   elseif step_type == "launch_rocket" then
     local ok, launch_message, retryable = mission_api.worker_launch_rocket(
       worker,
@@ -6749,10 +8372,14 @@ local function package_worker_summary(record, worker)
     position = position_to_table(worker.position),
     destination = record.destination,
     path_status = record.path_status,
+    path_requested_tick = record.path_requested_tick,
     repath_count = record.repath_count or 0,
     path_index = record.path_index or 0,
     path_count = #(record.path or {}),
     next_waypoint = (record.path or {})[record.path_index or 1],
+    last_progress_tick = record.last_progress_tick,
+    last_waypoint = record.last_waypoint,
+    last_waypoint_distance = record.last_waypoint_distance,
     approach_index = record.approach_index,
     approach_destinations = record.approach_destinations
   }
@@ -6780,13 +8407,21 @@ local function package_batch_items(task, plan, batch)
       if action == nil then
         return nil, "work package references missing action " .. tostring(action_id)
       end
-      if tostring(action.type or "") == "build" then
-        local payload = plan_action_payload(action)
+      local action_type = tostring(action.type or "")
+      local payload = plan_action_payload(action)
+      if action_type == "build" then
         local item_name = tostring(payload.item or payload.entity or "")
         if item_name == "" then
           return nil, "build action " .. tostring(action_id) .. " has no placement item"
         end
         items[item_name] = (items[item_name] or 0) + 1
+      elseif action_type == "fuel_train" then
+        local item_name = trim(payload.item or "coal")
+        local count = math.max(
+          1,
+          math.floor(tonumber(payload.count) or 100)
+        )
+        items[item_name] = (items[item_name] or 0) + count
       end
     end
   end
@@ -6917,7 +8552,8 @@ local function bridge_work_package_step(payload)
     package.status = "complete"
     package.completed_tick = game.tick
     local origin = worker_origin(task, surface)
-    if origin ~= nil and distance(worker.position, origin) > 1.5 then
+    if origin ~= nil and
+      distance(worker.position, origin) > WORKER_SUPPLY_ARRIVAL_DISTANCE then
       local ok_path, path_error = set_worker_destination(
         record,
         worker,
@@ -6931,9 +8567,11 @@ local function bridge_work_package_step(payload)
         return work_package_response(task, package, record, worker, "blocked", message)
       end
     else
-      record.status = "waiting_verification"
-      record.destination = nil
-      worker.walking_state = {walking = false, direction = defines.direction.north}
+      mission_api.finish_worker_movement(
+        record,
+        worker,
+        "waiting_verification"
+      )
     end
     if all_packages_complete(task) then
       local message = "all work packages completed without duplicate mutations"
@@ -6996,7 +8634,10 @@ local function bridge_work_package_step(payload)
       block_work_package(task, package, record, message)
       return work_package_response(task, package, record, worker, "blocked", message)
     end
-    if distance(worker.position, origin) > WORKER_REACH_DISTANCE then
+    -- The selected origin may be a midpoint whose reach radius covers several
+    -- supply chests. Withdrawals use the worker's actual position, so it must
+    -- reach that midpoint rather than merely its outer radius.
+    if distance(worker.position, origin) > WORKER_SUPPLY_ARRIVAL_DISTANCE then
       if record.path_status == "failed" and (record.repath_count or 0) >= 1 then
         local message =
           "worker could not path back to the registered depot from " ..
@@ -7016,6 +8657,7 @@ local function bridge_work_package_step(payload)
       task.progress_note = package.id .. " is returning to the depot"
       return work_package_response(task, package, record, worker, "working", task.progress_note)
     end
+    mission_api.finish_worker_movement(record, worker, "working")
     local ok_supply, supply_error = withdraw_from_supply(force.name, worker, items)
     if not ok_supply then
       package.status = "waiting_supply"
@@ -7092,7 +8734,7 @@ local function bridge_work_package_step(payload)
         ]
       )
     else
-      local approaches = worker_approach_positions(
+      local approaches = mission_api.worker_approach_positions(
         surface,
         force,
         destination,
@@ -7132,7 +8774,12 @@ local function bridge_work_package_step(payload)
     action_payload.entity ~= "transport-belt" and
     action_payload.entity ~= "underground-belt" then
     needs_standoff, build_clearance =
-      worker_blocks_build_site(surface, force, worker, action_payload)
+      mission_api.worker_blocks_build_site(
+        surface,
+        force,
+        worker,
+        action_payload
+      )
   end
   if needs_standoff then
     local stand_key = tostring(task.revision_hash) .. ":" .. action_id
@@ -7140,7 +8787,7 @@ local function bridge_work_package_step(payload)
     if record.stand_action_key == stand_key and record.stand_destination ~= nil then
       stand_position = table_to_position(record.stand_destination)
     else
-      stand_position = worker_stand_position(
+      stand_position = mission_api.worker_stand_position(
         surface,
         force,
         destination,
@@ -7203,6 +8850,28 @@ local function bridge_work_package_step(payload)
       force,
       action_payload
     )
+  elseif action_type == "set_station_name" then
+    ok_action, action_message = mission_api.worker_set_station_name(
+      worker,
+      surface,
+      force,
+      action_payload
+    )
+  elseif action_type == "fuel_train" then
+    ok_action, action_message = mission_api.worker_fuel_train(
+      worker,
+      surface,
+      force,
+      action_payload
+    )
+  elseif action_type == "configure_train" then
+    ok_action, action_message = mission_api.worker_configure_train(
+      worker,
+      surface,
+      force,
+      action_payload,
+      task
+    )
   elseif action_type == "launch_rocket" then
     ok_action, action_message, retryable =
       mission_api.worker_launch_rocket(
@@ -7261,6 +8930,71 @@ local function bridge_secret()
   return trim(setting.value)
 end
 
+mission_api.bridge_rail_services = function(payload)
+  local state = ensure_storage()
+  local services = {}
+  for service_id, service in pairs(state.rail_services) do
+    if (trim(payload.force) == "" or
+        tostring(service.force or "") == trim(payload.force)) and
+      (trim(payload.surface) == "" or
+        tostring(service.surface or "") == trim(payload.surface)) and
+      (trim(payload.mission_id) == "" or
+        tostring(service.mission_id or "") == trim(payload.mission_id)) then
+      local deliveries = state.rail_deliveries[service_id] or {}
+      local measured_rate = 0
+      if #deliveries >= 2 then
+        local first = deliveries[1]
+        local latest = deliveries[#deliveries]
+        local delivered = 0
+        for index = 2, #deliveries do
+          delivered = delivered +
+            (tonumber(deliveries[index].amount) or 0)
+        end
+        measured_rate = delivered * 3600 / math.max(
+          1,
+          (tonumber(latest.tick) or game.tick) -
+            (tonumber(first.tick) or game.tick)
+        )
+      end
+      table.insert(services, {
+        id = service_id,
+        mission_id = service.mission_id,
+        task_id = service.task_id,
+        plan_id = service.plan_id,
+        revision_hash = service.revision_hash,
+        force = service.force,
+        surface = service.surface,
+        train_id = service.train_id,
+        item = service.item,
+        target_rate_per_minute = service.target_rate_per_minute,
+        minimum_rate_per_minute = service.minimum_rate_per_minute,
+        loading_station = service.loading_station,
+        unloading_station = service.unloading_station,
+        expected_locomotives = service.expected_locomotives,
+        expected_cargo_wagons = service.expected_cargo_wagons,
+        configured_tick = service.configured_tick,
+        delivery_count = #deliveries,
+        delivered_items = service.delivered_items or 0,
+        measured_rate_per_minute = measured_rate,
+        last_delivery = deliveries[#deliveries]
+      })
+    end
+  end
+  table.sort(services, function(left, right)
+    return tostring(left.id) < tostring(right.id)
+  end)
+  local first, last, next_cursor = page_bounds(payload, #services)
+  local page = {}
+  for index = first, last do
+    table.insert(page, services[index])
+  end
+  return {
+    ok = true,
+    rail_services = page,
+    next_cursor = next_cursor
+  }
+end
+
 local function handle_bridge(command)
   ensure_storage()
   if command.player_index ~= nil then
@@ -7285,7 +9019,9 @@ local function handle_bridge(command)
   local request_id = tostring(payload.request_id or "")
   local idempotency_key = trim(payload.idempotency_key)
   local cacheable = idempotency_key ~= "" and action ~= "worker_step" and
-    action ~= "work_package_step" and action ~= "inputs" and action ~= "site_context" and
+    action ~= "work_package_step" and action ~= "inputs" and
+    action ~= "fluid_inputs" and action ~= "site_context" and
+    action ~= "rail_services" and
     action ~= "poll" and action ~= "snapshot" and action ~= "observe" and
     action ~= "catalog" and action ~= "technologies" and action ~= "capabilities" and
     action ~= "missions" and action ~= "plans" and action ~= "tasks" and
@@ -7327,8 +9063,12 @@ local function handle_bridge(command)
     response = mission_api.bridge_capabilities(payload)
   elseif action == "inputs" then
     response = bridge_inputs(payload)
+  elseif action == "fluid_inputs" then
+    response = bridge_fluid_inputs(payload)
   elseif action == "site_context" then
     response = bridge_site_context(payload)
+  elseif action == "rail_services" then
+    response = mission_api.bridge_rail_services(payload)
   elseif action == "propose" then
     response = bridge_propose(payload)
   elseif action == "stage_plan" then
@@ -7541,6 +9281,57 @@ local function add_plans_tab(pane, player)
     name = GUI_ENDPOINT_REMOVE,
     caption = "Remove",
     tooltip = "Remove production inputs registered on the selected chest"
+  })
+  content.add({type = "label", caption = "Fluid inputs"})
+  local fluid_endpoints =
+    mission_api.fluid_endpoint_summaries(
+      player.force.name,
+      player.surface.name,
+      nil
+    )
+  if #fluid_endpoints == 0 then
+    content.add({
+      type = "label",
+      caption = "No registered fluid inputs on this surface."
+    })
+  else
+    for _, endpoint in ipairs(fluid_endpoints) do
+      content.add({
+        type = "label",
+        caption = tostring(endpoint.fluid) .. "  " ..
+          tostring(endpoint.rate_per_minute) .. "/min  [" ..
+          tostring(endpoint.id) .. "]"
+      })
+    end
+  end
+  local fluid_controls =
+    content.add({type = "flow", direction = "horizontal"})
+  fluid_controls.add({
+    type = "choose-elem-button",
+    name = mission_api.GUI_FLUID_ENDPOINT_ITEM,
+    elem_type = "fluid",
+    tooltip = "Input fluid"
+  })
+  local fluid_rate = fluid_controls.add({
+    type = "textfield",
+    name = mission_api.GUI_FLUID_ENDPOINT_RATE,
+    text = "1200",
+    numeric = true,
+    allow_decimal = true,
+    tooltip = "Declared fluid units per minute"
+  })
+  fluid_rate.style.width = 80
+  fluid_controls.add({
+    type = "button",
+    name = mission_api.GUI_FLUID_ENDPOINT_ADD,
+    caption = "Register",
+    tooltip = "Register the selected tank or pipe as this fluid input"
+  })
+  fluid_controls.add({
+    type = "button",
+    name = mission_api.GUI_FLUID_ENDPOINT_REMOVE,
+    caption = "Remove",
+    tooltip = "Remove fluid inputs registered on the selected entity"
   })
   pane.add_tab(tab, content)
 end
@@ -7815,6 +9606,32 @@ local function handle_gui_click(event)
   elseif element.name == GUI_ENDPOINT_REMOVE then
     remove_input_endpoint(player, "")
     refresh_companion_gui(player)
+  elseif element.name == mission_api.GUI_FLUID_ENDPOINT_ADD then
+    local frame = player.gui.screen[GUI_FRAME]
+    local fluid =
+      frame and find_gui_element(
+        frame,
+        mission_api.GUI_FLUID_ENDPOINT_ITEM
+      ) or nil
+    local rate =
+      frame and find_gui_element(
+        frame,
+        mission_api.GUI_FLUID_ENDPOINT_RATE
+      ) or nil
+    local fluid_name = fluid and fluid.elem_value or nil
+    if fluid_name == nil or trim(fluid_name) == "" then
+      print_to_player(player, "Choose an input fluid first.")
+    else
+      mission_api.register_fluid_endpoint(
+        player,
+        tostring(fluid_name) .. " " ..
+          tostring(rate and rate.text or "")
+      )
+      refresh_companion_gui(player)
+    end
+  elseif element.name == mission_api.GUI_FLUID_ENDPOINT_REMOVE then
+    mission_api.remove_fluid_endpoint(player, "")
+    refresh_companion_gui(player)
   elseif starts_with(element.name, "fc_preview__") then
     local plan_id = element.name:sub(#"fc_preview__" + 1)
     local plan = ensure_storage().plans[plan_id]
@@ -7857,7 +9674,7 @@ local function register_command(name, help, handler)
 end
 
 local function register_commands()
-  register_command(COMMAND_NAME, "Factorio Companion. Usage: /fc, /fc <message>, /fc missions, /fc mission approve|cancel|status <id>, /fc plans, /fc tasks, /fc approve <id>, /fc preview <plan-id>, /fc cancel <task-id>, /fc persona <style>, /fc input add|remove|list, /fc supply add|remove|list, /fc worker status", handle_fc)
+  register_command(COMMAND_NAME, "Factorio Companion. Usage: /fc, /fc <message>, /fc missions, /fc mission approve|cancel|status <id>, /fc plans, /fc tasks, /fc approve <id>, /fc preview <plan-id>, /fc cancel <task-id>, /fc persona <style>, /fc input add|remove|list, /fc fluid add|remove|list, /fc supply add|remove|list, /fc worker status", handle_fc)
   register_command(BRIDGE_COMMAND_NAME, "Private Factorio Companion RCON bridge.", handle_bridge)
 end
 
@@ -7869,13 +9686,17 @@ local function tick_worker_movement()
       local destination = table_to_position(record.destination)
       if entity ~= nil and entity.valid and destination ~= nil then
         record.position = position_to_table(entity.position)
-        if distance(entity.position, destination) <= 1.5 then
-          entity.walking_state = {walking = false, direction = defines.direction.north}
-          record.destination = nil
-          record.path = {}
-          record.path_index = 1
-          record.path_status = "complete"
-          record.status = record.current_task and "working" or "idle"
+        local running_speed =
+          tonumber(entity.prototype.running_speed) or 0.15
+        local speed_multiplier = math.max(
+          0,
+          1 + (tonumber(entity.force.character_running_speed_modifier) or 0)
+        )
+        local movement_reach =
+          running_speed * speed_multiplier + 0.25
+        if distance(entity.position, destination) <=
+          math.max(1.5, movement_reach) then
+          mission_api.finish_worker_movement(record, entity)
         else
           if record.path_status == "pending" then
             entity.walking_state = {walking = false, direction = defines.direction.north}
@@ -7894,8 +9715,13 @@ local function tick_worker_movement()
           elseif record.path_status == "ready" or record.path_status == "complete" then
             local path = record.path or {}
             local target = destination
+            local waypoint_reach = math.max(
+              0.8,
+              movement_reach
+            )
             while path[record.path_index or 1] ~= nil and
-              distance(entity.position, path[record.path_index or 1]) <= 0.8 do
+              distance(entity.position, path[record.path_index or 1]) <=
+                waypoint_reach do
               record.path_index = (record.path_index or 1) + 1
             end
             if path[record.path_index or 1] ~= nil then
@@ -7906,8 +9732,16 @@ local function tick_worker_movement()
               direction = direction_toward(entity.position, target)
             }
             record.status = "moving"
-            if distance(entity.position, record.last_position or entity.position) >= 0.25 then
-              record.last_position = position_to_table(entity.position)
+            local waypoint_key =
+              tostring(target.x) .. ":" .. tostring(target.y)
+            local waypoint_distance = distance(entity.position, target)
+            if record.last_waypoint ~= waypoint_key then
+              record.last_waypoint = waypoint_key
+              record.last_waypoint_distance = waypoint_distance
+              record.last_progress_tick = game.tick
+            elseif waypoint_distance + 0.05 <
+              (tonumber(record.last_waypoint_distance) or math.huge) then
+              record.last_waypoint_distance = waypoint_distance
               record.last_progress_tick = game.tick
             elseif game.tick - (record.last_progress_tick or game.tick) >= 300 then
               if (record.repath_count or 0) < 1 then
@@ -7967,12 +9801,12 @@ local function handle_path_request_finished(event)
   end
 end
 
-local function test_helper_enabled()
+mission_api.test_helper_enabled = function()
   return script.active_mods["factorio-companion-test-helper"] ~= nil
 end
 
-local function test_approve_plan(plan_id)
-  if not test_helper_enabled() then
+mission_api.test_approve_plan = function(plan_id)
+  if not mission_api.test_helper_enabled() then
     return {ok = false, error = "synthetic approval is disabled without the test-helper mod"}
   end
   local state = ensure_storage()
@@ -8008,8 +9842,8 @@ local function test_approve_plan(plan_id)
   return {ok = true, plan = plan_summary(plan), task = task_summary(task)}
 end
 
-local function test_approve_mission(mission_id)
-  if not test_helper_enabled() then
+mission_api.test_approve_mission = function(mission_id)
+  if not mission_api.test_helper_enabled() then
     return {
       ok = false,
       error = "synthetic mission approval is disabled without the test-helper mod"
@@ -8054,8 +9888,8 @@ local function test_approve_mission(mission_id)
   return {ok = true, mission = mission_api.summary(mission), grant = grant}
 end
 
-local function test_register_fixture(spec)
-  if not test_helper_enabled() then
+mission_api.test_register_fixture = function(spec)
+  if not mission_api.test_helper_enabled() then
     return {ok = false, error = "fixture registration is disabled without the test-helper mod"}
   end
   spec = spec or {}
@@ -8156,8 +9990,8 @@ local function test_register_fixture(spec)
   }
 end
 
-local function test_fixture_report(task_id)
-  if not test_helper_enabled() then
+mission_api.test_fixture_report = function(task_id)
+  if not mission_api.test_helper_enabled() then
     return {ok = false, error = "fixture reporting is disabled without the test-helper mod"}
   end
   local state = ensure_storage()
@@ -8197,7 +10031,13 @@ local function test_fixture_report(task_id)
         name = payload.entity,
         force = force
       })
-      if #entities > 0 then
+      local moving_rail_carriage = false
+      if #entities == 0 and
+        (payload.entity == "locomotive" or payload.entity == "cargo-wagon") then
+        moving_rail_carriage =
+          mission_api.rail_carriage_action_valid(surface, force, payload)
+      end
+      if #entities > 0 or moving_rail_carriage then
         built = built + 1
       end
       if #entities > 1 then
@@ -8249,6 +10089,25 @@ local function test_fixture_report(task_id)
   }) do
     produced[item] = statistics.get_input_count(item)
   end
+  local rail_services = {}
+  for service_id, service in pairs(state.rail_services or {}) do
+    if tostring(service.task_id or "") == tostring(task.id or "") then
+      rail_services[service_id] = {
+        id = service_id,
+        train_id = service.train_id,
+        item = service.item,
+        target_rate_per_minute = service.target_rate_per_minute,
+        minimum_rate_per_minute = service.minimum_rate_per_minute,
+        loading_station = service.loading_station,
+        unloading_station = service.unloading_station,
+        expected_locomotives = service.expected_locomotives,
+        expected_cargo_wagons = service.expected_cargo_wagons,
+        delivery_count = #(state.rail_deliveries[service_id] or {}),
+        delivered_items = service.delivered_items or 0,
+        deliveries = state.rail_deliveries[service_id] or {}
+      }
+    end
+  end
   return {
     ok = true,
     tick = game.tick,
@@ -8265,6 +10124,9 @@ local function test_fixture_report(task_id)
     produced = produced,
     committed_by_worker = committed_by_worker,
     measured_rates = (task.verification_state or {}).measured_rates or {},
+    rail_verification =
+      (task.verification_state or {}).rail_services or {},
+    rail_services = rail_services,
     rocket_silos = rocket_silos,
     workers = worker_summaries(),
     supplies = supply_summaries(),
@@ -8272,7 +10134,7 @@ local function test_fixture_report(task_id)
   }
 end
 
-local function test_task_worker(task)
+mission_api.test_task_worker = function(task)
   for _, package in ipairs(task.work_packages or {}) do
     local worker_id = tostring(package.assigned_worker or "")
     local record = ensure_storage().workers[worker_id]
@@ -8284,8 +10146,8 @@ local function test_task_worker(task)
   return nil, nil
 end
 
-local function test_fixture_mutate(spec)
-  if not test_helper_enabled() then
+mission_api.test_fixture_mutate = function(spec)
+  if not mission_api.test_helper_enabled() then
     return {ok = false, error = "fixture mutation is disabled without the test-helper mod"}
   end
   spec = spec or {}
@@ -8428,6 +10290,63 @@ local function test_fixture_mutate(spec)
     return {ok = true, technologies = changed}
   end
 
+  if action == "add_supply_items" then
+    local surface = get_surface(tostring(spec.surface or "nauvis"))
+    local force = get_force(tostring(spec.force or "player"))
+    local position = table_to_position(spec.position)
+    local entity_name = tostring(spec.entity or "steel-chest")
+    local items = spec.items or {}
+    if position == nil or type(items) ~= "table" then
+      return {
+        ok = false,
+        error = "add_supply_items requires a chest position and items"
+      }
+    end
+    local chest = surface.find_entity(entity_name, position)
+    if chest == nil or not chest.valid or chest.force.name ~= force.name then
+      return {ok = false, error = "fixture supply chest was not found"}
+    end
+    local inventory = chest.get_inventory(defines.inventory.chest)
+    if inventory == nil or not inventory.valid then
+      return {ok = false, error = "fixture supply entity is not a chest"}
+    end
+    local inserted = {}
+    for name, count_value in pairs(items) do
+      local count = math.max(0, math.floor(tonumber(count_value) or 0))
+      if prototypes.item[tostring(name)] == nil or count <= 0 then
+        return {ok = false, error = "invalid fixture supply item " .. tostring(name)}
+      end
+      if not inventory.can_insert({name = tostring(name), count = count}) then
+        return {
+          ok = false,
+          error = "fixture supply chest cannot accept " .. tostring(count) ..
+            " " .. tostring(name)
+        }
+      end
+    end
+    for name, count_value in pairs(items) do
+      local count = math.floor(tonumber(count_value) or 0)
+      local amount = inventory.insert({
+        name = tostring(name),
+        count = count
+      })
+      if amount ~= count then
+        return {ok = false, error = "fixture supply insertion was partial"}
+      end
+      inserted[tostring(name)] = amount
+    end
+    local key = supply_key(force.name)
+    state.supply_chests[key] = state.supply_chests[key] or {}
+    state.supply_chests[key][tostring(chest.unit_number)] = {
+      unit_number = chest.unit_number,
+      surface = surface.name,
+      position = position_to_table(chest.position),
+      name = chest.name,
+      force = force.name
+    }
+    return {ok = true, inserted = inserted}
+  end
+
   if action == "complete_mission_research" then
     local mission = state.missions[tostring(spec.mission_id or "")]
     if mission == nil then
@@ -8557,6 +10476,61 @@ local function test_fixture_mutate(spec)
         name = chest.name,
         force = force.name
       }
+    end
+    return {ok = true, endpoint = endpoint_or_error}
+  end
+
+  if action == "create_fluid_input" then
+    local surface = get_surface(tostring(spec.surface or "nauvis"))
+    local force = get_force(tostring(spec.force or "player"))
+    local position = table_to_position(spec.position)
+    local fluid = tostring(spec.fluid or "")
+    local rate = tonumber(spec.rate_per_minute)
+    local amount = math.max(1, tonumber(spec.amount) or 25000)
+    if position == nil or prototypes.fluid[fluid] == nil or
+      rate == nil or rate <= 0 then
+      return {
+        ok = false,
+        error = "create_fluid_input requires position, fluid, and rate"
+      }
+    end
+    local entity_name = tostring(spec.entity or "storage-tank")
+    local entity = surface.find_entity(entity_name, position)
+    if entity == nil then
+      entity = surface.create_entity({
+        name = entity_name,
+        position = position,
+        force = force,
+        raise_built = false
+      })
+    end
+    if entity == nil or not entity.valid then
+      return {ok = false, error = "fixture could not create fluid input"}
+    end
+    local ok_fluidbox, fluidbox = pcall(function()
+      return entity.fluidbox
+    end)
+    if not ok_fluidbox or fluidbox == nil or #fluidbox == 0 then
+      return {
+        ok = false,
+        error = "fixture fluid input entity has no fluidbox"
+      }
+    end
+    fluidbox[1] = {
+      name = fluid,
+      amount = amount,
+      temperature = tonumber(spec.temperature) or 25
+    }
+    local ok_endpoint, endpoint_or_error =
+      mission_api.store_fluid_endpoint(
+        entity,
+        fluid,
+        rate,
+        tonumber(spec.owner_player) or 1,
+        tostring(spec.endpoint_id or "")
+      )
+    if not ok_endpoint then
+      return {ok = false, error = endpoint_or_error}
     end
     return {ok = true, endpoint = endpoint_or_error}
   end
@@ -9151,7 +11125,7 @@ local function test_fixture_mutate(spec)
     if task == nil then
       return {ok = false, error = "task not found"}
     end
-    local record, worker = test_task_worker(task)
+    local record, worker = mission_api.test_task_worker(task)
     if worker == nil then
       return {ok = false, error = "task has no assigned package worker"}
     end
@@ -9235,8 +11209,8 @@ local function test_fixture_mutate(spec)
   return {ok = false, error = "unknown fixture mutation"}
 end
 
-local function test_cancel_task(task_id)
-  if not test_helper_enabled() then
+mission_api.test_cancel_task = function(task_id)
+  if not mission_api.test_helper_enabled() then
     return {ok = false, error = "fixture cancellation is disabled without the test-helper mod"}
   end
   local task = ensure_storage().tasks[tostring(task_id or "")]
@@ -9298,6 +11272,70 @@ mission_api.register_research_event = function(event_name, lifecycle_name)
   end
 end
 
+mission_api.handle_train_changed_state = function(event)
+  local train = event.train
+  if train == nil or train.state ~= defines.train_state.wait_station or
+    train.station == nil or not train.station.valid then
+    return
+  end
+  local state = ensure_storage()
+  for service_id, service in pairs(state.rail_services) do
+    if tonumber(service.train_id) == tonumber(train.id) and
+      tostring(service.unloading_station or "") ==
+        tostring(train.station.backer_name or "") then
+      local amount = 0
+      local item = tostring(service.item or "")
+      for _, carriage in pairs(train.carriages or {}) do
+        if carriage.valid and carriage.type == "cargo-wagon" then
+          local inventory = carriage.get_inventory(
+            defines.inventory.cargo_wagon
+          )
+          if inventory ~= nil and inventory.valid then
+            amount = amount + inventory.get_item_count(item)
+          end
+        end
+      end
+      local duplicate_arrival =
+        tonumber(service.last_arrival_tick) == game.tick and
+        tostring(service.last_arrival_station or "") ==
+          tostring(train.station.backer_name or "")
+      if amount > 0 and not duplicate_arrival then
+        local delivery = {
+          tick = game.tick,
+          amount = amount,
+          item = item,
+          station = train.station.backer_name,
+          train_id = train.id
+        }
+        state.rail_deliveries[service_id] =
+          state.rail_deliveries[service_id] or {}
+        table.insert(state.rail_deliveries[service_id], delivery)
+        while #state.rail_deliveries[service_id] > 64 do
+          table.remove(state.rail_deliveries[service_id], 1)
+        end
+        service.last_arrival_tick = game.tick
+        service.last_arrival_station = train.station.backer_name
+        service.delivery_count =
+          (tonumber(service.delivery_count) or 0) + 1
+        service.delivered_items =
+          (tonumber(service.delivered_items) or 0) + amount
+        add_event("rail_delivery", {
+          mission_id = service.mission_id,
+          task_id = service.task_id,
+          plan_id = service.plan_id,
+          service_id = service_id,
+          item = item,
+          amount = amount,
+          station = train.station.backer_name,
+          train_id = train.id,
+          surface = service.surface,
+          force = service.force
+        })
+      end
+    end
+  end
+end
+
 mission_api.handle_rocket_event = function(kind, event)
   local silo = event.rocket_silo
   if silo == nil or not silo.valid then
@@ -9322,12 +11360,12 @@ mission_api.register_rocket_event = function(event_name, lifecycle_name)
 end
 
 remote.add_interface("factorio_companion", {
-  test_approve = test_approve_plan,
-  test_approve_mission = test_approve_mission,
-  test_register_fixture = test_register_fixture,
-  test_report = test_fixture_report,
-  test_mutate = test_fixture_mutate,
-  test_cancel = test_cancel_task
+  test_approve = mission_api.test_approve_plan,
+  test_approve_mission = mission_api.test_approve_mission,
+  test_register_fixture = mission_api.test_register_fixture,
+  test_report = mission_api.test_fixture_report,
+  test_mutate = mission_api.test_fixture_mutate,
+  test_cancel = mission_api.test_cancel_task
 })
 
 script.on_init(function()
@@ -9375,6 +11413,10 @@ end)
 script.on_event(defines.events.on_gui_click, handle_gui_click)
 script.on_event(defines.events.on_gui_confirmed, handle_gui_confirmed)
 script.on_event(defines.events.on_script_path_request_finished, handle_path_request_finished)
+script.on_event(
+  defines.events.on_train_changed_state,
+  mission_api.handle_train_changed_state
+)
 
 mission_api.register_research_event("on_research_started", "started")
 mission_api.register_research_event("on_research_finished", "finished")

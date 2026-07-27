@@ -5,6 +5,7 @@ from typing import Callable, Protocol
 
 from .copilot_models import GoalSpec
 from .factory_skills import create_factory_task
+from .generic_production import GenericProductionCompiler
 from .models import BridgeEvent, WorldSnapshot
 from .procedural_planner import MissingInputError, ProceduralPlanner, PrototypeCatalog
 from .reasoners import Reasoner, ReasonerDecision
@@ -86,6 +87,13 @@ class TaskEngine:
                     idempotency_key=f"event:{event.id}:missing-inputs",
                 )
                 return None
+            except ValueError as exc:
+                self._say(
+                    f"I could not compile that production goal yet: {exc}",
+                    player_index,
+                    idempotency_key=f"event:{event.id}:planning-blocked",
+                )
+                return None
         if decision.intent == "revise_plan":
             return self._revise_procedural_plan(event, snapshot, decision)
         if decision.intent != "create_task":
@@ -145,11 +153,24 @@ class TaskEngine:
             snapshot.players[0] if snapshot.players else None,
         )
         inputs_reader = getattr(self.bridge, "inputs", None)
+        fluid_reader = getattr(self.bridge, "fluid_inputs", None)
         site_reader = getattr(self.bridge, "site_context", None)
         input_endpoints = (
             [item.to_dict() for item in inputs_reader(goal.force, goal.surface, goal.player_index)]
             if callable(inputs_reader)
             else snapshot.input_endpoints
+        )
+        fluid_endpoints = (
+            [
+                item.to_dict()
+                for item in fluid_reader(
+                    goal.force,
+                    goal.surface,
+                    goal.player_index,
+                )
+            ]
+            if callable(fluid_reader)
+            else snapshot.fluid_endpoints
         )
         site_context = (
             site_reader(
@@ -164,6 +185,7 @@ class TaskEngine:
         snapshot = replace(
             snapshot,
             input_endpoints=input_endpoints,
+            fluid_endpoints=fluid_endpoints,
             site_context=site_context,
         )
         goal = GoalSpec.from_dict(
@@ -172,19 +194,48 @@ class TaskEngine:
                 "constraints": {
                     **goal.constraints,
                     "require_input_endpoints": True,
-                    "site_blockers": list(site_context.get("blockers", [])),
+                    "site_blockers": list(
+                        (
+                            *site_context.get("blockers", []),
+                            *site_context.get("power_poles", []),
+                        )
+                    ),
                 },
             }
         )
         catalog = None
         if self.catalog_provider:
             catalog = PrototypeCatalog.from_dict(self.catalog_provider(goal.force))
-        plan = (self.planner or ProceduralPlanner()).plan(
-            goal,
-            snapshot,
-            catalog=catalog,
-            revision=previous.revision + 1,
-        )
+        active_planner = self.planner or ProceduralPlanner()
+        if (
+            previous.planner_version == GenericProductionCompiler.id
+            or (
+                catalog is not None
+                and _catalog_requires_generic_production(
+                    catalog,
+                    goal.target_item,
+                    {
+                        str(value.get("item", ""))
+                        for value in input_endpoints
+                    },
+                )
+            )
+        ):
+            plan = GenericProductionCompiler(
+                catalog or active_planner.catalog,
+                active_planner,
+            ).compile(
+                goal,
+                snapshot,
+                revision=previous.revision + 1,
+            )
+        else:
+            plan = active_planner.plan(
+                goal,
+                snapshot,
+                catalog=catalog,
+                revision=previous.revision + 1,
+            )
         stage_plan = getattr(self.bridge, "stage_plan", None)
         if not callable(stage_plan):
             raise RuntimeError("bridge does not support protocol v2 staged plans")
@@ -208,11 +259,24 @@ class TaskEngine:
             raise ValueError("cannot create a procedural plan without a player snapshot")
         planner = self.planner or ProceduralPlanner()
         inputs_reader = getattr(self.bridge, "inputs", None)
+        fluid_reader = getattr(self.bridge, "fluid_inputs", None)
         site_reader = getattr(self.bridge, "site_context", None)
         input_endpoints = (
             [item.to_dict() for item in inputs_reader(player.force, player.surface, player.index)]
             if callable(inputs_reader)
             else snapshot.input_endpoints
+        )
+        fluid_endpoints = (
+            [
+                item.to_dict()
+                for item in fluid_reader(
+                    player.force,
+                    player.surface,
+                    player.index,
+                )
+            ]
+            if callable(fluid_reader)
+            else snapshot.fluid_endpoints
         )
         site_context = (
             site_reader(
@@ -227,11 +291,23 @@ class TaskEngine:
         snapshot = replace(
             snapshot,
             input_endpoints=input_endpoints,
+            fluid_endpoints=fluid_endpoints,
             site_context=site_context,
         )
         catalog = None
         if self.catalog_provider:
             catalog = PrototypeCatalog.from_dict(self.catalog_provider(player.force))
+        use_generic = (
+            catalog is not None
+            and _catalog_requires_generic_production(
+                catalog,
+                goal.target_item,
+                {
+                    str(value.get("item", ""))
+                    for value in input_endpoints
+                },
+            )
+        )
         goal = GoalSpec(
             id=f"fc-goal-{event.id}",
             text=decision.goal or str(event.payload.get("text", "")),
@@ -247,7 +323,12 @@ class TaskEngine:
                 "allow_deconstruction": False,
                 "cross_surface": False,
                 "require_input_endpoints": True,
-                "site_blockers": list(site_context.get("blockers", [])),
+                "site_blockers": list(
+                    (
+                        *site_context.get("blockers", []),
+                        *site_context.get("power_poles", []),
+                    )
+                ),
                 **(decision.constraints or {}),
             },
         )
@@ -266,7 +347,17 @@ class TaskEngine:
                     },
                 }
             )
-            candidate = planner.plan(candidate_goal, snapshot, catalog=catalog)
+            if use_generic:
+                candidate = GenericProductionCompiler(
+                    catalog,
+                    planner,
+                ).compile(candidate_goal, snapshot)
+            else:
+                candidate = planner.plan(
+                    candidate_goal,
+                    snapshot,
+                    catalog=catalog,
+                )
             if not callable(validator):
                 plan = candidate
                 break
@@ -433,3 +524,31 @@ def _directional_revision_constraints(text: str) -> dict[str, float]:
     if "north" in normalized or "up" in normalized:
         offset_y -= 24
     return {"anchor_offset_x": offset_x, "anchor_offset_y": offset_y}
+
+
+def _catalog_requires_generic_production(
+    catalog: PrototypeCatalog,
+    target_item: str,
+    terminal_items: set[str],
+) -> bool:
+    visited: set[str] = set()
+
+    def inspect(item: str) -> bool:
+        if item in terminal_items or item in visited:
+            return False
+        visited.add(item)
+        recipe = catalog.recipe_for_product(item)
+        if recipe is None:
+            return False
+        if any(
+            ingredient.type == "fluid"
+            for ingredient in recipe.ingredients
+        ):
+            return True
+        return any(
+            inspect(ingredient.name)
+            for ingredient in recipe.ingredients
+            if ingredient.type == "item"
+        )
+
+    return inspect(target_item)

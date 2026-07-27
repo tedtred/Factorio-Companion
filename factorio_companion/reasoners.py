@@ -9,6 +9,12 @@ from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
 from .factory_skills import choose_skill
+from .foreman_tools import (
+    ForemanToolRegistry,
+    ResponsesToolLoop,
+    ToolContext,
+    ToolPermission,
+)
 from .models import BridgeEvent, BuildIntent, WorldSnapshot
 from .state_store import CompanionStateStore
 
@@ -105,6 +111,7 @@ OPENAI_DECISION_TOOLS = [
                         "technology_progression",
                         "factory_campaign",
                         "production_campaign",
+                        "rail_outpost",
                     ],
                 },
                 "completion_target": {"type": "string"},
@@ -279,9 +286,12 @@ class RuleBasedReasoner:
             )
         if _is_mission_request(lowered):
             target = "rocket-launch" if _mentions_rocket_launch(lowered) else ""
+            rail_outpost = _mentions_rail_outpost(lowered)
             kind = (
                 "rocket_launch"
                 if target
+                else "rail_outpost"
+                if rail_outpost
                 else "technology_progression"
                 if "research" in lowered or "unlock" in lowered
                 else "factory_campaign"
@@ -294,7 +304,13 @@ class RuleBasedReasoner:
                     "needs to leave the approved envelope."
                 ),
                 skill="",
-                title="Launch a rocket" if target else (text[:64] or "Factory mission"),
+                title=(
+                    "Launch a rocket"
+                    if target
+                    else "North ore rail outpost"
+                    if rail_outpost
+                    else (text[:64] or "Factory mission")
+                ),
                 confidence=0.86,
                 mission_kind=kind,
                 mission_objective=text,
@@ -328,6 +344,7 @@ class OpenAIReasoner:
         reasoning_effort: str = "medium",
         store_responses: bool = False,
         tool_executor: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+        tool_registry: ForemanToolRegistry | None = None,
         state_store: CompanionStateStore | None = None,
         max_tool_rounds: int = 4,
     ):
@@ -339,6 +356,7 @@ class OpenAIReasoner:
         self.reasoning_effort = reasoning_effort
         self.store_responses = store_responses
         self.tool_executor = tool_executor
+        self.tool_registry = tool_registry
         self.state_store = state_store
         self.max_tool_rounds = max_tool_rounds
 
@@ -392,57 +410,57 @@ class OpenAIReasoner:
                 ),
             }
         )
+        context = ToolContext(
+            player_index=player_index,
+            force=force,
+            surface=surface,
+            session_kind="conversation",
+            allowed_permissions=frozenset({ToolPermission.READ}),
+        )
+        if self.tool_registry is not None:
+            observation_names = self.tool_registry.names(
+                permissions=(ToolPermission.READ,),
+                groups=("conversation", "inspection", "shared"),
+            )
+            observation_tools = self.tool_registry.schemas(observation_names)
+        else:
+            observation_tools = list(OPENAI_OBSERVATION_TOOLS)
+            observation_names = tuple(
+                str(tool["name"]) for tool in observation_tools
+            )
+
         payload = {
             "model": self.model,
             "input": input_items,
-            "tools": OPENAI_OBSERVATION_TOOLS + OPENAI_DECISION_TOOLS,
+            "tools": observation_tools + OPENAI_DECISION_TOOLS,
             "tool_choice": "required",
             "store": self.store_responses,
             "reasoning": {"effort": self.reasoning_effort, "context": "current_turn"},
         }
-        tool_transcript = list(input_items)
-        raw: dict[str, Any] = {}
-        for _ in range(self.max_tool_rounds):
-            try:
-                raw = self._post_response(payload)
-                if self.state_store:
-                    self.state_store.record_model_trace(player_index, payload, raw)
-            except Exception as exc:
-                if self.state_store:
-                    self.state_store.record_model_trace(player_index, payload, None, str(exc))
-                raise
 
-            read_calls = [
-                item
-                for item in raw.get("output", [])
-                if item.get("type") == "function_call"
-                and item.get("name") in {tool["name"] for tool in OPENAI_OBSERVATION_TOOLS}
-            ]
-            if not read_calls:
-                break
-            tool_outputs: list[dict[str, Any]] = []
-            for call in read_calls:
-                arguments = json.loads(call.get("arguments") or "{}")
-                arguments.setdefault("player_index", player_index)
-                arguments.setdefault("force", force)
-                arguments.setdefault("surface", surface)
-                if self.tool_executor is None:
-                    result = {"ok": True, "observation": _snapshot_summary(snapshot, player_index)}
-                else:
-                    result = self.tool_executor(str(call.get("name", "")), arguments)
-                tool_outputs.append(
-                    {
-                        "type": "function_call_output",
-                        "call_id": call.get("call_id"),
-                        "output": json.dumps(result, separators=(",", ":")),
-                    }
-                )
-            tool_transcript.extend(raw.get("output", []))
-            tool_transcript.extend(tool_outputs)
-            payload = {
-                **payload,
-                "input": tool_transcript,
-            }
+        def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            normalized = dict(arguments)
+            normalized.setdefault("player_index", player_index)
+            normalized.setdefault("force", force)
+            normalized.setdefault("surface", surface)
+            if self.tool_registry is not None:
+                return self.tool_registry.execute(name, normalized, context)
+            if self.tool_executor is None:
+                return {
+                    "ok": True,
+                    "observation": _snapshot_summary(snapshot, player_index),
+                }
+            return self.tool_executor(name, normalized)
+
+        raw = ResponsesToolLoop(
+            post_response=self._post_response,
+            tools=payload["tools"],
+            executable_tool_names=observation_names,
+            execute_tool=execute_tool,
+            max_rounds=self.max_tool_rounds,
+            state_store=self.state_store,
+            player_index=player_index,
+        ).run(payload)
         data = _extract_output_json(raw)
         decision = ReasonerDecision.from_dict(data)
         if decision.intent == "create_task" and not decision.skill:
@@ -509,6 +527,7 @@ def create_reasoner(
     reasoning_effort: str = "medium",
     store_responses: bool = False,
     tool_executor: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+    tool_registry: ForemanToolRegistry | None = None,
     state_store: CompanionStateStore | None = None,
 ) -> Reasoner:
     normalized = name.strip().lower()
@@ -522,6 +541,7 @@ def create_reasoner(
                 reasoning_effort=reasoning_effort,
                 store_responses=store_responses,
                 tool_executor=tool_executor,
+                tool_registry=tool_registry,
                 state_store=state_store,
             )
         )
@@ -665,8 +685,29 @@ def _mentions_rocket_launch(text: str) -> bool:
     )
 
 
+def _mentions_rail_outpost(text: str) -> bool:
+    rail_terms = ("rail", "railroad", "railway", "train")
+    resource_terms = (
+        "deposit",
+        "mine",
+        "mining",
+        "ore",
+        "copper",
+        "iron",
+        "outpost",
+    )
+    delivery_terms = ("collect", "depot", "deliver", "haul", "bring")
+    return (
+        any(term in text for term in rail_terms)
+        and any(term in text for term in resource_terms)
+        and any(term in text for term in delivery_terms)
+    )
+
+
 def _is_mission_request(text: str) -> bool:
     if _mentions_rocket_launch(text):
+        return True
+    if _mentions_rail_outpost(text):
         return True
     progression_terms = (
         "research all",

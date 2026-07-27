@@ -17,6 +17,7 @@ from factorio_companion.copilot_models import (
     RiskAssessment,
     StrategyCandidate,
     TechnologySpec,
+    ValidationIssue,
 )
 from factorio_companion.mission_engine import (
     FluidChemistryCapabilityPlanner,
@@ -29,6 +30,7 @@ from factorio_companion.mission_engine import (
     ScienceLabCapabilityPlanner,
     SmeltingCapabilityPlanner,
     SolidAssemblyCapabilityPlanner,
+    TopologyValidationError,
     WaterFedAssemblyCapabilityPlanner,
     _select_strategy_candidate,
 )
@@ -175,6 +177,98 @@ class StubProceduralPlanner:
 
 
 class MissionEngineTests(unittest.TestCase):
+    def test_schema_two_topology_gets_at_most_three_repairs(self):
+        class RepairStrategist:
+            def __init__(self):
+                self.repairs = []
+
+            def plan_sketch(self, mission, stage, capabilities, technologies):
+                return PlanSketch(
+                    "draft-0",
+                    mission.spec.id,
+                    stage.id,
+                    stage.objective,
+                    ("nauvis",),
+                    sketch_schema=2,
+                )
+
+            def repair_plan_sketch(
+                self,
+                mission,
+                stage,
+                capabilities,
+                technologies,
+                previous,
+                issues,
+                attempt,
+            ):
+                self.repairs.append((attempt, issues[0].code))
+                return replace(previous, id=f"draft-{attempt}")
+
+        class RejectingEngine(MissionEngine):
+            def __post_init__(self):
+                self.attempts = 0
+
+            def _compile_construction_once(self, *args, **kwargs):
+                self.attempts += 1
+                raise TopologyValidationError(
+                    (
+                        ValidationIssue(
+                            "route_blocked",
+                            "The selected logistics route is blocked.",
+                            repair_options=("revise_logistics",),
+                        ),
+                    )
+                )
+
+        strategist = RepairStrategist()
+        engine = RejectingEngine(
+            bridge=FakeMissionBridge(),
+            strategist=strategist,
+        )
+        engine.attempts = 0
+        spec = MissionSpec(
+            "repair-mission",
+            "Build a production chain.",
+            "Production chain",
+            1,
+            "player",
+        )
+        stage = MissionStage(
+            "production",
+            spec.id,
+            1,
+            "construction",
+            "Build a production chain.",
+        )
+        mission = MissionState(
+            spec,
+            MissionEnvelope(
+                spec.id,
+                1,
+                "player",
+                ("nauvis",),
+                ({"id": "zone", "surface": "nauvis"},),
+            ),
+            (stage,),
+        )
+        with self.assertRaises(TopologyValidationError):
+            engine._compile_construction(
+                mission,
+                stage,
+                capability(),
+                (),
+            )
+        self.assertEqual(engine.attempts, 4)
+        self.assertEqual(
+            strategist.repairs,
+            [
+                (1, "route_blocked"),
+                (2, "route_blocked"),
+                (3, "route_blocked"),
+            ],
+        )
+
     def test_planning_snapshot_surveys_the_approved_zone_center(self):
         class SurveyBridge(FakeMissionBridge):
             def __init__(self):
@@ -286,6 +380,95 @@ class MissionEngineTests(unittest.TestCase):
         self.assertEqual(decision.intent, "create_mission")
         self.assertEqual(decision.mission_kind, "rocket_launch")
         self.assertEqual(decision.completion_target, "rocket-launch")
+
+    def test_rule_reasoner_promotes_north_deposit_rail_request_to_mission(self):
+        event = BridgeEvent.from_dict(
+            {
+                "id": 71,
+                "type": "user_order",
+                "player_index": 1,
+                "text": (
+                    "We have large copper and iron deposits up north. "
+                    "Set up a railroad depot and mine to collect them."
+                ),
+            }
+        )
+        decision = RuleBasedReasoner().decide(event, snapshot(), [])
+        self.assertEqual(decision.intent, "create_mission")
+        self.assertEqual(decision.mission_kind, "rail_outpost")
+        self.assertTrue(decision.allow_research)
+
+    def test_rail_blueprint_researches_only_locked_capabilities_then_builds(self):
+        decision = ReasonerDecision(
+            "create_mission",
+            "",
+            "",
+            "North ore rail outpost",
+            mission_kind="rail_outpost",
+            mission_objective="Mine northern iron and copper by rail.",
+        )
+        technologies = (
+            TechnologySpec("railway", False, True),
+            TechnologySpec(
+                "automated-rail-transportation",
+                False,
+                True,
+                prerequisites=("railway",),
+            ),
+            TechnologySpec("fast-inserter", True, True),
+        )
+        mission = MissionBlueprintCompiler().compile(
+            decision,
+            BridgeEvent.from_dict(
+                {"id": 72, "type": "user_order", "player_index": 1}
+            ),
+            snapshot(),
+            capability(),
+            technologies,
+            {
+                "items": [
+                    {"name": name}
+                    for name in (
+                        "rail",
+                        "train-stop",
+                        "locomotive",
+                        "cargo-wagon",
+                        "electric-mining-drill",
+                        "transport-belt",
+                        "fast-inserter",
+                        "medium-electric-pole",
+                        "steel-chest",
+                        "coal",
+                    )
+                ]
+            },
+        )
+        self.assertEqual(
+            mission.spec.constraints["allowed_technologies"],
+            [
+                "railway",
+                "automated-rail-transportation",
+                "fast-inserter",
+            ],
+        )
+        self.assertIn("rail", mission.envelope.material_budget)
+        self.assertEqual(mission.envelope.max_risk.value, "medium")
+        by_id = {stage.id: stage for stage in mission.stages}
+        research = by_id["stage-010-research-rail-logistics"]
+        construction = by_id["stage-020-north-ore-rail-outpost"]
+        self.assertEqual(
+            research.required_capabilities,
+            ("railway", "automated-rail-transportation"),
+        )
+        self.assertEqual(construction.dependencies, (research.id,))
+        self.assertEqual(
+            construction.verification["domain"],
+            "rail-deliveries",
+        )
+        self.assertEqual(
+            construction.verification["output_rates"],
+            {"iron-ore": 900.0, "copper-ore": 900.0},
+        )
 
     def test_blueprint_binds_live_surface_budget_and_progression_stages(self):
         decision = ReasonerDecision(

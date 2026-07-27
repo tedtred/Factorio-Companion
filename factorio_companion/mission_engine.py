@@ -8,6 +8,7 @@ from typing import Any, Iterable, Protocol
 
 from .copilot_models import (
     CapabilitySnapshot,
+    FluidEndpoint,
     GoalSpec,
     InputAllocation,
     InputEndpoint,
@@ -27,8 +28,13 @@ from .copilot_models import (
     RiskLevel,
     StrategyCandidate,
     TechnologySpec,
+    ValidationIssue,
     VerificationSpec,
     VerificationTarget,
+)
+from .generic_production import (
+    GenericProductionCompiler,
+    validate_generic_topology,
 )
 from .mission_planner import (
     PlannerRegistry,
@@ -53,8 +59,10 @@ from .procedural_planner import (
     _straight_pole_chain,
     _underground_tunnel_occupancy,
     compile_fluid_pipe_routes,
+    emit_belt_route_steps,
     fluid_connection_points,
 )
+from .rail_planner import RailOutpostCapabilityPlanner
 from .reasoners import ReasonerDecision
 from .state_store import CompanionStateStore
 
@@ -72,8 +80,15 @@ MISSION_EVENT_TYPES = {
     "research_moved",
     "rocket_launch_ordered",
     "rocket_launched",
+    "rail_delivery",
     "task_completed",
 }
+
+RAIL_OUTPOST_TECHNOLOGIES = (
+    "railway",
+    "automated-rail-transportation",
+    "fast-inserter",
+)
 
 
 class MissionEngineError(RuntimeError):
@@ -82,6 +97,15 @@ class MissionEngineError(RuntimeError):
 
 class MissionStrategyRequired(MissionEngineError):
     pass
+
+
+class TopologyValidationError(MissionEngineError):
+    def __init__(self, issues: Iterable[ValidationIssue]):
+        self.issues = tuple(issues)
+        super().__init__(
+            "; ".join(issue.message for issue in self.issues)
+            or "the proposed topology could not be validated"
+        )
 
 
 class MissionBridge(Protocol):
@@ -181,6 +205,75 @@ class RuleBasedMissionStrategist:
         block: dict[str, Any] = {"id": f"{stage.id}-target"}
         if target_item:
             block["recipe"] = target_item
+        sketch_schema = (
+            2
+            if domain in {
+                GenericProductionCompiler.id,
+                "rail-deliveries",
+            }
+            else 1
+        )
+        if sketch_schema == 2:
+            block.update(
+                {
+                    "capability": (
+                        RailOutpostCapabilityPlanner.id
+                        if domain == "rail-deliveries"
+                        else GenericProductionCompiler.id
+                    ),
+                    "objective": stage.objective,
+                    "target_item": target_item,
+                    "target_rate_per_minute": target_rate,
+                    "zone_id": str(
+                        mission.envelope.expansion_zones[0].get("id", "")
+                    ),
+                }
+            )
+        blocks = (block,)
+        acceptance_metrics = (
+            {target_item: target_rate}
+            if target_item and target_rate > 0
+            else {}
+        )
+        if domain == "rail-deliveries":
+            output_rates = {
+                str(item): float(rate)
+                for item, rate in (
+                    stage.verification.get("output_rates") or {}
+                ).items()
+            }
+            blocks = tuple(
+                {
+                    "id": f"{stage.id}-{item}-service",
+                    "capability": RailOutpostCapabilityPlanner.id,
+                    "objective": (
+                        f"Mine and deliver dedicated {item} cargo."
+                    ),
+                    "target_item": item,
+                    "target_rate_per_minute": rate,
+                    "zone_id": str(
+                        mission.envelope.expansion_zones[0].get("id", "")
+                    ),
+                    "inputs": [],
+                    "outputs": [
+                        {
+                            "material_kind": "item",
+                            "material_name": item,
+                            "rate_per_minute": rate,
+                        }
+                    ],
+                    "strategy_preferences": {
+                        "logistics_mode": "dedicated-rail",
+                        "buffer_kind": "managed-chest",
+                        "prefer_underground": False,
+                    },
+                }
+                for item, rate in sorted(output_rates.items())
+            )
+            acceptance_metrics = {
+                item: rate * 0.8
+                for item, rate in output_rates.items()
+            }
         return PlanSketch(
             id=f"{mission.spec.id}-{stage.id}-sketch-{capabilities.fingerprint}",
             mission_id=mission.spec.id,
@@ -195,12 +288,21 @@ class RuleBasedMissionStrategist:
                 {"id": str(zone.get("id", ""))}
                 for zone in mission.envelope.expansion_zones
             ),
-            blocks=(block,),
+            blocks=blocks,
             logistics_modes=tuple(
                 str(value)
                 for value in stage.verification.get(
                     "logistics_modes",
-                    ["belt", "inserter", "chest-buffer"],
+                    (
+                        [
+                            "dedicated-rail",
+                            "belt",
+                            "inserter",
+                            "managed-chest",
+                        ]
+                        if domain == "rail-deliveries"
+                        else ["belt", "inserter", "chest-buffer"]
+                    ),
                 )
             ),
             strategy_preferences={
@@ -209,10 +311,9 @@ class RuleBasedMissionStrategist:
                 "target_rate_per_minute": target_rate,
                 "preserve_existing": True,
             },
-            acceptance_metrics=(
-                {target_item: target_rate} if target_item and target_rate > 0 else {}
-            ),
+            acceptance_metrics=acceptance_metrics,
             capability_fingerprint=capabilities.fingerprint,
+            sketch_schema=sketch_schema,
         )
 
     def research_plan(
@@ -316,7 +417,11 @@ class MissionBlueprintCompiler:
             },
             completion_metrics=completion_metrics,
         )
-        zone = self._expansion_zone(surface, player.position)
+        zone = (
+            self._rail_expansion_zone(surface, player.position)
+            if decision.mission_kind == "rail_outpost"
+            else self._expansion_zone(surface, player.position)
+        )
         material_budget = self._material_budget(decision, catalog)
         allowed_actions = ["construction", "configuration"]
         if decision.allow_research:
@@ -367,6 +472,20 @@ class MissionBlueprintCompiler:
         }
 
     @staticmethod
+    def _rail_expansion_zone(
+        surface: str,
+        player_position: Position,
+    ) -> dict[str, Any]:
+        return {
+            "id": "north-rail-expansion",
+            "surface": surface,
+            "left_top_x": round(player_position.x - 256),
+            "left_top_y": round(player_position.y - 320),
+            "right_bottom_x": round(player_position.x + 256),
+            "right_bottom_y": round(player_position.y + 128),
+        }
+
+    @staticmethod
     def _material_budget(
         decision: ReasonerDecision,
         catalog: dict[str, Any],
@@ -376,17 +495,30 @@ class MissionBlueprintCompiler:
             for item in catalog.get("items", [])
             if item.get("name")
         }
-        source = (
-            ROCKET_MATERIAL_BUDGET
-            if decision.mission_kind == "rocket_launch"
-            else {
+        if decision.mission_kind == "rocket_launch":
+            source = ROCKET_MATERIAL_BUDGET
+        elif decision.mission_kind == "rail_outpost":
+            source = {
+                **ROCKET_MATERIAL_BUDGET,
+                "rail": 4000,
+                "train-stop": 8,
+                "locomotive": 8,
+                "cargo-wagon": 4,
+                "electric-mining-drill": 160,
+                "transport-belt": 5000,
+                "fast-inserter": 500,
+                "medium-electric-pole": 1000,
+                "steel-chest": 200,
+                "coal": 1000,
+            }
+        else:
+            source = {
                 **ROCKET_MATERIAL_BUDGET,
                 "transport-belt": 4000,
                 "inserter": 600,
                 "fast-inserter": 400,
                 "medium-electric-pole": 400,
             }
-        )
         if not available_items:
             return dict(source)
         return {
@@ -403,6 +535,12 @@ class MissionBlueprintCompiler:
         known = {technology.name for technology in technologies}
         if decision.mission_kind == "rocket_launch" and "rocket-silo" in known:
             return ["rocket-silo"]
+        if decision.mission_kind == "rail_outpost":
+            return [
+                name
+                for name in RAIL_OUTPOST_TECHNOLOGIES
+                if name in known
+            ]
         normalized = decision.completion_target.replace(" ", "-")
         return [normalized] if normalized in known else []
 
@@ -430,6 +568,8 @@ class MissionBlueprintCompiler:
                     required_capabilities=(target,),
                 ),
             )
+        if decision.mission_kind == "rail_outpost":
+            return self._rail_outpost_stages(mission_id, technologies)
         target = _normalize_target_item(
             decision.completion_target or decision.mission_objective
         )
@@ -449,6 +589,67 @@ class MissionBlueprintCompiler:
                 target_rate=rate,
             ),
         )
+
+    @staticmethod
+    def _rail_outpost_stages(
+        mission_id: str,
+        technologies: Iterable[TechnologySpec],
+    ) -> tuple[MissionStage, ...]:
+        technology_by_name = {
+            technology.name: technology for technology in technologies
+        }
+        required_research = tuple(
+            name
+            for name in RAIL_OUTPOST_TECHNOLOGIES
+            if name in technology_by_name
+            and not technology_by_name[name].researched
+        )
+        stages: list[MissionStage] = []
+        dependency = ""
+        if required_research:
+            research = MissionStage(
+                id="stage-010-research-rail-logistics",
+                mission_id=mission_id,
+                sequence=10,
+                kind="research",
+                objective=(
+                    "Research the legal prerequisites for dedicated ore "
+                    "rail service."
+                ),
+                required_capabilities=required_research,
+            )
+            stages.append(research)
+            dependency = research.id
+        construction = _construction_stage(
+            mission_id,
+            20,
+            "north-ore-rail-outpost",
+            (
+                "Mine the surveyed northern iron and copper deposits and "
+                "deliver each ore through a separate dedicated rail service."
+            ),
+            "rail-deliveries",
+        )
+        stages.append(
+            replace(
+                construction,
+                dependencies=(dependency,) if dependency else (),
+                verification={
+                    **construction.verification,
+                    "output_rates": {
+                        "iron-ore": 900.0,
+                        "copper-ore": 900.0,
+                    },
+                    "logistics_modes": (
+                        "dedicated-rail",
+                        "belt",
+                        "inserter",
+                        "managed-chest",
+                    ),
+                },
+            )
+        )
+        return tuple(stages)
 
     @staticmethod
     def _rocket_stages(
@@ -1100,7 +1301,7 @@ class SolidAssemblyCapabilityPlanner:
         capabilities: CapabilitySnapshot,
     ) -> tuple[bool, tuple[str, ...]]:
         domain = str(sketch.strategy_preferences.get("domain", ""))
-        target = str(sketch.strategy_preferences.get("target_item", ""))
+        target = self._target(sketch)
         reasons: list[str] = []
         if domain not in {"solid-assembly", "advanced-assembly"}:
             reasons.append(
@@ -1189,7 +1390,7 @@ class SolidAssemblyCapabilityPlanner:
         cached = self._compiled.get(sketch.id)
         if cached is not None:
             return cached
-        target = str(sketch.strategy_preferences.get("target_item", ""))
+        target = self._target(sketch)
         target_rate = float(
             sketch.strategy_preferences.get(
                 "target_rate_per_minute",
@@ -1310,7 +1511,7 @@ class SolidAssemblyCapabilityPlanner:
                 "anchor_offset_y": desired_y - player_y,
             },
         )
-        base = self.planner.plan(goal, self.snapshot, catalog=self.catalog)
+        base = self._compile_goal(goal)
         base = self._register_output_contracts(base, target, target_rate)
         power_kw = float(base.expected_metrics.get("estimated_power_kw", 0))
         quote = {
@@ -1321,7 +1522,7 @@ class SolidAssemblyCapabilityPlanner:
         plan = replace(
             base,
             plan_id=f"fc-plan-{self.mission.spec.id}-{self.stage.id}",
-            revision_schema=3,
+            revision_schema=max(3, base.revision_schema),
             mission_id=self.mission.spec.id,
             mission_stage_id=self.stage.id,
             mission_envelope_hash=self.mission.envelope.envelope_hash,
@@ -1329,6 +1530,42 @@ class SolidAssemblyCapabilityPlanner:
         )
         self._compiled[sketch.id] = plan
         return plan
+
+    def _compile_goal(self, goal: GoalSpec) -> PlanRevision:
+        return self.planner.plan(
+            goal,
+            self.snapshot,
+            catalog=self.catalog,
+        )
+
+    @staticmethod
+    def _target(sketch: PlanSketch) -> str:
+        explicit = str(
+            sketch.strategy_preferences.get("target_item", "")
+        )
+        if explicit:
+            return explicit
+        source_blocks = {
+            flow.source_id
+            for flow in sketch.topology_flows
+            if flow.source_id
+        }
+        candidates = [
+            block
+            for block in sketch.topology_blocks
+            if block.id not in source_blocks
+            and (block.target_item or block.recipe)
+        ]
+        if not candidates:
+            candidates = [
+                block
+                for block in sketch.topology_blocks
+                if block.target_item or block.recipe
+            ]
+        candidates.sort(key=lambda block: block.id)
+        if len(candidates) == 1:
+            return candidates[0].target_item or candidates[0].recipe
+        return ""
 
     def _register_output_contracts(
         self,
@@ -1690,6 +1927,162 @@ class RocketLaunchCapabilityPlanner:
         )
         self._compiled[sketch.id] = plan
         return plan
+
+
+class GenericProductionCapabilityPlanner(
+    SolidAssemblyCapabilityPlanner
+):
+    id = GenericProductionCompiler.id
+
+    def __init__(
+        self,
+        mission: MissionState,
+        stage: MissionStage,
+        snapshot: WorldSnapshot,
+        catalog: PrototypeCatalog,
+        planner: ProceduralPlanner,
+        catalog_payload: dict[str, Any],
+    ):
+        super().__init__(
+            mission,
+            stage,
+            snapshot,
+            catalog,
+            planner,
+        )
+        self.catalog_payload = catalog_payload
+        self.compiler = GenericProductionCompiler(catalog, planner)
+
+    def supports(
+        self,
+        sketch: PlanSketch,
+        capabilities: CapabilitySnapshot,
+    ) -> tuple[bool, tuple[str, ...]]:
+        reasons: list[str] = []
+        domain = str(
+            sketch.strategy_preferences.get("domain", "")
+        )
+        if domain not in {
+            "generic-production",
+            GenericProductionCompiler.id,
+        }:
+            reasons.append(
+                f"domain {domain or 'unspecified'} is not generic production"
+            )
+        if sketch.surfaces != ("nauvis",):
+            reasons.append(
+                "the first generic production compiler supports Nauvis only"
+            )
+        target = self._target(sketch)
+        if not target:
+            reasons.append(
+                "generic production requires one final topology output"
+            )
+        elif target not in capabilities.recipes:
+            reasons.append(
+                f"recipe {target} is not currently unlocked"
+            )
+
+        source_ids = {
+            str(value.get("id", ""))
+            for value in (
+                *self.snapshot.input_endpoints,
+                *self.snapshot.fluid_endpoints,
+            )
+            if value.get("id")
+        }
+        reasons.extend(
+            issue.message
+            for issue in validate_generic_topology(
+                sketch,
+                capabilities,
+                self.catalog_payload,
+                material_source_ids=source_ids,
+            )
+            if issue.severity == "error"
+        )
+        if target and target in capabilities.recipes:
+            target_rate = float(
+                sketch.strategy_preferences.get(
+                    "target_rate_per_minute",
+                    sketch.acceptance_metrics.get(target, 0),
+                )
+            )
+            if target_rate <= 0:
+                target_rate = self._default_target_rate(target)
+            try:
+                self.compiler.graph(
+                    target,
+                    target_rate,
+                    "nauvis",
+                    item_terminals={
+                        str(value.get("item", ""))
+                        for value in self.snapshot.input_endpoints
+                        if value.get("item")
+                    },
+                    fluid_terminals={
+                        str(value.get("fluid", ""))
+                        for value in self.snapshot.fluid_endpoints
+                        if value.get("fluid")
+                    },
+                )
+            except ValueError as exc:
+                reasons.append(str(exc))
+        return not reasons, tuple(dict.fromkeys(reasons))
+
+    def _plan(
+        self,
+        sketch: PlanSketch,
+        capabilities: CapabilitySnapshot,
+    ) -> PlanRevision:
+        target = self._target(sketch)
+        target_rate = float(
+            sketch.strategy_preferences.get(
+                "target_rate_per_minute",
+                sketch.acceptance_metrics.get(target, 0),
+            )
+        )
+        if target_rate > 0:
+            return super()._plan(sketch, capabilities)
+        updated = replace(
+            sketch,
+            strategy_preferences={
+                **sketch.strategy_preferences,
+                "target_item": target,
+                "target_rate_per_minute": self._default_target_rate(
+                    target
+                ),
+            },
+        )
+        return super()._plan(updated, capabilities)
+
+    def _compile_goal(self, goal: GoalSpec) -> PlanRevision:
+        return self.compiler.compile(goal, self.snapshot)
+
+    def _default_target_rate(self, target: str) -> float:
+        recipe = self.catalog.recipe_for_product(target)
+        if recipe is None:
+            raise MissionStrategyRequired(
+                f"no enabled recipe produces {target}"
+            )
+        machine = self.catalog.machine_for_category(
+            recipe.category,
+            "nauvis",
+        )
+        product = next(
+            (
+                value
+                for value in recipe.products
+                if value.name == target
+            ),
+            recipe.products[0],
+        )
+        return (
+            60
+            * machine.crafting_speed
+            / recipe.energy
+            * product.amount
+        )
 
 
 class ObservationCapabilityPlanner:
@@ -4699,6 +5092,7 @@ class FluidChemistryCapabilityPlanner:
             *,
             recipe: str = "",
             depends_on: tuple[str, ...] = (),
+            belt_to_ground_type: str = "",
         ) -> str:
             tile = _position_tile(position)
             existing = entity_at.get(tile)
@@ -4706,6 +5100,15 @@ class FluidChemistryCapabilityPlanner:
                 if existing[0] != entity:
                     raise MissionStrategyRequired(
                         f"fluid layout collision at {tile[0]},{tile[1]}"
+                    )
+                if (
+                    entity == "underground-belt"
+                    and underground_types.get(tile, belt_to_ground_type)
+                    != belt_to_ground_type
+                ):
+                    raise MissionStrategyRequired(
+                        "fluid layout tried to reuse an underground belt "
+                        f"with another endpoint type at {tile[0]},{tile[1]}"
                     )
                 return existing[1]
             if tile in blocked_world or tile in occupied:
@@ -4723,6 +5126,8 @@ class FluidChemistryCapabilityPlanner:
             }
             if recipe:
                 payload["recipe"] = recipe
+            if belt_to_ground_type:
+                payload["belt_to_ground_type"] = belt_to_ground_type
             actions.append(
                 PlanAction(
                     action_id,
@@ -4747,12 +5152,22 @@ class FluidChemistryCapabilityPlanner:
                     "direction": int(direction),
                     "role": role,
                     "block_id": block_id,
+                    **(
+                        {
+                            "belt_to_ground_type":
+                                belt_to_ground_type
+                        }
+                        if belt_to_ground_type
+                        else {}
+                    ),
                 }
             )
             required[entity] += 1
             entity_at[tile] = (entity, action_id)
-            if entity == "transport-belt":
+            if entity in {"transport-belt", "underground-belt"}:
                 belt_tiles.add(tile)
+                if belt_to_ground_type:
+                    underground_types[tile] = belt_to_ground_type
             else:
                 occupied.add(tile)
             return action_id
@@ -5333,6 +5748,7 @@ class FluidChemistryCapabilityPlanner:
             inserter_name,
             route_sources=True,
             input_allocations=allocations,
+            underground_tunnels=underground_tunnels,
         )
 
         inserter_power_targets = [
@@ -6091,6 +6507,7 @@ class FluidChemistryCapabilityPlanner:
         *,
         route_sources: bool = True,
         input_allocations: tuple[InputAllocation, ...] = (),
+        underground_tunnels: set[tuple[int, int, int]] | None = None,
     ) -> list[InputEndpoint]:
         used: list[InputEndpoint] = []
         for item, required_rate in sorted(requirements.items()):
@@ -6278,21 +6695,55 @@ class FluidChemistryCapabilityPlanner:
                         route_blocked = (
                             blocked_world | occupied | belt_tiles
                         ) - {_position_tile(target)}
+                        route_limit = _maximum_route_tiles(
+                            start,
+                            target,
+                        )
                         path = _bounded_path(
                             start,
                             target,
                             route_blocked,
-                            512,
+                            route_limit,
                         )
                         if (
                             path
-                            and len(path)
-                            <= _maximum_route_tiles(start, target)
+                            and len(path) <= route_limit
                         ):
                             selected_route = (
                                 inserter_position,
                                 direction,
-                                path,
+                                tuple(
+                                    BeltRouteStep(point)
+                                    for point in path
+                                ),
+                            )
+                            break
+                        underground_entity = self.catalog.entities.get(
+                            "underground-belt"
+                        )
+                        underground_route = None
+                        if (
+                            underground_entity is not None
+                            and underground_entity.available
+                            and "underground-belt"
+                            in self.catalog.items
+                        ):
+                            underground_route = (
+                                _bounded_path_with_underground(
+                                    start,
+                                    target,
+                                    route_blocked,
+                                    route_limit,
+                                    tunnel_occupancy=(
+                                        underground_tunnels or set()
+                                    ),
+                                )
+                            )
+                        if underground_route is not None:
+                            selected_route = (
+                                inserter_position,
+                                direction,
+                                underground_route.steps,
                             )
                             break
                     if selected_route is not None:
@@ -6302,7 +6753,7 @@ class FluidChemistryCapabilityPlanner:
                         f"no crossing-free {item} route connects endpoint "
                         f"{endpoint.id}"
                     )
-                inserter_position, direction, path = selected_route
+                inserter_position, direction, route_steps = selected_route
                 previous = add_build(
                     inserter_name,
                     inserter_position,
@@ -6310,25 +6761,36 @@ class FluidChemistryCapabilityPlanner:
                     f"source:{item}",
                     f"source-{endpoint.id}",
                 )
-                added_points: list[Position] = []
-                for index, point in enumerate(path[:-1]):
-                    following = path[index + 1]
-                    normalized = Position(
-                        math.floor(point.x) + 0.5,
-                        math.floor(point.y) + 0.5,
-                    )
-                    previous = add_build(
-                        "transport-belt",
-                        normalized,
-                        _direction_between(
-                            _position_tile(point),
-                            _position_tile(following),
+                emit_belt_route_steps(
+                    route_steps,
+                    lambda step, belt_direction, dependencies: add_build(
+                        step.entity,
+                        Position(
+                            math.floor(step.position.x) + 0.5,
+                            math.floor(step.position.y) + 0.5,
                         ),
+                        belt_direction,
                         f"route:{item}",
                         f"route-{endpoint.id}",
-                        depends_on=(previous,),
+                        depends_on=dependencies,
+                        belt_to_ground_type=(
+                            step.belt_to_ground_type
+                        ),
+                    ),
+                    initial_dependency=previous,
+                )
+                if underground_tunnels is not None:
+                    underground_tunnels.update(
+                        _underground_tunnel_occupancy(route_steps)
                     )
-                    added_points.append(normalized)
+                added_points = [
+                    Position(
+                        math.floor(step.position.x) + 0.5,
+                        math.floor(step.position.y) + 0.5,
+                    )
+                    for step in route_steps
+                    if step.entity == "transport-belt"
+                ]
                 network_targets.extend(added_points)
                 used.append(endpoint)
         return used
@@ -12621,6 +13083,54 @@ class MissionEngine:
         *,
         reconsider: bool = False,
     ) -> MissionState:
+        sketch = self.strategist.plan_sketch(
+            mission,
+            stage,
+            capabilities,
+            technologies,
+        )
+        repair = getattr(self.strategist, "repair_plan_sketch", None)
+        maximum_repairs = 3
+        for attempt in range(maximum_repairs + 1):
+            try:
+                return self._compile_construction_once(
+                    mission,
+                    stage,
+                    capabilities,
+                    technologies,
+                    sketch,
+                    reconsider=reconsider,
+                )
+            except TopologyValidationError as exc:
+                if (
+                    attempt >= maximum_repairs
+                    or sketch.sketch_schema < 2
+                    or not callable(repair)
+                ):
+                    raise
+                sketch = repair(
+                    mission,
+                    stage,
+                    capabilities,
+                    technologies,
+                    sketch,
+                    exc.issues,
+                    attempt + 1,
+                )
+        raise MissionStrategyRequired(
+            "topology repair stopped without a compilable proposal"
+        )
+
+    def _compile_construction_once(
+        self,
+        mission: MissionState,
+        stage: MissionStage,
+        capabilities: CapabilitySnapshot,
+        technologies: tuple[TechnologySpec, ...],
+        sketch: PlanSketch,
+        *,
+        reconsider: bool = False,
+    ) -> MissionState:
         previous_candidate: StrategyCandidate | None = None
         if self.state_store:
             previous_sketch = self.state_store.latest_plan_sketch(
@@ -12646,12 +13156,6 @@ class MissionEngine:
                         None,
                     ),
                 )
-        sketch = self.strategist.plan_sketch(
-            mission,
-            stage,
-            capabilities,
-            technologies,
-        )
         if self.state_store:
             self.state_store.save_plan_sketch(sketch)
         snapshot = self._planning_snapshot(mission)
@@ -12663,6 +13167,14 @@ class MissionEngine:
             snapshot,
             catalog,
             self.planner,
+        )
+        generic_adapter = GenericProductionCapabilityPlanner(
+            mission,
+            stage,
+            snapshot,
+            catalog,
+            self.planner,
+            catalog_payload,
         )
         registry = PlannerRegistry(
             (
@@ -12733,6 +13245,13 @@ class MissionEngine:
                     snapshot,
                     catalog,
                 ),
+                RailOutpostCapabilityPlanner(
+                    mission,
+                    stage,
+                    snapshot,
+                    catalog,
+                ),
+                generic_adapter,
                 adapter,
             )
         )
@@ -12776,10 +13295,25 @@ class MissionEngine:
                 catalog_payload,
                 reasons,
             )
-            raise MissionStrategyRequired(
-                "; ".join(reasons)
-                or f"no capability planner supports stage domain "
-                f"{stage.verification.get('domain', stage.kind)}"
+            raise TopologyValidationError(
+                (
+                    ValidationIssue(
+                        "unsupported_topology",
+                        reason,
+                        repair_options=(
+                            "inspect_capabilities",
+                            "inspect_material_sources",
+                            "revise_topology",
+                        ),
+                    )
+                    for reason in (
+                        reasons
+                        or (
+                            "no capability planner supports stage domain "
+                            f"{stage.verification.get('domain', stage.kind)}",
+                        )
+                    )
+                )
             )
         plan = registry.compile(
             selected.planner_id,
@@ -12798,9 +13332,20 @@ class MissionEngine:
         )
         validation = self.bridge.validate_plan(plan)
         if validation.get("status") == "blocked":
-            raise MissionEngineError(
-                "Factorio rejected the compiled plan: "
-                + "; ".join(str(value) for value in validation.get("errors", []))
+            raise TopologyValidationError(
+                ValidationIssue(
+                    "factorio_validation_failed",
+                    str(value),
+                    repair_options=(
+                        "choose_another_zone",
+                        "reduce_rate",
+                        "revise_logistics",
+                    ),
+                )
+                for value in (
+                    validation.get("errors")
+                    or ("Factorio rejected the compiled plan.",)
+                )
             )
         response = self.bridge.stage_plan(plan)
         if str(response.get("status", "")) != "approved":
@@ -12885,6 +13430,9 @@ class MissionEngine:
                         "input_endpoints": list(
                             snapshot.input_endpoints
                         ),
+                        "fluid_endpoints": list(
+                            snapshot.fluid_endpoints
+                        ),
                         "site_context": dict(snapshot.site_context),
                     },
                     "reasons": list(reasons),
@@ -12940,6 +13488,7 @@ class MissionEngine:
             except (KeyError, TypeError, ValueError):
                 pass
         inputs_reader = getattr(self.bridge, "inputs", None)
+        fluid_inputs_reader = getattr(self.bridge, "fluid_inputs", None)
         site_reader = getattr(self.bridge, "site_context", None)
         endpoints = (
             [
@@ -12961,6 +13510,26 @@ class MissionEngine:
             if callable(inputs_reader)
             else snapshot.input_endpoints
         )
+        fluid_endpoints = (
+            [
+                {
+                    **value.to_dict(),
+                    "allocated_rate_per_minute": (
+                        value.allocated_rate_per_minute
+                    ),
+                    "available_rate_per_minute": (
+                        value.available_rate_per_minute
+                    ),
+                }
+                for value in fluid_inputs_reader(
+                    mission.spec.force,
+                    surface,
+                    mission.spec.owner_player,
+                )
+            ]
+            if callable(fluid_inputs_reader)
+            else snapshot.fluid_endpoints
+        )
         context = (
             site_reader(
                 surface,
@@ -12974,6 +13543,7 @@ class MissionEngine:
         return replace(
             snapshot,
             input_endpoints=endpoints,
+            fluid_endpoints=fluid_endpoints,
             site_context=context,
         )
 

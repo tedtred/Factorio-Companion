@@ -149,12 +149,15 @@ class HeadlessScenario:
         deadline = time.monotonic() + timeout
         last_error = ""
         while time.monotonic() < deadline:
+            bridge = self.bridge()
             try:
-                self.bridge().ping()
+                bridge.ping()
                 return
             except Exception as exc:
                 last_error = str(exc)
                 time.sleep(0.5)
+            finally:
+                bridge.close()
         raise RuntimeError(f"Factorio RCON did not become ready: {last_error}\n{self.logs()[-4000:]}")
 
     def bridge(self) -> FactorioBridge:
@@ -176,7 +179,11 @@ class HeadlessScenario:
             else json.dumps(argument, separators=(",", ":"), sort_keys=True)
         )
         command = f"/fctest {method} {encoded}"
-        raw = self.bridge().rcon.execute(command)
+        bridge = self.bridge()
+        try:
+            raw = bridge.rcon.execute(command)
+        finally:
+            bridge.close()
         return json.loads(raw.strip())
 
     def save_and_reload(self, name: str) -> None:
@@ -186,7 +193,11 @@ class HeadlessScenario:
         self.start(save)
 
     def save(self, name: str) -> Path:
-        self.bridge().rcon.execute(f"/save {name}")
+        bridge = self.bridge()
+        try:
+            bridge.rcon.execute(f"/save {name}")
+        finally:
+            bridge.close()
         save = self.saves / f"{name}.zip"
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and not save.exists():
@@ -308,6 +319,7 @@ def drive(
             )
             last_progress_at = now
         if exercise_restarts and not restarted_service and completed_actions >= 20:
+            bridge.close()
             bridge = scenario.bridge()
             restarted_service = True
             continue
@@ -316,6 +328,7 @@ def drive(
             and not reloaded_save
             and int(package_two.get("current_action", 0)) >= 35
         ):
+            bridge.close()
             scenario.save_and_reload("fc-60spm-mid-package")
             bridge = scenario.bridge()
             reloaded_save = True

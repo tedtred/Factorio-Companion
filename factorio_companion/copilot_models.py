@@ -176,6 +176,182 @@ class InputEndpoint:
 
 
 @dataclass(frozen=True)
+class FluidEndpoint:
+    id: str
+    fluid: str
+    rate_per_minute: float
+    unit_number: int
+    position: Position
+    direction: int
+    force: str
+    surface: str
+    owner_player: int
+    fluidbox_index: int = 1
+    connection_position: Position | None = None
+    connection_direction: int | None = None
+    minimum_temperature: float | None = None
+    maximum_temperature: float | None = None
+    allocated_rate_per_minute: float = 0.0
+    available_rate_per_minute: float = -1.0
+    entity_name: str = ""
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "FluidEndpoint":
+        return cls(
+            id=str(data.get("id", "")),
+            fluid=str(data.get("fluid", "")),
+            rate_per_minute=float(data.get("rate_per_minute", 0)),
+            unit_number=int(data.get("unit_number", 0)),
+            position=Position.from_dict(data.get("position")),
+            direction=int(data.get("direction", Direction.EAST)),
+            force=str(data.get("force", "player")),
+            surface=str(data.get("surface", "nauvis")),
+            owner_player=int(data.get("owner_player", 0)),
+            fluidbox_index=max(1, int(data.get("fluidbox_index", 1))),
+            connection_position=(
+                Position.from_dict(data.get("connection_position"))
+                if data.get("connection_position") is not None
+                else None
+            ),
+            connection_direction=(
+                int(data["connection_direction"])
+                if data.get("connection_direction") is not None
+                else None
+            ),
+            minimum_temperature=(
+                float(data["minimum_temperature"])
+                if data.get("minimum_temperature") is not None
+                else None
+            ),
+            maximum_temperature=(
+                float(data["maximum_temperature"])
+                if data.get("maximum_temperature") is not None
+                else None
+            ),
+            allocated_rate_per_minute=float(
+                data.get("allocated_rate_per_minute", 0)
+            ),
+            available_rate_per_minute=float(
+                data.get("available_rate_per_minute", -1)
+            ),
+            entity_name=str(
+                data.get("entity_name")
+                or data.get("name")
+                or ""
+            ),
+        )
+
+    @property
+    def available_rate(self) -> float:
+        capacity = max(0.0, self.rate_per_minute)
+        if self.available_rate_per_minute < 0:
+            return capacity
+        return min(capacity, max(0.0, self.available_rate_per_minute))
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "id": self.id,
+            "fluid": self.fluid,
+            "rate_per_minute": float(self.rate_per_minute),
+            "unit_number": self.unit_number,
+            "position": self.position.to_dict(),
+            "direction": self.direction,
+            "force": self.force,
+            "surface": self.surface,
+            "owner_player": self.owner_player,
+            "fluidbox_index": self.fluidbox_index,
+        }
+        if self.entity_name:
+            data["entity_name"] = self.entity_name
+        if self.connection_position is not None:
+            data["connection_position"] = self.connection_position.to_dict()
+        if self.connection_direction is not None:
+            data["connection_direction"] = self.connection_direction
+        if self.minimum_temperature is not None:
+            data["minimum_temperature"] = float(self.minimum_temperature)
+        if self.maximum_temperature is not None:
+            data["maximum_temperature"] = float(self.maximum_temperature)
+        return data
+
+
+@dataclass(frozen=True)
+class MaterialSource:
+    id: str
+    material_kind: str
+    material_name: str
+    rate_per_minute: float
+    unit_number: int
+    position: Position
+    force: str
+    surface: str
+    owner_player: int
+    connection_position: Position | None = None
+    connection_direction: int | None = None
+    minimum_temperature: float | None = None
+    maximum_temperature: float | None = None
+    entity_name: str = ""
+
+    @classmethod
+    def from_item_endpoint(cls, endpoint: InputEndpoint) -> "MaterialSource":
+        return cls(
+            endpoint.id,
+            "item",
+            endpoint.item,
+            endpoint.available_rate,
+            endpoint.unit_number,
+            endpoint.position,
+            endpoint.force,
+            endpoint.surface,
+            endpoint.owner_player,
+            endpoint.egress_belt_position,
+            endpoint.egress_direction,
+        )
+
+    @classmethod
+    def from_fluid_endpoint(cls, endpoint: FluidEndpoint) -> "MaterialSource":
+        return cls(
+            endpoint.id,
+            "fluid",
+            endpoint.fluid,
+            endpoint.available_rate,
+            endpoint.unit_number,
+            endpoint.position,
+            endpoint.force,
+            endpoint.surface,
+            endpoint.owner_player,
+            endpoint.connection_position,
+            endpoint.connection_direction,
+            endpoint.minimum_temperature,
+            endpoint.maximum_temperature,
+            endpoint.entity_name,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "id": self.id,
+            "material_kind": self.material_kind,
+            "material_name": self.material_name,
+            "rate_per_minute": float(self.rate_per_minute),
+            "unit_number": self.unit_number,
+            "position": self.position.to_dict(),
+            "force": self.force,
+            "surface": self.surface,
+            "owner_player": self.owner_player,
+        }
+        if self.connection_position is not None:
+            data["connection_position"] = self.connection_position.to_dict()
+        if self.connection_direction is not None:
+            data["connection_direction"] = self.connection_direction
+        if self.minimum_temperature is not None:
+            data["minimum_temperature"] = float(self.minimum_temperature)
+        if self.maximum_temperature is not None:
+            data["maximum_temperature"] = float(self.maximum_temperature)
+        if self.entity_name:
+            data["entity_name"] = self.entity_name
+        return data
+
+
+@dataclass(frozen=True)
 class RiskAssessment:
     level: RiskLevel = RiskLevel.LOW
     reasons: tuple[str, ...] = ()
@@ -632,6 +808,194 @@ class ResearchPlan:
 
 
 @dataclass(frozen=True)
+class TopologyBlock:
+    id: str
+    capability: str
+    objective: str
+    recipe: str = ""
+    target_item: str = ""
+    target_rate_per_minute: float = 0.0
+    zone_id: str = ""
+    inputs: tuple[dict[str, Any], ...] = ()
+    outputs: tuple[dict[str, Any], ...] = ()
+    strategy_preferences: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "TopologyBlock":
+        return cls(
+            id=str(data.get("id", "")),
+            capability=str(
+                data.get("capability")
+                or data.get("domain")
+                or "generic-production"
+            ),
+            objective=str(data.get("objective") or data.get("purpose") or ""),
+            recipe=str(data.get("recipe", "")),
+            target_item=str(data.get("target_item", "")),
+            target_rate_per_minute=float(
+                data.get("target_rate_per_minute", 0)
+            ),
+            zone_id=str(data.get("zone_id", "")),
+            inputs=tuple(dict(value) for value in data.get("inputs", [])),
+            outputs=tuple(dict(value) for value in data.get("outputs", [])),
+            strategy_preferences=dict(
+                data.get("strategy_preferences") or {}
+            ),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "id": self.id,
+            "capability": self.capability,
+            "objective": self.objective,
+            "recipe": self.recipe,
+            "target_item": self.target_item,
+            "target_rate_per_minute": float(self.target_rate_per_minute),
+            "zone_id": self.zone_id,
+            "inputs": [dict(value) for value in self.inputs],
+            "outputs": [dict(value) for value in self.outputs],
+            "strategy_preferences": dict(self.strategy_preferences),
+        }
+        return {
+            key: value
+            for key, value in data.items()
+            if value not in ("", 0.0, [], {})
+        }
+
+
+@dataclass(frozen=True)
+class TopologyFlow:
+    id: str
+    material_kind: str
+    material_name: str
+    source_id: str
+    target_id: str
+    rate_per_minute: float
+    logistics_modes: tuple[str, ...] = ()
+    target_port: str = ""
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "TopologyFlow":
+        return cls(
+            id=str(data.get("id", "")),
+            material_kind=str(data.get("material_kind", "item")),
+            material_name=str(
+                data.get("material_name")
+                or data.get("item")
+                or data.get("fluid")
+                or ""
+            ),
+            source_id=str(
+                data.get("source_id")
+                or data.get("source_block")
+                or data.get("source_endpoint")
+                or ""
+            ),
+            target_id=str(
+                data.get("target_id")
+                or data.get("target_block")
+                or ""
+            ),
+            rate_per_minute=float(data.get("rate_per_minute", 0)),
+            logistics_modes=tuple(
+                str(value) for value in data.get("logistics_modes", [])
+            ),
+            target_port=str(
+                data.get("target_port")
+                or data.get("ingredient_port")
+                or ""
+            ),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "id": self.id,
+            "material_kind": self.material_kind,
+            "material_name": self.material_name,
+            "source_id": self.source_id,
+            "target_id": self.target_id,
+            "rate_per_minute": float(self.rate_per_minute),
+            "logistics_modes": list(self.logistics_modes),
+            "target_port": self.target_port,
+        }
+        return {
+            key: value
+            for key, value in data.items()
+            if value not in ("", 0.0, [])
+        }
+
+
+@dataclass(frozen=True)
+class ValidationIssue:
+    code: str
+    message: str
+    subject_id: str = ""
+    path: str = ""
+    repair_options: tuple[str, ...] = ()
+    severity: str = "error"
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ValidationIssue":
+        return cls(
+            code=str(data.get("code", "invalid_topology")),
+            message=str(data.get("message", "")),
+            subject_id=str(data.get("subject_id", "")),
+            path=str(data.get("path", "")),
+            repair_options=tuple(
+                str(value) for value in data.get("repair_options", [])
+            ),
+            severity=str(data.get("severity", "error")),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "message": self.message,
+            "subject_id": self.subject_id,
+            "path": self.path,
+            "repair_options": list(self.repair_options),
+            "severity": self.severity,
+        }
+
+
+@dataclass(frozen=True)
+class CapabilityCoverage:
+    prototype: str
+    prototype_type: str
+    mechanic_family: str
+    support_status: str
+    required_technologies: tuple[str, ...] = ()
+    unsupported_reason: str = ""
+    capability_id: str = ""
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "CapabilityCoverage":
+        return cls(
+            prototype=str(data.get("prototype", "")),
+            prototype_type=str(data.get("prototype_type", "recipe")),
+            mechanic_family=str(data.get("mechanic_family", "")),
+            support_status=str(data.get("support_status", "unsupported")),
+            required_technologies=tuple(
+                str(value)
+                for value in data.get("required_technologies", [])
+            ),
+            unsupported_reason=str(data.get("unsupported_reason", "")),
+            capability_id=str(data.get("capability_id", "")),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "prototype": self.prototype,
+            "prototype_type": self.prototype_type,
+            "mechanic_family": self.mechanic_family,
+            "support_status": self.support_status,
+            "required_technologies": list(self.required_technologies),
+            "unsupported_reason": self.unsupported_reason,
+            "capability_id": self.capability_id,
+        }
+
+
+@dataclass(frozen=True)
 class PlanSketch:
     id: str
     mission_id: str
@@ -646,6 +1010,7 @@ class PlanSketch:
     dependencies: tuple[str, ...] = ()
     acceptance_metrics: dict[str, float] = field(default_factory=dict)
     capability_fingerprint: str = ""
+    sketch_schema: int = 1
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "PlanSketch":
@@ -668,10 +1033,11 @@ class PlanSketch:
                 for name, value in (data.get("acceptance_metrics") or {}).items()
             },
             capability_fingerprint=str(data.get("capability_fingerprint", "")),
+            sketch_schema=int(data.get("sketch_schema", 1)),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "id": self.id,
             "mission_id": self.mission_id,
             "stage_id": self.stage_id,
@@ -688,6 +1054,17 @@ class PlanSketch:
             },
             "capability_fingerprint": self.capability_fingerprint,
         }
+        if self.sketch_schema != 1:
+            data["sketch_schema"] = self.sketch_schema
+        return data
+
+    @property
+    def topology_blocks(self) -> tuple[TopologyBlock, ...]:
+        return tuple(TopologyBlock.from_dict(value) for value in self.blocks)
+
+    @property
+    def topology_flows(self) -> tuple[TopologyFlow, ...]:
+        return tuple(TopologyFlow.from_dict(value) for value in self.flows)
 
 
 @dataclass(frozen=True)
@@ -751,6 +1128,7 @@ class MissionState:
     consumed_power_kw: float = 0.0
     consumed_area_tiles: float = 0.0
     input_allocations: dict[str, float] = field(default_factory=dict)
+    fluid_allocations: dict[str, float] = field(default_factory=dict)
     active_plan_ids: tuple[str, ...] = ()
     capability_fingerprint: str = ""
     blocker: str = ""
@@ -781,6 +1159,12 @@ class MissionState:
                     data.get("input_allocations") or {}
                 ).items()
             },
+            fluid_allocations={
+                str(endpoint_id): float(rate)
+                for endpoint_id, rate in (
+                    data.get("fluid_allocations") or {}
+                ).items()
+            },
             active_plan_ids=tuple(
                 str(value) for value in data.get("active_plan_ids", [])
             ),
@@ -802,6 +1186,7 @@ class MissionState:
             "consumed_power_kw": float(self.consumed_power_kw),
             "consumed_area_tiles": float(self.consumed_area_tiles),
             "input_allocations": dict(self.input_allocations),
+            "fluid_allocations": dict(self.fluid_allocations),
             "active_plan_ids": list(self.active_plan_ids),
             "capability_fingerprint": self.capability_fingerprint,
             "blocker": self.blocker,
@@ -962,6 +1347,8 @@ class MaterialFlow:
     target_block_id: str = ""
     ingredient_port_id: str = ""
     action_ids: tuple[str, ...] = ()
+    material_kind: str = "item"
+    source_fluid_endpoint_id: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "MaterialFlow":
@@ -974,10 +1361,14 @@ class MaterialFlow:
             target_block_id=str(data.get("target_block_id", "")),
             ingredient_port_id=str(data.get("ingredient_port_id", "")),
             action_ids=tuple(str(value) for value in data.get("action_ids", [])),
+            material_kind=str(data.get("material_kind", "item")),
+            source_fluid_endpoint_id=str(
+                data.get("source_fluid_endpoint_id", "")
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "id": self.id,
             "item": self.item,
             "rate_per_minute": float(self.rate_per_minute),
@@ -987,6 +1378,13 @@ class MaterialFlow:
             "ingredient_port_id": self.ingredient_port_id,
             "action_ids": list(self.action_ids),
         }
+        if self.material_kind != "item":
+            data["material_kind"] = self.material_kind
+        if self.source_fluid_endpoint_id:
+            data["source_fluid_endpoint_id"] = (
+                self.source_fluid_endpoint_id
+            )
+        return data
 
 
 @dataclass(frozen=True)
@@ -1015,6 +1413,61 @@ class InputAllocation:
             "usable_rate_per_minute": float(self.usable_rate_per_minute),
             "allocated_rate_per_minute": float(self.allocated_rate_per_minute),
         }
+
+
+@dataclass(frozen=True)
+class FluidAllocation:
+    endpoint_id: str
+    fluid: str
+    declared_rate_per_minute: float
+    usable_rate_per_minute: float
+    allocated_rate_per_minute: float
+    minimum_temperature: float | None = None
+    maximum_temperature: float | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "FluidAllocation":
+        return cls(
+            endpoint_id=str(data.get("endpoint_id", "")),
+            fluid=str(data.get("fluid", "")),
+            declared_rate_per_minute=float(
+                data.get("declared_rate_per_minute", 0)
+            ),
+            usable_rate_per_minute=float(
+                data.get("usable_rate_per_minute", 0)
+            ),
+            allocated_rate_per_minute=float(
+                data.get("allocated_rate_per_minute", 0)
+            ),
+            minimum_temperature=(
+                float(data["minimum_temperature"])
+                if data.get("minimum_temperature") is not None
+                else None
+            ),
+            maximum_temperature=(
+                float(data["maximum_temperature"])
+                if data.get("maximum_temperature") is not None
+                else None
+            ),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "endpoint_id": self.endpoint_id,
+            "fluid": self.fluid,
+            "declared_rate_per_minute": float(
+                self.declared_rate_per_minute
+            ),
+            "usable_rate_per_minute": float(self.usable_rate_per_minute),
+            "allocated_rate_per_minute": float(
+                self.allocated_rate_per_minute
+            ),
+        }
+        if self.minimum_temperature is not None:
+            data["minimum_temperature"] = float(self.minimum_temperature)
+        if self.maximum_temperature is not None:
+            data["maximum_temperature"] = float(self.maximum_temperature)
+        return data
 
 
 @dataclass(frozen=True)
@@ -1118,6 +1571,8 @@ class PlanRevision:
     mission_stage_id: str = ""
     mission_envelope_hash: str = ""
     mission_quote: dict[str, Any] = field(default_factory=dict)
+    fluid_endpoints: tuple[FluidEndpoint, ...] = ()
+    fluid_allocations: tuple[FluidAllocation, ...] = ()
 
     @property
     def revision_hash(self) -> str:
@@ -1167,6 +1622,14 @@ class PlanRevision:
             mission_stage_id=str(data.get("mission_stage_id", "")),
             mission_envelope_hash=str(data.get("mission_envelope_hash", "")),
             mission_quote=dict(data.get("mission_quote") or {}),
+            fluid_endpoints=tuple(
+                FluidEndpoint.from_dict(item)
+                for item in data.get("fluid_endpoints", [])
+            ),
+            fluid_allocations=tuple(
+                FluidAllocation.from_dict(item)
+                for item in data.get("fluid_allocations", [])
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -1194,6 +1657,9 @@ class PlanRevision:
                         "plan_id": self.plan_id,
                         "revision_hash": self.revision_hash,
                         "input_endpoints": [item.to_dict() for item in self.input_endpoints],
+                        "fluid_endpoints": [
+                            item.to_dict() for item in self.fluid_endpoints
+                        ],
                     },
                 ),
                 TaskStep(
@@ -1287,6 +1753,9 @@ class PlanRevision:
                 "build",
                 "register_input",
                 "register_supply",
+                "set_station_name",
+                "fuel_train",
+                "configure_train",
                 "launch_rocket",
             } and action.payload.get(
                 "position"
@@ -1404,6 +1873,17 @@ class PlanRevision:
                     "mission_stage_id": self.mission_stage_id,
                     "mission_envelope_hash": self.mission_envelope_hash,
                     "mission_quote": dict(self.mission_quote),
+                }
+            )
+        if self.revision_schema >= 4:
+            data.update(
+                {
+                    "fluid_endpoints": [
+                        item.to_dict() for item in self.fluid_endpoints
+                    ],
+                    "fluid_allocations": [
+                        item.to_dict() for item in self.fluid_allocations
+                    ],
                 }
             )
         return data

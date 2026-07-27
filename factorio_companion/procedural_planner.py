@@ -5,7 +5,7 @@ import re
 import heapq
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from .copilot_models import (
     GoalSpec,
@@ -30,6 +30,9 @@ class RecipeIngredient:
     amount: float
     type: str = "item"
     fluidbox_index: int = 0
+    minimum_temperature: float | None = None
+    maximum_temperature: float | None = None
+    catalyst_amount: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -39,6 +42,8 @@ class RecipeProduct:
     type: str = "item"
     probability: float = 1.0
     fluidbox_index: int = 0
+    temperature: float | None = None
+    catalyst_amount: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -63,6 +68,19 @@ class RecipeSpec:
                     amount=float(item.get("amount", 1)),
                     type=str(item.get("type", "item")),
                     fluidbox_index=int(item.get("fluidbox_index", 0) or 0),
+                    minimum_temperature=(
+                        float(item["minimum_temperature"])
+                        if item.get("minimum_temperature") is not None
+                        else None
+                    ),
+                    maximum_temperature=(
+                        float(item["maximum_temperature"])
+                        if item.get("maximum_temperature") is not None
+                        else None
+                    ),
+                    catalyst_amount=float(
+                        item.get("catalyst_amount", 0) or 0
+                    ),
                 )
                 for item in data.get("ingredients", [])
                 if item.get("name")
@@ -74,6 +92,14 @@ class RecipeSpec:
                     type=str(item.get("type", "item")),
                     probability=float(item.get("probability", 1)),
                     fluidbox_index=int(item.get("fluidbox_index", 0) or 0),
+                    temperature=(
+                        float(item["temperature"])
+                        if item.get("temperature") is not None
+                        else None
+                    ),
+                    catalyst_amount=float(
+                        item.get("catalyst_amount", 0) or 0
+                    ),
                 )
                 for item in data.get("products", [])
                 if item.get("name")
@@ -129,6 +155,8 @@ class ItemSpec:
     name: str
     stack_size: int = 100
     available: bool = True
+    spoil_ticks: int = 0
+    spoil_result: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ItemSpec":
@@ -136,6 +164,8 @@ class ItemSpec:
             name=str(data["name"]),
             stack_size=max(1, int(data.get("stack_size", 100))),
             available=bool(data.get("available", True)),
+            spoil_ticks=max(0, int(data.get("spoil_ticks", 0) or 0)),
+            spoil_result=str(data.get("spoil_result", "") or ""),
         )
 
 
@@ -191,9 +221,22 @@ class EntitySpec:
     inserter_extension_speed: float = 0.0
     mining_speed: float = 0.0
     fluidboxes: tuple[FluidBoxSpec, ...] = ()
+    width: int = 1
+    height: int = 1
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "EntitySpec":
+        collision = data.get("collision_box") or {}
+        left_top = (
+            collision.get("left_top")
+            or collision.get("left-top")
+            or {"x": -0.4, "y": -0.4}
+        )
+        right_bottom = (
+            collision.get("right_bottom")
+            or collision.get("right-bottom")
+            or {"x": 0.4, "y": 0.4}
+        )
         return cls(
             name=str(data["name"]),
             item=str(data.get("item") or data["name"]),
@@ -208,6 +251,20 @@ class EntitySpec:
             fluidboxes=tuple(
                 FluidBoxSpec.from_dict(value)
                 for value in data.get("fluidboxes", [])
+            ),
+            width=max(
+                1,
+                math.ceil(
+                    float(right_bottom.get("x", 0.4))
+                    - float(left_top.get("x", -0.4))
+                ),
+            ),
+            height=max(
+                1,
+                math.ceil(
+                    float(right_bottom.get("y", 0.4))
+                    - float(left_top.get("y", -0.4))
+                ),
             ),
         )
 
@@ -1127,6 +1184,41 @@ class UndergroundRoute:
     steps: tuple[BeltRouteStep, ...]
 
 
+def emit_belt_route_steps(
+    route: Iterable[BeltRouteStep],
+    emit: Callable[
+        [BeltRouteStep, int, tuple[str, ...]],
+        str,
+    ],
+    *,
+    initial_dependency: str = "",
+) -> tuple[str, ...]:
+    """Emit a deterministic surface/underground belt action chain."""
+    steps = tuple(route)
+    action_ids: list[str] = []
+    previous_action = initial_dependency
+    for index, step in enumerate(steps):
+        direction = step.direction
+        if direction is None and index + 1 < len(steps):
+            direction = _direction_between(
+                _tile(step.position),
+                _tile(steps[index + 1].position),
+            )
+        if direction is None and index > 0:
+            direction = _direction_between(
+                _tile(steps[index - 1].position),
+                _tile(step.position),
+            )
+        if direction is None:
+            direction = Direction.EAST
+        dependencies = (
+            (previous_action,) if previous_action else ()
+        )
+        previous_action = emit(step, int(direction), dependencies)
+        action_ids.append(previous_action)
+    return tuple(action_ids)
+
+
 class ProceduralPlanner:
     def __init__(self, catalog: PrototypeCatalog | None = None):
         self.catalog = catalog or PrototypeCatalog.from_dict(None)
@@ -1695,6 +1787,13 @@ class ProceduralPlanner:
                 spacing,
                 Position.from_dict(power_poles[0].get("position")),
             )
+            if goal.constraints.get("site_blockers"):
+                candidate_budget = 12
+            elif len(nodes) > 2:
+                candidate_budget = 8
+            else:
+                candidate_budget = 4
+            candidates = candidates[:candidate_budget]
             for candidate in candidates:
                 for route_variant in range(7):
                     try:
@@ -3234,6 +3333,7 @@ class ProceduralPlanner:
                             path_blocked,
                             route_limit,
                             candidate_variant,
+                            prefer_goal=True,
                         )
                         if candidate_path:
                             break
@@ -3245,6 +3345,7 @@ class ProceduralPlanner:
                             candidate_target,
                             set(),
                             route_limit,
+                            prefer_goal=True,
                         )
                         if all(
                             (
@@ -4648,23 +4749,44 @@ def _bounded_path(
     goal: Position,
     blocked: set[tuple[int, int]],
     max_length: int,
+    *,
+    prefer_goal: bool = False,
 ) -> list[Position]:
     start_tile = _tile(start)
     goal_tile = _tile(goal)
     if start_tile == goal_tile:
         return [Position(*start_tile)]
+    direct_steps = abs(goal_tile[0] - start_tile[0]) + abs(
+        goal_tile[1] - start_tile[1]
+    )
+    if direct_steps + 1 > max_length:
+        return []
     margin = 64
     min_x = min(start_tile[0], goal_tile[0]) - margin
     max_x = max(start_tile[0], goal_tile[0]) + margin
     min_y = min(start_tile[1], goal_tile[1]) - margin
     max_y = max(start_tile[1], goal_tile[1]) + margin
-    queue: list[tuple[int, int, int, int]] = [
-        (abs(goal_tile[0] - start_tile[0]) + abs(goal_tile[1] - start_tile[1]), 0, *start_tile)
+    start_heuristic = abs(goal_tile[0] - start_tile[0]) + abs(
+        goal_tile[1] - start_tile[1]
+    )
+    queue: list[tuple[int, int, int, int, int]] = [
+        (
+            start_heuristic,
+            start_heuristic if prefer_goal else 0,
+            0,
+            *start_tile,
+        )
     ]
     costs = {start_tile: 0}
     previous: dict[tuple[int, int], tuple[int, int]] = {}
+    expansions = 0
+    max_expansions = (
+        max(4096, min(16384, max_length * 32))
+        if prefer_goal
+        else None
+    )
     while queue:
-        _, cost, x, y = heapq.heappop(queue)
+        _, _, cost, x, y = heapq.heappop(queue)
         current = (x, y)
         if current == goal_tile:
             path = [current]
@@ -4676,6 +4798,9 @@ def _bounded_path(
             return [Position(px, py) for px, py in path]
         if cost != costs.get(current):
             continue
+        expansions += 1
+        if max_expansions is not None and expansions > max_expansions:
+            return []
         for dx, dy in ((1, 0), (0, 1), (0, -1), (-1, 0)):
             candidate = (x + dx, y + dy)
             if not (min_x <= candidate[0] <= max_x and min_y <= candidate[1] <= max_y):
@@ -4683,12 +4808,27 @@ def _bounded_path(
             if candidate in blocked and candidate != goal_tile:
                 continue
             next_cost = cost + 1
+            if next_cost + 1 > max_length:
+                continue
+            heuristic = abs(goal_tile[0] - candidate[0]) + abs(
+                goal_tile[1] - candidate[1]
+            )
+            if next_cost + heuristic + 1 > max_length:
+                continue
             if next_cost >= costs.get(candidate, max_length + margin * 4):
                 continue
             costs[candidate] = next_cost
             previous[candidate] = current
-            heuristic = abs(goal_tile[0] - candidate[0]) + abs(goal_tile[1] - candidate[1])
-            heapq.heappush(queue, (next_cost + heuristic, next_cost, candidate[0], candidate[1]))
+            heapq.heappush(
+                queue,
+                (
+                    next_cost + heuristic,
+                    heuristic if prefer_goal else next_cost,
+                    next_cost,
+                    candidate[0],
+                    candidate[1],
+                ),
+            )
     return []
 
 
@@ -4873,6 +5013,12 @@ def _bounded_path_with_underground(
         if (x, y) == start_tile:
             continue
         for dx, dy, direction in direction_specs:
+            parent_record = previous.get(current)
+            if parent_record is None:
+                continue
+            parent = parent_record[0]
+            if (parent[0], parent[1]) != (x - dx, y - dy):
+                continue
             for span in range(2, max_span + 1):
                 exit_tile = (x + dx * span, y + dy * span)
                 if not (
@@ -5065,9 +5211,17 @@ def _bounded_path_via(
     blocked: set[tuple[int, int]],
     max_length: int,
     variant: int,
+    *,
+    prefer_goal: bool = False,
 ) -> list[Position]:
     if variant == 0:
-        return _bounded_path(start, goal, blocked, max_length)
+        return _bounded_path(
+            start,
+            goal,
+            blocked,
+            max_length,
+            prefer_goal=prefer_goal,
+        )
 
     start_x, start_y = _tile(start)
     goal_x, goal_y = _tile(goal)
@@ -5086,7 +5240,13 @@ def _bounded_path_via(
     waypoint = waypoints[variant]
     if waypoint in blocked:
         return []
-    first = _bounded_path(start, Position(*waypoint), blocked, max_length)
+    first = _bounded_path(
+        start,
+        Position(*waypoint),
+        blocked,
+        max_length,
+        prefer_goal=prefer_goal,
+    )
     if not first:
         return []
     first_tiles = {_tile(position) for position in first[:-1]}
@@ -5095,6 +5255,7 @@ def _bounded_path_via(
         goal,
         blocked | first_tiles,
         max_length - len(first) + 1,
+        prefer_goal=prefer_goal,
     )
     if not second:
         return []
@@ -5237,6 +5398,9 @@ def _make_work_packages(
             "set_recipe",
             "register_input",
             "register_supply",
+            "set_station_name",
+            "fuel_train",
+            "configure_train",
             "launch_rocket",
         }
         and action.payload.get("position")
@@ -5357,11 +5521,19 @@ def _make_work_packages(
             ordered.append(action)
             completed_ids.add(action.id)
             cursor = Position.from_dict(action.payload["position"])
-        manifest: Counter[str] = Counter(
-            str(action.payload.get("item") or action.payload.get("entity"))
-            for action in ordered
-            if action.type == "build"
-        )
+        manifest: Counter[str] = Counter()
+        for action in ordered:
+            if action.type == "build":
+                item = str(
+                    action.payload.get("item") or action.payload.get("entity")
+                )
+                manifest[item] += 1
+            elif action.type == "fuel_train":
+                item = str(action.payload.get("item") or "coal")
+                manifest[item] += max(
+                    1,
+                    int(action.payload.get("count") or 100),
+                )
         batches: list[tuple[str, ...]] = []
         current: list[str] = []
         current_counts: Counter[str] = Counter()
@@ -5384,6 +5556,12 @@ def _make_work_packages(
             candidate_counts = current_counts.copy()
             if action.type == "build":
                 candidate_counts[item] += 1
+            elif action.type == "fuel_train":
+                item = str(action.payload.get("item") or "coal")
+                candidate_counts[item] += max(
+                    1,
+                    int(action.payload.get("count") or 100),
+                )
             slots = sum(
                 math.ceil(amount / catalog.stack_size(name))
                 for name, amount in candidate_counts.items()
@@ -5396,6 +5574,11 @@ def _make_work_packages(
             current.append(action.id)
             if action.type == "build":
                 current_counts[item] += 1
+            elif action.type == "fuel_train":
+                current_counts[item] += max(
+                    1,
+                    int(action.payload.get("count") or 100),
+                )
         if current:
             batches.append(tuple(current))
         packages.append(
@@ -5627,6 +5810,18 @@ def _solid_candidate_anchors(
     power_anchor: Position,
 ) -> tuple[Position, ...]:
     bounds = goal.constraints.get("construction_bounds")
+    depths, depth_x_offsets, machine_span = _solid_depth_layout(
+        nodes,
+        column_spacing,
+    )
+    rows_by_depth = Counter(depths[node.recipe.name] for node in nodes)
+    maximum_rows = max(rows_by_depth.values(), default=1)
+    footprint_width = max(
+        96,
+        machine_span + 40,
+    )
+    footprint_height = max(96, (maximum_rows - 1) * 80 + 64)
+    half_height = footprint_height / 2
     if not isinstance(bounds, dict):
         offsets = (
             (0, 0),
@@ -5649,45 +5844,35 @@ def _solid_candidate_anchors(
             (0, -192),
             (0, 192),
         )
-        return tuple(anchor.offset(x, y) for x, y in offsets)
+        candidates = [
+            anchor.offset(x, y)
+            for x, y in offsets
+        ]
+    else:
+        area = dict(bounds.get("area") or bounds)
+        try:
+            left = float(area["left_top_x"])
+            top = float(area["left_top_y"])
+            right = float(area["right_bottom_x"])
+            bottom = float(area["right_bottom_y"])
+        except (KeyError, TypeError, ValueError):
+            return (anchor,)
 
-    area = dict(bounds.get("area") or bounds)
-    try:
-        left = float(area["left_top_x"])
-        top = float(area["left_top_y"])
-        right = float(area["right_bottom_x"])
-        bottom = float(area["right_bottom_y"])
-    except (KeyError, TypeError, ValueError):
-        return (anchor,)
-
-    depths, _, machine_span = _solid_depth_layout(
-        nodes,
-        column_spacing,
-    )
-    rows_by_depth = Counter(depths[node.recipe.name] for node in nodes)
-    maximum_rows = max(rows_by_depth.values(), default=1)
-    footprint_width = max(
-        96,
-        machine_span + 40,
-    )
-    footprint_height = max(96, (maximum_rows - 1) * 80 + 64)
-    half_height = footprint_height / 2
-
-    minimum_x = left + 16
-    maximum_x = right - footprint_width
-    minimum_y = top + half_height
-    maximum_y = bottom - half_height
-    minimum_x_step = math.ceil((minimum_x - anchor.x) / 64)
-    maximum_x_step = math.floor((maximum_x - anchor.x) / 64)
-    minimum_y_step = math.ceil((minimum_y - anchor.y) / 64)
-    maximum_y_step = math.floor((maximum_y - anchor.y) / 64)
-    candidates = [
-        anchor.offset(x_step * 64, y_step * 64)
-        for x_step in range(minimum_x_step, maximum_x_step + 1)
-        for y_step in range(minimum_y_step, maximum_y_step + 1)
-    ]
-    if not candidates:
-        return (anchor,)
+        minimum_x = left + 16
+        maximum_x = right - footprint_width
+        minimum_y = top + half_height
+        maximum_y = bottom - half_height
+        minimum_x_step = math.ceil((minimum_x - anchor.x) / 64)
+        maximum_x_step = math.floor((maximum_x - anchor.x) / 64)
+        minimum_y_step = math.ceil((minimum_y - anchor.y) / 64)
+        maximum_y_step = math.floor((maximum_y - anchor.y) / 64)
+        candidates = [
+            anchor.offset(x_step * 64, y_step * 64)
+            for x_step in range(minimum_x_step, maximum_x_step + 1)
+            for y_step in range(minimum_y_step, maximum_y_step + 1)
+        ]
+        if not candidates:
+            return (anchor,)
 
     blocked = _site_blocker_tiles(
         goal.constraints.get("site_blockers") or []
@@ -5698,10 +5883,33 @@ def _solid_candidate_anchors(
         if allocation.allocated_rate_per_minute > 0
     }
     sources = [
-        endpoint.position
+        endpoint
         for endpoint in endpoints
         if endpoint.id in allocated_ids
     ]
+    produced_items = {
+        product.name
+        for node in nodes
+        for product in node.recipe.products
+    }
+    nodes_by_depth: dict[int, list[ProductionNode]] = defaultdict(list)
+    for node in nodes:
+        nodes_by_depth[depths[node.recipe.name]].append(node)
+    for depth_nodes in nodes_by_depth.values():
+        depth_nodes.sort(key=lambda item: item.recipe.name)
+
+    target_offsets_by_item: dict[str, set[tuple[int, int]]] = defaultdict(set)
+    for depth, depth_nodes in nodes_by_depth.items():
+        for row, node in enumerate(depth_nodes):
+            row_y_offset = (
+                round(((len(depth_nodes) - 1) / 2 - row) * 80)
+                if len(depth_nodes) > 1
+                else 0
+            )
+            target_offset = (depth_x_offsets[depth], row_y_offset)
+            for ingredient in node.recipe.ingredients:
+                if ingredient.name not in produced_items:
+                    target_offsets_by_item[ingredient.name].add(target_offset)
 
     def score(candidate: Position) -> tuple[float, ...]:
         footprint_left = math.floor(candidate.x) - 12
@@ -5714,10 +5922,23 @@ def _solid_candidate_anchors(
             if footprint_left <= x <= footprint_right
             and footprint_top <= y <= footprint_bottom
         )
-        source_distance = sum(_distance(candidate, source) for source in sources)
+        source_distance = sum(
+            min(
+                (
+                    _distance(candidate.offset(*target_offset), source.position)
+                    for target_offset in target_offsets_by_item.get(
+                        source.item,
+                        {(0, 0)},
+                    )
+                ),
+                default=_distance(candidate, source.position),
+            )
+            for source in sources
+        )
+        layout_center = candidate.offset(machine_span / 2, 0)
         return (
             float(blocker_count),
-            source_distance + _distance(candidate, power_anchor),
+            source_distance + _distance(layout_center, power_anchor),
             _distance(candidate, anchor),
             candidate.y,
             candidate.x,

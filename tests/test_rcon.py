@@ -6,7 +6,9 @@ from unittest.mock import patch
 from factorio_companion.rcon import (
     RconClient,
     RconPacket,
+    SERVERDATA_AUTH,
     SERVERDATA_AUTH_RESPONSE,
+    SERVERDATA_EXECCOMMAND,
     SERVERDATA_RESPONSE_VALUE,
     decode_packet,
     encode_packet,
@@ -47,6 +49,30 @@ class ConnectionSocket(FakeSocket):
         return super().recv(byte_count)
 
 
+class PersistentConnectionSocket(ConnectionSocket):
+    def __init__(self):
+        super().__init__(b"")
+        self.closed = False
+
+    def sendall(self, data):
+        super().sendall(data)
+        request_id, packet_type = struct.unpack("<ii", data[4:12])
+        if packet_type == SERVERDATA_AUTH:
+            response_type = SERVERDATA_AUTH_RESPONSE
+            body = ""
+        elif packet_type == SERVERDATA_EXECCOMMAND:
+            response_type = SERVERDATA_RESPONSE_VALUE
+            body = f"reply-{request_id}"
+        else:
+            raise AssertionError(f"unexpected packet type {packet_type}")
+        self.data.extend(
+            encode_packet(RconPacket(request_id, response_type, body))
+        )
+
+    def close(self):
+        self.closed = True
+
+
 class RconTests(unittest.TestCase):
     def test_packet_encoding_uses_source_rcon_wire_format(self):
         packet = RconPacket(5, 2, "/fcbridge {}")
@@ -73,6 +99,26 @@ class RconTests(unittest.TestCase):
             result = RconClient("localhost", 27015, "pw", response_idle_timeout=0.001).execute("/fcbridge {}")
         self.assertEqual(result, '{"ok":true}')
         self.assertEqual(len(connection.sent), 2)
+
+    def test_client_reuses_authenticated_connection(self):
+        connection = PersistentConnectionSocket()
+        with patch(
+            "factorio_companion.rcon.socket.create_connection",
+            return_value=connection,
+        ) as create_connection:
+            client = RconClient(
+                "localhost",
+                27015,
+                "pw",
+                response_idle_timeout=0.001,
+            )
+            self.assertEqual(client.execute("first"), "reply-2")
+            self.assertEqual(client.execute("second"), "reply-3")
+            client.close()
+
+        create_connection.assert_called_once()
+        self.assertEqual(len(connection.sent), 3)
+        self.assertTrue(connection.closed)
 
 
 if __name__ == "__main__":

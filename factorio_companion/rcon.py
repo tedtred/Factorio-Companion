@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import socket
 import struct
+import threading
+import time
 from dataclasses import dataclass
 
 
@@ -66,30 +68,105 @@ class RconClient:
         self.timeout = timeout
         self.response_idle_timeout = response_idle_timeout
         self._next_request_id = 1
+        self._socket: socket.socket | None = None
+        self._lock = threading.Lock()
 
     def execute(self, command: str) -> str:
-        with socket.create_connection((self.host, self.port), timeout=self.timeout) as sock:
+        with self._lock:
+            last_error: Exception | None = None
+            for attempt in range(3):
+                try:
+                    sock = self._connected_socket()
+                    request_id = self._request_id()
+                    sock.sendall(
+                        encode_packet(
+                            RconPacket(
+                                request_id,
+                                SERVERDATA_EXECCOMMAND,
+                                command,
+                            )
+                        )
+                    )
+                    return self._read_response(sock, request_id)
+                except (OSError, RconError, socket.timeout) as exc:
+                    last_error = exc
+                    self._disconnect()
+                    if attempt < 2:
+                        time.sleep(0.05 * (attempt + 1))
+            assert last_error is not None
+            raise last_error
+
+    def close(self) -> None:
+        with self._lock:
+            self._disconnect()
+
+    def __enter__(self) -> "RconClient":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        self._disconnect()
+
+    def _connected_socket(self) -> socket.socket:
+        if self._socket is not None:
+            self._socket.settimeout(self.timeout)
+            return self._socket
+        sock = socket.create_connection(
+            (self.host, self.port),
+            timeout=self.timeout,
+        )
+        try:
             sock.settimeout(self.timeout)
             self._authenticate(sock)
-            request_id = self._request_id()
-            sock.sendall(encode_packet(RconPacket(request_id, SERVERDATA_EXECCOMMAND, command)))
-            packets = [decode_packet(sock)]
-            sock.settimeout(self.response_idle_timeout)
-            while True:
-                try:
-                    packets.append(decode_packet(sock))
-                except (socket.timeout, TimeoutError):
+        except Exception:
+            sock.close()
+            raise
+        self._socket = sock
+        return sock
+
+    def _disconnect(self) -> None:
+        sock = self._socket
+        self._socket = None
+        if sock is None:
+            return
+        close = getattr(sock, "close", None)
+        if callable(close):
+            close()
+
+    def _read_response(
+        self,
+        sock: socket.socket,
+        request_id: int,
+    ) -> str:
+        bodies: list[str] = []
+        received = False
+        sock.settimeout(self.timeout)
+        while True:
+            try:
+                response = decode_packet(sock)
+            except (socket.timeout, TimeoutError):
+                if received:
                     break
-                except RconError as exc:
-                    if "connection closed while reading" in str(exc):
-                        break
-                    raise
-            bodies: list[str] = []
-            for response in packets:
-                if response.request_id not in {request_id, 0}:
-                    raise RconError(f"unexpected response id {response.request_id} for command id {request_id}")
+                raise
+            except RconError as exc:
+                if received and "connection closed while reading" in str(exc):
+                    self._disconnect()
+                    break
+                raise
+            if response.request_id in {request_id, 0}:
                 bodies.append(response.body)
-            return "".join(bodies)
+                received = True
+                sock.settimeout(self.response_idle_timeout)
+                continue
+            if response.request_id < request_id:
+                continue
+            raise RconError(
+                f"unexpected response id {response.request_id} "
+                f"for command id {request_id}"
+            )
+        return "".join(bodies)
 
     def _authenticate(self, sock: socket.socket) -> None:
         request_id = self._request_id()

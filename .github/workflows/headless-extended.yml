@@ -8,7 +8,7 @@ on:
 jobs:
   recovery:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -17,15 +17,21 @@ jobs:
       - run: docker pull factoriotools/factorio:2.0.77
       - name: Exercise service and save recovery
         run: python scripts/run_headless_60spm.py --science logistic --timeout 600
+      - name: Exercise generic solid and fluid recovery
+        run: python scripts/run_headless_generic_production.py --timeout 1200
       - name: Exercise conflicts, rollback, obstruction, and cancellation
         run: python scripts/run_headless_extended.py --timeout 240
       - name: Build, charge, and launch under one recovered mission grant
         run: python scripts/run_headless_rocket_endgame.py --timeout 600
+      - name: Research rail logistics and recover a north-deposit mission
+        run: python scripts/run_headless_rail_outpost.py --technology locked --timeout 1200
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: extended-headless
           path: |
             artifacts/headless-logistic-60spm
+            artifacts/headless-generic-production
             artifacts/headless-extended
             artifacts/headless-rocket-endgame
+            artifacts/headless-rail-outpost-locked

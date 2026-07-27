@@ -91,8 +91,7 @@ function fixture.on_init()
     ["inserter"] = 300,
     ["fast-inserter"] = 300,
     ["long-handed-inserter"] = 100,
-    ["steel-chest"] = 60,
-    ["medium-electric-pole"] = 5000
+    ["steel-chest"] = 60
   })
   local fluid_depot = create_chest(surface, force, "steel-chest", {-4, -18}, {
     ["pumpjack"] = 20,
@@ -102,6 +101,22 @@ function fixture.on_init()
     ["pipe"] = 2000,
     ["pipe-to-ground"] = 500
   })
+  local routing_depot =
+    create_chest(surface, force, "steel-chest", {0, -18}, {
+      ["underground-belt"] = 1000
+    })
+  local pole_depot_one =
+    create_chest(surface, force, "steel-chest", {4, -18}, {
+      ["medium-electric-pole"] = 1700
+    })
+  local pole_depot_two =
+    create_chest(surface, force, "steel-chest", {8, -18}, {
+      ["medium-electric-pole"] = 1700
+    })
+  local pole_depot_three =
+    create_chest(surface, force, "steel-chest", {12, -18}, {
+      ["medium-electric-pole"] = 1600
+    })
   local source = surface.create_entity({
     name = "electric-energy-interface",
     position = {-8, -6},
@@ -136,6 +151,38 @@ function fixture.on_init()
         unit_number = fluid_depot.unit_number,
         name = fluid_depot.name,
         position = {x = fluid_depot.position.x, y = fluid_depot.position.y}
+      },
+      {
+        unit_number = routing_depot.unit_number,
+        name = routing_depot.name,
+        position = {
+          x = routing_depot.position.x,
+          y = routing_depot.position.y
+        }
+      },
+      {
+        unit_number = pole_depot_one.unit_number,
+        name = pole_depot_one.name,
+        position = {
+          x = pole_depot_one.position.x,
+          y = pole_depot_one.position.y
+        }
+      },
+      {
+        unit_number = pole_depot_two.unit_number,
+        name = pole_depot_two.name,
+        position = {
+          x = pole_depot_two.position.x,
+          y = pole_depot_two.position.y
+        }
+      },
+      {
+        unit_number = pole_depot_three.unit_number,
+        name = pole_depot_three.name,
+        position = {
+          x = pole_depot_three.position.x,
+          y = pole_depot_three.position.y
+        }
       }
     },
     power_unit_number = pole.unit_number,

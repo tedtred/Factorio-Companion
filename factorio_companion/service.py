@@ -3,19 +3,32 @@ from __future__ import annotations
 import argparse
 import logging
 import time
+from dataclasses import replace
 
 from .alerts import AlertEngine
 from .bridge import BridgeError, FactorioBridge
+from .capability_coverage import classify_capability_coverage
 from .config import Settings
-from .copilot_models import Observation
+from .copilot_models import Observation, PlanSketch
+from .foreman_tools import (
+    ForemanToolRegistry,
+    ForemanToolSpec,
+    ToolPermission,
+)
+from .generic_production import (
+    GenericProductionCompiler,
+    validate_generic_topology,
+)
 from .mission_engine import MissionEngine, RuleBasedMissionStrategist
 from .mission_reasoners import (
+    MISSION_READ_TOOLS,
     OpenAIMissionStrategist,
     ResilientMissionStrategist,
 )
 from .planner import BlueSciencePlanner
-from .procedural_planner import ProceduralPlanner
-from .reasoners import Reasoner, create_reasoner
+from .procedural_planner import ProceduralPlanner, PrototypeCatalog
+from .rail_planner import RailOutpostCapabilityPlanner
+from .reasoners import OPENAI_OBSERVATION_TOOLS, Reasoner, create_reasoner
 from .state_store import CompanionStateStore
 from .task_engine import TaskEngine
 
@@ -194,6 +207,701 @@ def build_service(settings: Settings) -> CompanionService:
         state_store.save_observation(Observation.from_dict(result))
         return result
 
+    mission_strategist = RuleBasedMissionStrategist()
+    def execute_mission_tool(name: str, arguments: dict) -> dict:
+        mission_id = str(arguments.get("mission_id", ""))
+        force = str(arguments.get("force", "player"))
+        surface = str(arguments.get("surface", "nauvis"))
+        if name == "inspect_mission":
+            mission = next(
+                (
+                    value
+                    for value in bridge.missions(force=force)
+                    if value.spec.id == mission_id
+                ),
+                None,
+            )
+            return {
+                "ok": mission is not None,
+                "mission": mission.to_dict() if mission else None,
+                "local_summary": state_store.mission_summary(mission_id),
+            }
+        if name == "inspect_technologies":
+            return {
+                "ok": True,
+                "technologies": [
+                    value.to_dict()
+                    for value in bridge.technologies(force)
+                ],
+            }
+        if name == "inspect_capabilities":
+            return {
+                "ok": True,
+                "capabilities": bridge.capabilities(force).to_dict(),
+            }
+        if name in {"inspect_production", "inspect_logistics"}:
+            category = (
+                "production"
+                if name == "inspect_production"
+                else "logistics"
+            )
+            return bridge.observe(
+                category,
+                force=force,
+                surface=surface,
+            ).to_dict()
+        if name in {"inspect_resources", "inspect_rail_network"}:
+            snapshot = bridge.snapshot()
+            mission = next(
+                (
+                    value
+                    for value in bridge.missions(force=force)
+                    if value.spec.id == mission_id
+                ),
+                None,
+            )
+            owner = mission.spec.owner_player if mission else 0
+            player = next(
+                (value for value in snapshot.players if value.index == owner),
+                snapshot.players[0] if snapshot.players else None,
+            )
+            site_context = bridge.site_context(
+                surface,
+                force,
+                player.position.to_dict() if player else {"x": 0, "y": 0},
+                512,
+            )
+            if name == "inspect_rail_network":
+                return {
+                    "ok": True,
+                    "resource_patches": site_context.get(
+                        "resource_patches",
+                        [],
+                    ),
+                    "rail_infrastructure": site_context.get(
+                        "rail_infrastructure",
+                        {},
+                    ),
+                    "companion_rail_services": bridge.rail_services(
+                        force=force,
+                        surface=surface,
+                        mission_id=mission_id,
+                    ),
+                    "power_poles": site_context.get("power_poles", []),
+                    "blockers_total": site_context.get(
+                        "blockers_total",
+                        0,
+                    ),
+                    "blockers_truncated": site_context.get(
+                        "blockers_truncated",
+                        False,
+                    ),
+                }
+            return {
+                "ok": True,
+                "site_context": site_context,
+            }
+        if name == "inspect_verification":
+            mission = next(
+                (
+                    value
+                    for value in bridge.missions(force=force)
+                    if value.spec.id == mission_id
+                ),
+                None,
+            )
+            return {
+                "ok": mission is not None,
+                "blocker": mission.blocker if mission else "mission not found",
+                "tasks": [
+                    task.to_dict()
+                    for task in bridge.tasks()
+                    if task.mission_id == mission_id
+                ],
+            }
+        raise BridgeError(f"unsupported mission inspection tool: {name}")
+
+    tool_registry = ForemanToolRegistry(state_store)
+    mission_tool_names = {
+        str(tool["name"]) for tool in MISSION_READ_TOOLS
+    }
+    for schema in OPENAI_OBSERVATION_TOOLS:
+        name = str(schema["name"])
+        group = "shared" if name in mission_tool_names else "conversation"
+        tool_registry.register(
+            ForemanToolSpec.from_openai_schema(
+                schema,
+                permission=ToolPermission.READ,
+                group=group,
+            ),
+            lambda arguments, _context, tool_name=name: (
+                execute_mission_tool(tool_name, arguments)
+                if arguments.get("mission_id") and tool_name in mission_tool_names
+                else execute_observation_tool(tool_name, arguments)
+            ),
+        )
+    registered = set(tool_registry.names())
+    for schema in MISSION_READ_TOOLS:
+        name = str(schema["name"])
+        if name in registered:
+            continue
+        tool_registry.register(
+            ForemanToolSpec.from_openai_schema(
+                schema,
+                permission=ToolPermission.READ,
+                group="mission",
+            ),
+            lambda arguments, _context, tool_name=name: execute_mission_tool(
+                tool_name,
+                arguments,
+            ),
+        )
+
+    coverage_cache: dict[str, object] = {}
+
+    def inspect_capability_coverage(arguments: dict, _context) -> dict:
+        force = str(arguments.get("force", "player"))
+        capabilities = bridge.capabilities(force)
+        report = coverage_cache.get(capabilities.fingerprint)
+        if report is None:
+            report = classify_capability_coverage(
+                bridge.prototype_catalog(force),
+                bridge.technologies(force),
+                capability_fingerprint=capabilities.fingerprint,
+            )
+            coverage_cache.clear()
+            coverage_cache[capabilities.fingerprint] = report
+        return report.page(
+            int(arguments.get("cursor", 0)),
+            int(arguments.get("limit", 100)),
+        )
+
+    tool_registry.register(
+        ForemanToolSpec(
+            "inspect_capability_coverage",
+            (
+                "Inspect paginated deterministic support classifications for "
+                "the force's current recipes and placeable entities."
+            ),
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "force": {"type": "string"},
+                    "cursor": {"type": "integer"},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["force", "cursor", "limit"],
+            },
+            permission=ToolPermission.READ,
+            group="shared",
+            requires_capability_fingerprint=False,
+        ),
+        inspect_capability_coverage,
+    )
+    tool_registry.register(
+        ForemanToolSpec(
+            "inspect_material_sources",
+            (
+                "Inspect registered item and fluid sources available on the "
+                "current force and surface."
+            ),
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "player_index": {"type": "integer"},
+                    "force": {"type": "string"},
+                    "surface": {"type": "string"},
+                },
+                "required": ["player_index", "force", "surface"],
+            },
+            permission=ToolPermission.READ,
+            group="shared",
+        ),
+        lambda arguments, _context: {
+            "ok": True,
+            "items": [
+                endpoint.to_dict()
+                for endpoint in bridge.inputs(
+                    str(arguments.get("force", "")),
+                    str(arguments.get("surface", "")),
+                    int(arguments.get("player_index", 0)),
+                )
+            ],
+            "fluids": [
+                endpoint.to_dict()
+                for endpoint in bridge.fluid_inputs(
+                    str(arguments.get("force", "")),
+                    str(arguments.get("surface", "")),
+                    int(arguments.get("player_index", 0)),
+                )
+            ],
+        },
+    )
+
+    topology_block_schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "id": {"type": "string"},
+            "capability": {"type": "string"},
+            "objective": {"type": "string"},
+            "recipe": {"type": "string"},
+            "target_item": {"type": "string"},
+            "target_rate_per_minute": {"type": "number"},
+            "zone_id": {"type": "string"},
+        },
+        "required": [
+            "id",
+            "capability",
+            "objective",
+            "recipe",
+            "target_item",
+            "target_rate_per_minute",
+            "zone_id",
+        ],
+    }
+    topology_flow_schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "id": {"type": "string"},
+            "material_kind": {
+                "type": "string",
+                "enum": ["item", "fluid"],
+            },
+            "material_name": {"type": "string"},
+            "source_id": {"type": "string"},
+            "target_id": {"type": "string"},
+            "rate_per_minute": {"type": "number"},
+            "logistics_modes": {
+                "type": "array",
+                "items": {"type": "string"},
+            },
+            "target_port": {"type": "string"},
+        },
+        "required": [
+            "id",
+            "material_kind",
+            "material_name",
+            "source_id",
+            "target_id",
+            "rate_per_minute",
+            "logistics_modes",
+            "target_port",
+        ],
+    }
+
+    def quote_generic_production(arguments: dict, context) -> dict:
+        force = str(arguments.get("force", context.force))
+        surface = str(arguments.get("surface", context.surface))
+        capabilities = bridge.capabilities(force)
+        if (
+            context.capability_fingerprint
+            and capabilities.fingerprint
+            != context.capability_fingerprint
+        ):
+            return {
+                "ok": False,
+                "issue": {
+                    "code": "stale_capabilities",
+                    "message": (
+                        "The force capability fingerprint changed; inspect "
+                        "capabilities before quoting again."
+                    ),
+                    "repair_options": ["inspect_capabilities"],
+                },
+            }
+        catalog = PrototypeCatalog.from_dict(
+            bridge.prototype_catalog(force)
+        )
+        compiler = GenericProductionCompiler(
+            catalog,
+            ProceduralPlanner(catalog),
+        )
+        target = str(arguments.get("target_item", ""))
+        rate = float(arguments.get("target_rate_per_minute", 0))
+        if rate <= 0:
+            recipe = catalog.recipe_for_product(target)
+            if recipe is None:
+                raise ValueError(
+                    f"no currently enabled recipe produces {target}"
+                )
+            machine = catalog.machine_for_category(
+                recipe.category,
+                surface,
+            )
+            product = next(
+                (
+                    value
+                    for value in recipe.products
+                    if value.name == target
+                ),
+                recipe.products[0],
+            )
+            rate = (
+                60
+                * machine.crafting_speed
+                / recipe.energy
+                * product.amount
+            )
+        item_sources = bridge.inputs(
+            force,
+            surface,
+            int(arguments.get("player_index", context.player_index)),
+        )
+        fluid_sources = bridge.fluid_inputs(
+            force,
+            surface,
+            int(arguments.get("player_index", context.player_index)),
+        )
+        graph = compiler.graph(
+            target,
+            rate,
+            surface,
+            item_terminals={value.item for value in item_sources},
+            fluid_terminals={value.fluid for value in fluid_sources},
+        )
+        return {
+            "ok": True,
+            "target_item": target,
+            "target_rate_per_minute": rate,
+            "item_requirements": graph.item_requirements,
+            "fluid_requirements": graph.fluid_requirements,
+            "blocks": [
+                {
+                    "recipe": node.recipe.name,
+                    "machine": node.machine.name,
+                    "machine_count": node.machine_count,
+                    "crafts_per_minute": node.crafts_per_minute,
+                }
+                for node in graph.nodes
+            ],
+            "estimated_power_kw": sum(
+                node.machine_count * node.machine.energy_usage_kw
+                for node in graph.nodes
+            ),
+        }
+
+    tool_registry.register(
+        ForemanToolSpec(
+            "quote_generic_production",
+            (
+                "Compute a deterministic unlocked-recipe graph, source "
+                "requirements, machine counts, and power quote without geometry."
+            ),
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "mission_id": {"type": "string"},
+                    "stage_id": {"type": "string"},
+                    "player_index": {"type": "integer"},
+                    "force": {"type": "string"},
+                    "surface": {"type": "string"},
+                    "target_item": {"type": "string"},
+                    "target_rate_per_minute": {"type": "number"},
+                },
+                "required": [
+                    "mission_id",
+                    "stage_id",
+                    "player_index",
+                    "force",
+                    "surface",
+                    "target_item",
+                    "target_rate_per_minute",
+                ],
+            },
+            permission=ToolPermission.ANALYZE,
+            group="analysis",
+            requires_capability_fingerprint=True,
+        ),
+        quote_generic_production,
+    )
+
+    def quote_rail_outpost(arguments: dict, context) -> dict:
+        mission_id = str(arguments.get("mission_id", context.mission_id))
+        force = str(arguments.get("force", context.force))
+        capabilities = bridge.capabilities(force)
+        if (
+            context.capability_fingerprint
+            and capabilities.fingerprint
+            != context.capability_fingerprint
+        ):
+            return {
+                "ok": False,
+                "issue": {
+                    "code": "stale_capabilities",
+                    "message": (
+                        "The force capability fingerprint changed; inspect "
+                        "capabilities before quoting rail service again."
+                    ),
+                    "repair_options": ["inspect_capabilities"],
+                },
+            }
+        mission = next(
+            (
+                value
+                for value in bridge.missions(force=force)
+                if value.spec.id == mission_id
+            ),
+            None,
+        )
+        if mission is None:
+            raise ValueError(f"mission not found: {mission_id}")
+        stage_id = str(arguments.get("stage_id", context.stage_id))
+        stage = next(
+            (value for value in mission.stages if value.id == stage_id),
+            None,
+        )
+        if stage is None:
+            raise ValueError(f"mission stage not found: {stage_id}")
+        rates = {
+            "iron-ore": max(
+                1.0,
+                float(arguments.get("iron_rate_per_minute", 900)),
+            ),
+            "copper-ore": max(
+                1.0,
+                float(arguments.get("copper_rate_per_minute", 900)),
+            ),
+        }
+        quoted_stage = replace(
+            stage,
+            verification={
+                **stage.verification,
+                "domain": "rail-deliveries",
+                "output_rates": rates,
+            },
+        )
+        zone = next(
+            (
+                value
+                for value in mission.envelope.expansion_zones
+                if str(value.get("surface", context.surface))
+                == context.surface
+            ),
+            mission.envelope.expansion_zones[0],
+        )
+        bounds = dict(zone.get("area") or zone)
+        center = {
+            "x": (
+                float(bounds["left_top_x"])
+                + float(bounds["right_bottom_x"])
+            )
+            / 2,
+            "y": (
+                float(bounds["left_top_y"])
+                + float(bounds["right_bottom_y"])
+            )
+            / 2,
+        }
+        snapshot = replace(
+            bridge.snapshot(),
+            site_context=bridge.site_context(
+                context.surface,
+                force,
+                center,
+                256,
+            ),
+        )
+        catalog = PrototypeCatalog.from_dict(
+            bridge.prototype_catalog(force)
+        )
+        sketch = RuleBasedMissionStrategist().plan_sketch(
+            mission,
+            quoted_stage,
+            capabilities,
+            tuple(bridge.technologies(force)),
+        )
+        planner = RailOutpostCapabilityPlanner(
+            mission,
+            quoted_stage,
+            snapshot,
+            catalog,
+        )
+        supported, reasons = planner.supports(sketch, capabilities)
+        if not supported:
+            return {
+                "ok": False,
+                "issues": [
+                    {
+                        "code": "rail_capability_unavailable",
+                        "message": reason,
+                        "repair_options": [
+                            "inspect_technologies",
+                            "inspect_rail_network",
+                            "reduce_rate",
+                        ],
+                    }
+                    for reason in reasons
+                ],
+            }
+        quote = planner.quote(sketch, capabilities)
+        return {
+            "ok": True,
+            "planner_id": quote.planner_id,
+            "material_quote": quote.material_quote,
+            "power_kw": quote.power_kw,
+            "area_tiles": quote.area_tiles,
+            "throughput_headroom": quote.throughput_headroom,
+            "risk": quote.risk.to_dict(),
+            "reasons": list(quote.reasons),
+            "rates": rates,
+            "strategy": "two-dedicated-bidirectional-shuttles",
+        }
+
+    tool_registry.register(
+        ForemanToolSpec(
+            "quote_rail_outpost",
+            (
+                "Quote deterministic unlocked mining, loading, dedicated rail, "
+                "train, unloading, power, and delivery-verification capabilities."
+            ),
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "mission_id": {"type": "string"},
+                    "stage_id": {"type": "string"},
+                    "player_index": {"type": "integer"},
+                    "force": {"type": "string"},
+                    "surface": {"type": "string"},
+                    "iron_rate_per_minute": {"type": "number"},
+                    "copper_rate_per_minute": {"type": "number"},
+                },
+                "required": [
+                    "mission_id",
+                    "stage_id",
+                    "player_index",
+                    "force",
+                    "surface",
+                    "iron_rate_per_minute",
+                    "copper_rate_per_minute",
+                ],
+            },
+            permission=ToolPermission.ANALYZE,
+            group="analysis",
+            requires_capability_fingerprint=True,
+        ),
+        quote_rail_outpost,
+    )
+
+    def validate_topology(arguments: dict, context) -> dict:
+        force = str(arguments.get("force", context.force))
+        surface = str(arguments.get("surface", context.surface))
+        capabilities = bridge.capabilities(force)
+        item_sources = bridge.inputs(
+            force,
+            surface,
+            int(arguments.get("player_index", context.player_index)),
+        )
+        fluid_sources = bridge.fluid_inputs(
+            force,
+            surface,
+            int(arguments.get("player_index", context.player_index)),
+        )
+        sketch = PlanSketch(
+            id="tool-topology-validation",
+            mission_id=str(arguments.get("mission_id", "")),
+            stage_id=str(arguments.get("stage_id", "")),
+            objective=str(arguments.get("objective", "")),
+            surfaces=(surface,),
+            zones=(
+                {"id": str(arguments.get("zone_id", ""))},
+            ),
+            blocks=tuple(
+                dict(value) for value in arguments.get("blocks", [])
+            ),
+            flows=tuple(
+                dict(value) for value in arguments.get("flows", [])
+            ),
+            logistics_modes=tuple(
+                str(value)
+                for value in arguments.get("logistics_modes", [])
+            ),
+            strategy_preferences={
+                "domain": GenericProductionCompiler.id,
+                "target_item": str(arguments.get("target_item", "")),
+                "target_rate_per_minute": float(
+                    arguments.get("target_rate_per_minute", 0)
+                ),
+            },
+            capability_fingerprint=context.capability_fingerprint,
+            sketch_schema=2,
+        )
+        issues = validate_generic_topology(
+            sketch,
+            capabilities,
+            bridge.prototype_catalog(force),
+            material_source_ids=(
+                *[value.id for value in item_sources],
+                *[value.id for value in fluid_sources],
+            ),
+        )
+        return {
+            "ok": not any(
+                issue.severity == "error" for issue in issues
+            ),
+            "issues": [issue.to_dict() for issue in issues],
+        }
+
+    tool_registry.register(
+        ForemanToolSpec(
+            "validate_topology",
+            (
+                "Validate a coordinate-free production topology against the "
+                "current capability fingerprint and registered material sources."
+            ),
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "mission_id": {"type": "string"},
+                    "stage_id": {"type": "string"},
+                    "player_index": {"type": "integer"},
+                    "force": {"type": "string"},
+                    "surface": {"type": "string"},
+                    "objective": {"type": "string"},
+                    "zone_id": {"type": "string"},
+                    "target_item": {"type": "string"},
+                    "target_rate_per_minute": {"type": "number"},
+                    "blocks": {
+                        "type": "array",
+                        "items": topology_block_schema,
+                    },
+                    "flows": {
+                        "type": "array",
+                        "items": topology_flow_schema,
+                    },
+                    "logistics_modes": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                },
+                "required": [
+                    "mission_id",
+                    "stage_id",
+                    "player_index",
+                    "force",
+                    "surface",
+                    "objective",
+                    "zone_id",
+                    "target_item",
+                    "target_rate_per_minute",
+                    "blocks",
+                    "flows",
+                    "logistics_modes",
+                ],
+            },
+            permission=ToolPermission.ANALYZE,
+            group="analysis",
+            requires_capability_fingerprint=True,
+        ),
+        validate_topology,
+    )
+
     reasoner = create_reasoner(
         settings.reasoner,
         api_key=settings.openai_api_key,
@@ -201,95 +909,10 @@ def build_service(settings: Settings) -> CompanionService:
         reasoning_effort=settings.openai_reasoning_effort,
         store_responses=settings.openai_store,
         tool_executor=execute_observation_tool,
+        tool_registry=tool_registry,
         state_store=state_store,
     )
-    mission_strategist = RuleBasedMissionStrategist()
     if settings.reasoner.strip().lower() in {"openai", "responses"}:
-        def execute_mission_tool(name: str, arguments: dict) -> dict:
-            mission_id = str(arguments.get("mission_id", ""))
-            force = str(arguments.get("force", "player"))
-            surface = str(arguments.get("surface", "nauvis"))
-            if name == "inspect_mission":
-                mission = next(
-                    (
-                        value
-                        for value in bridge.missions(force=force)
-                        if value.spec.id == mission_id
-                    ),
-                    None,
-                )
-                return {
-                    "ok": mission is not None,
-                    "mission": mission.to_dict() if mission else None,
-                    "local_summary": state_store.mission_summary(mission_id),
-                }
-            if name == "inspect_technologies":
-                return {
-                    "ok": True,
-                    "technologies": [
-                        value.to_dict()
-                        for value in bridge.technologies(force)
-                    ],
-                }
-            if name == "inspect_capabilities":
-                return {
-                    "ok": True,
-                    "capabilities": bridge.capabilities(force).to_dict(),
-                }
-            if name in {"inspect_production", "inspect_logistics"}:
-                category = (
-                    "production"
-                    if name == "inspect_production"
-                    else "logistics"
-                )
-                return bridge.observe(
-                    category,
-                    force=force,
-                    surface=surface,
-                ).to_dict()
-            if name == "inspect_resources":
-                snapshot = bridge.snapshot()
-                mission = next(
-                    (
-                        value
-                        for value in bridge.missions(force=force)
-                        if value.spec.id == mission_id
-                    ),
-                    None,
-                )
-                owner = mission.spec.owner_player if mission else 0
-                player = next(
-                    (value for value in snapshot.players if value.index == owner),
-                    snapshot.players[0] if snapshot.players else None,
-                )
-                return {
-                    "ok": True,
-                    "site_context": bridge.site_context(
-                        surface,
-                        force,
-                        player.position.to_dict() if player else {"x": 0, "y": 0},
-                        512,
-                    ),
-                }
-            if name == "inspect_verification":
-                mission = next(
-                    (
-                        value
-                        for value in bridge.missions(force=force)
-                        if value.spec.id == mission_id
-                    ),
-                    None,
-                )
-                return {
-                    "ok": mission is not None,
-                    "blocker": mission.blocker if mission else "mission not found",
-                    "tasks": [
-                        task.to_dict()
-                        for task in bridge.tasks()
-                        if task.mission_id == mission_id
-                    ],
-                }
-            raise BridgeError(f"unsupported mission inspection tool: {name}")
 
         mission_strategist = ResilientMissionStrategist(
             OpenAIMissionStrategist(
@@ -298,6 +921,7 @@ def build_service(settings: Settings) -> CompanionService:
                 reasoning_effort=settings.openai_reasoning_effort,
                 store_responses=settings.openai_store,
                 tool_executor=execute_mission_tool,
+                tool_registry=tool_registry,
                 state_store=state_store,
             )
         )

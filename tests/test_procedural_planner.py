@@ -30,6 +30,7 @@ from factorio_companion.procedural_planner import (
     _validate_material_flows,
     fluid_connection_positions,
     compile_fluid_pipe_routes,
+    emit_belt_route_steps,
     measured_rate_per_minute,
 )
 
@@ -363,6 +364,17 @@ class ProceduralPlannerTests(unittest.TestCase):
             <= {Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST}
         )
 
+    def test_bounded_astar_rejects_an_impossible_route_budget(self):
+        self.assertEqual(
+            _bounded_path(
+                Position(0, 0),
+                Position(10, 0),
+                set(),
+                5,
+            ),
+            [],
+        )
+
     def test_underground_route_crosses_one_bounded_blocked_span(self):
         blocked = {(2, y) for y in range(-5, 6)}
         route = _bounded_path_with_underground(
@@ -399,6 +411,54 @@ class ProceduralPlannerTests(unittest.TestCase):
             & blocked
         )
 
+    def test_underground_route_emitter_preserves_endpoint_types_and_dependencies(self):
+        route = _bounded_path_with_underground(
+            Position(0, 0),
+            Position(7, 0),
+            {(3, 0), (4, 0)},
+            20,
+        )
+        self.assertIsNotNone(route)
+        emitted = []
+
+        def emit(step, direction, dependencies):
+            action_id = f"belt-{len(emitted)}"
+            emitted.append(
+                (
+                    action_id,
+                    step.entity,
+                    step.belt_to_ground_type,
+                    direction,
+                    dependencies,
+                )
+            )
+            return action_id
+
+        action_ids = emit_belt_route_steps(
+            route.steps,
+            emit,
+            initial_dependency="source-inserter",
+        )
+        self.assertEqual(action_ids, tuple(value[0] for value in emitted))
+        self.assertEqual(emitted[0][4], ("source-inserter",))
+        self.assertTrue(
+            all(
+                current[4] == (previous[0],)
+                for previous, current in zip(emitted, emitted[1:])
+            )
+        )
+        self.assertEqual(
+            [
+                (entity, endpoint_type)
+                for _, entity, endpoint_type, _, _ in emitted
+                if entity == "underground-belt"
+            ],
+            [
+                ("underground-belt", "input"),
+                ("underground-belt", "output"),
+            ],
+        )
+
     def test_underground_route_can_cross_multiple_separate_corridors(self):
         blocked = {
             (x, y)
@@ -426,6 +486,40 @@ class ProceduralPlannerTests(unittest.TestCase):
             self.assertFalse(
                 left.belt_to_ground_type == "output"
                 and right.belt_to_ground_type == "input"
+            )
+
+    def test_underground_route_entrances_have_aligned_approach_belts(self):
+        route = _bounded_path_with_underground(
+            Position(-5, 4),
+            Position(8, -4),
+            {
+                (x, y)
+                for x in range(-2, 4)
+                for y in range(-1, 2)
+            },
+            40,
+        )
+
+        self.assertIsNotNone(route)
+        assert route is not None
+        for index, step in enumerate(route.steps):
+            if (
+                step.entity != "underground-belt"
+                or step.belt_to_ground_type != "input"
+            ):
+                continue
+            self.assertGreater(index, 0)
+            entrance = _position_tile(step.position)
+            approach = _position_tile(route.steps[index - 1].position)
+            offset = {
+                Direction.NORTH: (0, -1),
+                Direction.EAST: (1, 0),
+                Direction.SOUTH: (0, 1),
+                Direction.WEST: (-1, 0),
+            }[step.direction]
+            self.assertEqual(
+                approach,
+                (entrance[0] - offset[0], entrance[1] - offset[1]),
             )
 
     def test_underground_route_avoids_reserved_collinear_tunnel_span(self):

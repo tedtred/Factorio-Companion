@@ -6,6 +6,7 @@ from typing import Any, Protocol
 
 from .copilot_models import (
     CapabilitySnapshot,
+    FluidEndpoint,
     InputEndpoint,
     MissionState,
     Observation,
@@ -40,6 +41,11 @@ class FactorioBridge:
         self.snapshot_radius = snapshot_radius
         self.protocol_version = protocol_version
         self._request_ids = itertools.count(1)
+
+    def close(self) -> None:
+        close = getattr(self.rcon, "close", None)
+        if callable(close):
+            close()
 
     @classmethod
     def from_connection(
@@ -153,6 +159,28 @@ class FactorioBridge:
             for item in self._collect_pages("inputs", "inputs", payload)
         ]
 
+    def fluid_inputs(
+        self,
+        force: str = "",
+        surface: str = "",
+        player_index: int | None = None,
+    ) -> list[FluidEndpoint]:
+        payload: dict[str, Any] = {"limit": 100}
+        if force:
+            payload["force"] = force
+        if surface:
+            payload["surface"] = surface
+        if player_index is not None:
+            payload["player_index"] = player_index
+        return [
+            FluidEndpoint.from_dict(item)
+            for item in self._collect_pages(
+                "fluid_inputs",
+                "fluid_inputs",
+                payload,
+            )
+        ]
+
     def site_context(
         self,
         surface: str,
@@ -174,6 +202,26 @@ class FactorioBridge:
                 ),
             }
         ).get("site_context", {})
+
+    def rail_services(
+        self,
+        *,
+        force: str = "",
+        surface: str = "",
+        mission_id: str = "",
+    ) -> list[dict[str, Any]]:
+        payload: dict[str, Any] = {"limit": 100}
+        if force:
+            payload["force"] = force
+        if surface:
+            payload["surface"] = surface
+        if mission_id:
+            payload["mission_id"] = mission_id
+        return self._collect_pages(
+            "rail_services",
+            "rail_services",
+            payload,
+        )
 
     def technologies(
         self,

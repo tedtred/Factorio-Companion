@@ -14,11 +14,14 @@ The model can interpret goals and explain tradeoffs, but it cannot emit Lua or m
 
 - Hold separate conversations and personalities for each player.
 - Inspect production, fluids, power, logistics, workers, research, pollution, enemies, planets, and platforms.
-- Produce deterministic, revisioned factory plans from the live recipe and entity catalog.
+- Compose typed production topologies with an internal MCP-style tool registry,
+  then compile deterministic, revisioned plans from the live catalog.
 - Render proposed entities privately without creating construction-bot ghosts.
 - Bind approval to the exact plan revision that the player reviewed.
 - Reserve build areas and real supplied materials.
 - Build connected solid-item layouts with two visible, pathfinding workers.
+- Route registered fluids through dedicated pipes and underground pipes into
+  live machine fluid ports.
 - Retry worker actions without duplicate withdrawals or builds.
 - Measure final and intermediate production against live throughput targets.
 - Draft mission envelopes that bound surfaces, zones, actions, risk, materials,
@@ -80,6 +83,9 @@ preview, then approve the exact revision from the Plans tab.
 /fc input add <item> <rate>      Register the selected input chest
 /fc input remove                 Remove the selected input endpoint
 /fc input list                   List production input contracts
+/fc fluid add <fluid> <rate>     Register the selected tank or pipe connection
+/fc fluid remove                 Remove the selected fluid endpoint
+/fc fluid list                   List fluid input contracts
 /fc persona <description>        Set your companion's conversational style
 /fc alerts                       List active alerts
 /fc pause|resume                 Pause or resume new orders
@@ -92,22 +98,26 @@ Factorio save data is authoritative for plans, approval grants, tasks, workers, 
 OpenAI response storage is disabled by default. Only relevant conversation context and bounded factory observations are sent with a request.
 
 Protocol v1 remains available for existing commands and legacy ghost plans. New
-package-based copilot plans and mission state use protocol v2 and save schema 5.
+package-based copilot plans and mission state use protocol v2 and save schema 6.
 
-The Nauvis solid-item compiler supports enabled, acyclic assembling recipes with
-one main product and up to five solid ingredients. It caps usable extraction at
-120 items per minute per registered chest and builds dedicated, non-crossing
-material belts. Mission planners cover bounded observation, electric mining,
-smelting, solid assembly, lab banks, basic and advanced oil, sulfuric
-electronics, water-fed assembly, rocket propellant, rocket-silo construction,
-and approval-bound launch. Early belt and inserter output stages can register
-their buffers as physical worker supply.
+The generic production compiler supports currently enabled, fixed recipes with
+item and fluid ingredients and one primary item output. It builds production
+graphs from registered chests, tanks, or pipe connections; selects live
+machines; emits dedicated belts and pipes; and compiles power, reservations,
+work packages, and measured verification. Unsupported mechanics such as
+byproducts, probabilistic products, spoilage, catalysts, recycling, quality, and
+planet rules are classified explicitly instead of falling through to invented
+actions. Mission planners also cover bounded observation, electric mining,
+smelting, labs, oil processing, rocket propellant, silo construction, and
+approval-bound launch. A dedicated rail-outpost capability composes surveyed
+iron and copper mines, powered loading buffers, separate rail services, rolling
+stock, schedules, managed unloading buffers, and measured deliveries.
 
 The individual rocket-campaign domains are implemented and acceptance-tested as
 deterministic slices. The complete raw-resource campaign has not yet passed as
-one uninterrupted mission. Retrofits, trains, and planet-specific layouts remain
-explicit strategy boundaries rather than silently falling back to invented
-actions.
+one uninterrupted mission. Shared-network rail attachment, curved or elevated
+routes, retrofits, and planet-specific layouts remain explicit strategy
+boundaries rather than silently falling back to invented actions.
 
 ## Development
 
@@ -129,12 +139,23 @@ Run the pinned, deterministic 60 SPM acceptance workflow:
 ```powershell
 python scripts/run_headless_60spm.py --science red --timeout 600
 python scripts/run_headless_60spm.py --science logistic --timeout 600
+python scripts/run_headless_generic_production.py --timeout 1200
+python scripts/run_headless_rail_outpost.py --technology unlocked --skip-restarts --timeout 900
 ```
 
 This packages a test-only helper separately, constructs the factory, restarts the
 Python scheduler, reloads the Factorio save during the second package, and measures
 production. Results and logs are written under
 `artifacts/headless-red-60spm/` and `artifacts/headless-logistic-60spm/`.
+The generic run builds electric-engine units from registered iron, copper,
+steel, and lubricant sources and writes the official prototype coverage report
+under `artifacts/headless-generic-production/`.
+The rail run submits the north-deposit prompt, constructs separate physical
+two-wagon ore shuttles, and requires two loaded deliveries per resource at 80%
+of the quoted 900 items/minute rate. Mining capacity includes deterministic
+headroom while the approved service quote remains one full transport belt.
+Its artifacts are written under
+`artifacts/headless-rail-outpost-unlocked/`.
 
 Run the nightly/manual safety cases locally:
 
@@ -143,13 +164,15 @@ python scripts/run_headless_extended.py --timeout 240
 python scripts/run_headless_rocket_construction.py --timeout 600
 python scripts/run_headless_rocket_launch.py --timeout 180
 python scripts/run_headless_rocket_endgame.py --timeout 600
+python scripts/run_headless_rail_outpost.py --technology locked --timeout 1200
 ```
 
 These cover deterministic overlap queuing, a post-approval obstruction, full-worker
 withdrawal rollback, cancellation during construction, retained built entities,
 multi-depot supply, two-worker silo construction, save reload during charging,
-an idempotent approval-bound rocket launch, and both endgame stages under one
-mission grant.
+an idempotent approval-bound rocket launch, both endgame stages under one
+mission grant, legal rail research, and recovered rail construction and
+delivery.
 
 Package the mod:
 
