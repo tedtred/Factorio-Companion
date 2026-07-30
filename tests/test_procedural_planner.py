@@ -17,11 +17,14 @@ from factorio_companion.procedural_planner import (
     MissingInputError,
     _bounded_path,
     _bounded_path_with_underground,
+    _bounded_path_with_underground_to_any,
     _bounded_path_via,
     _bounded_wire_path,
     _direction_between,
     _make_work_packages,
+    _material_flow_verification_timing,
     _maximum_route_tiles,
+    _site_belt_exit_tiles,
     _site_blocker_tiles,
     _straight_pole_chain,
     _underground_tunnel_occupancy,
@@ -127,6 +130,26 @@ LOGISTIC_CATALOG = {
 
 
 class ProceduralPlannerTests(unittest.TestCase):
+    def test_catalog_preserves_resource_fluid_contract(self):
+        catalog = PrototypeCatalog.from_dict(
+            {
+                "resources": [
+                    {
+                        "name": "uranium-ore",
+                        "category": "basic-solid",
+                        "mining_time": 2,
+                        "required_fluid": "sulfuric-acid",
+                        "fluid_amount": 10,
+                        "products": [{"name": "uranium-ore", "amount": 1}],
+                    }
+                ]
+            }
+        )
+
+        resource = catalog.resources["uranium-ore"]
+        self.assertEqual(resource.required_fluid, "sulfuric-acid")
+        self.assertEqual(resource.fluid_amount, 10)
+
     def snapshot(self):
         return WorldSnapshot(
             tick=1,
@@ -375,6 +398,28 @@ class ProceduralPlannerTests(unittest.TestCase):
             [],
         )
 
+    def test_bounded_astar_uses_approved_detour_budget_beyond_fixed_margin(self):
+        blocked = {
+            (50, y)
+            for y in range(-70, 71)
+        }
+        route = _bounded_path(
+            Position(0, 0),
+            Position(100, 0),
+            blocked,
+            300,
+            prefer_goal=True,
+        )
+
+        self.assertTrue(route)
+        self.assertLessEqual(len(route), 300)
+        self.assertFalse(
+            {_position_tile(position) for position in route} & blocked
+        )
+        self.assertTrue(
+            any(abs(position.y) > 64 for position in route)
+        )
+
     def test_underground_route_crosses_one_bounded_blocked_span(self):
         blocked = {(2, y) for y in range(-5, 6)}
         route = _bounded_path_with_underground(
@@ -393,7 +438,7 @@ class ProceduralPlannerTests(unittest.TestCase):
         ]
         self.assertEqual(
             [step.position for step in underground],
-            [Position(-1, 0), Position(4, 0)],
+            [Position(-2, 0), Position(3, 0)],
         )
         self.assertEqual(
             [step.belt_to_ground_type for step in underground],
@@ -410,6 +455,70 @@ class ProceduralPlannerTests(unittest.TestCase):
             }
             & blocked
         )
+
+    def test_underground_route_search_handles_long_multi_wall_corridor(self):
+        blocked = {
+            (x, y)
+            for x in (20, 40)
+            for y in range(-5, 6)
+        }
+
+        route = _bounded_path_with_underground(
+            Position(0, 0),
+            Position(50, 0),
+            blocked,
+            _maximum_route_tiles(Position(0, 0), Position(50, 0)),
+        )
+
+        self.assertIsNotNone(route)
+        assert route is not None
+        self.assertTrue(
+            any(
+                step.entity == "underground-belt"
+                for step in route.steps
+            )
+        )
+        route_tiles = [
+            (step.position.x, step.position.y)
+            for step in route.steps
+        ]
+        self.assertEqual(len(route_tiles), len(set(route_tiles)))
+
+    def test_underground_route_may_enter_directly_at_open_source(self):
+        route = _bounded_path_with_underground(
+            Position(0, 0),
+            Position(-6, 0),
+            {(-1, 0), (-2, 0), (-3, 0)},
+            20,
+        )
+
+        self.assertIsNotNone(route)
+        assert route is not None
+        self.assertEqual(route.steps[0].entity, "underground-belt")
+        self.assertEqual(route.steps[0].belt_to_ground_type, "input")
+        self.assertEqual(route.steps[0].direction, Direction.WEST)
+
+    def test_underground_route_can_escape_directly_from_boxed_endpoint(self):
+        route = _bounded_path_with_underground(
+            Position(0, 0),
+            Position(8, 0),
+            {
+                (1, 0),
+                (-1, 0),
+                (0, 1),
+                (0, -1),
+            },
+            20,
+        )
+
+        self.assertIsNotNone(route)
+        assert route is not None
+        self.assertEqual(route.steps[0].position, Position(0, 0))
+        self.assertEqual(route.steps[0].entity, "underground-belt")
+        self.assertEqual(route.steps[0].belt_to_ground_type, "input")
+        self.assertEqual(route.steps[0].direction, Direction.EAST)
+        self.assertEqual(route.steps[1].entity, "underground-belt")
+        self.assertEqual(route.steps[1].belt_to_ground_type, "output")
 
     def test_underground_route_emitter_preserves_endpoint_types_and_dependencies(self):
         route = _bounded_path_with_underground(
@@ -566,6 +675,66 @@ class ProceduralPlannerTests(unittest.TestCase):
             )
         )
 
+    def test_underground_endpoint_reservation_allows_tunnel_interior_crossing(self):
+        reserved_endpoint = {(1, 0, 0)}
+        route = _bounded_path_with_underground(
+            Position(-2, 0),
+            Position(6, 0),
+            {(2, y) for y in range(-5, 6)},
+            14,
+            endpoint_occupancy=reserved_endpoint,
+        )
+
+        self.assertIsNotNone(route)
+        assert route is not None
+        self.assertIn(
+            (1, 0, 0),
+            _underground_tunnel_occupancy(route.steps),
+        )
+        self.assertNotIn(
+            (1, 0),
+            {
+                _position_tile(step.position)
+                for step in route.steps
+                if step.entity == "underground-belt"
+            },
+        )
+
+    def test_underground_route_avoids_reserved_endpoint_position(self):
+        route = _bounded_path_with_underground(
+            Position(-2, 0),
+            Position(6, 0),
+            {(2, y) for y in range(-5, 6)},
+            20,
+            endpoint_occupancy={(3, 0, 0)},
+        )
+
+        self.assertIsNotNone(route)
+        assert route is not None
+        self.assertNotIn(
+            (3, 0),
+            {
+                _position_tile(step.position)
+                for step in route.steps
+                if step.entity == "underground-belt"
+            },
+        )
+
+    def test_underground_route_targets_any_bounded_ingress(self):
+        route = _bounded_path_with_underground_to_any(
+            Position(-2, 0),
+            {(6, 0), (6, 4)},
+            {(2, y) for y in range(-5, 6)},
+            20,
+        )
+
+        self.assertIsNotNone(route)
+        assert route is not None
+        self.assertIn(
+            _position_tile(route.steps[-1].position),
+            {(6, 0), (6, 4)},
+        )
+
     def test_material_flow_accepts_matching_underground_pair(self):
         actions = [
             PlanAction(
@@ -645,6 +814,47 @@ class ProceduralPlannerTests(unittest.TestCase):
                 for left, right in zip(path, path[1:])
             )
         )
+
+    def test_verification_timing_accounts_for_long_belt_transit(self):
+        catalog = PrototypeCatalog.from_dict(
+            {
+                "entities": [
+                    {
+                        "name": "transport-belt",
+                        "type": "transport-belt",
+                        "belt_speed": 0.03125,
+                    }
+                ]
+            }
+        )
+        actions = [
+            PlanAction(
+                f"belt-{index}",
+                "build",
+                "Build transport belt.",
+                {
+                    "entity": "transport-belt",
+                    "position": {"x": x, "y": 0.5},
+                    "direction": Direction.EAST,
+                },
+            )
+            for index, x in enumerate((0.5, 235.5, 470.5))
+        ]
+        flow = MaterialFlow(
+            "long-flow",
+            "iron-plate",
+            60,
+            action_ids=tuple(action.id for action in actions),
+        )
+
+        warmup, deadline = _material_flow_verification_timing(
+            actions,
+            (flow,),
+            catalog,
+        )
+
+        self.assertEqual(warmup, 15_672)
+        self.assertEqual(deadline, 30_072)
 
     def test_dedicated_belts_reject_connections_between_different_materials(self):
         actions = [
@@ -1041,6 +1251,181 @@ class ProceduralPlannerTests(unittest.TestCase):
             (("downstream-0", "downstream-1"),),
         )
 
+    def test_distinct_external_gates_share_one_deferred_supply_batch(self):
+        actions = [
+            *(
+                PlanAction(
+                    f"upstream-{index}",
+                    "build",
+                    "Build upstream entity.",
+                    {
+                        "entity": "steel-chest",
+                        "item": "steel-chest",
+                        "position": {"x": index, "y": 0},
+                        "block_id": "block-a",
+                    },
+                )
+                for index in range(2)
+            ),
+            *(
+                PlanAction(
+                    f"downstream-{index}",
+                    "build",
+                    "Build downstream entity.",
+                    {
+                        "entity": "transport-belt",
+                        "item": "transport-belt",
+                        "position": {"x": 20 + index, "y": 0},
+                        "block_id": "block-b",
+                    },
+                    depends_on=(f"upstream-{index}",),
+                )
+                for index in range(2)
+            ),
+        ]
+        packages = _make_work_packages(
+            actions,
+            PrototypeCatalog.from_dict(
+                {
+                    "items": [
+                        {"name": "steel-chest", "stack_size": 50},
+                        {"name": "transport-belt", "stack_size": 100},
+                    ]
+                }
+            ),
+            Position(0, 0),
+            2,
+        )
+        downstream = next(
+            package
+            for package in packages
+            if "downstream-0" in package.action_ids
+        )
+        self.assertEqual(
+            downstream.supply_batches,
+            (("downstream-0", "downstream-1"),),
+        )
+
+    def test_cross_package_dependency_chain_has_deadlock_free_order(self):
+        def build(
+            action_id: str,
+            block_id: str,
+            x: int,
+            depends_on: tuple[str, ...] = (),
+        ) -> PlanAction:
+            return PlanAction(
+                action_id,
+                "build",
+                "Build dependency fixture.",
+                {
+                    "entity": "steel-chest",
+                    "item": "steel-chest",
+                    "position": {"x": x, "y": 0},
+                    "block_id": block_id,
+                },
+                depends_on=depends_on,
+            )
+
+        actions = [
+            build("a-0", "block-a", 0),
+            build("b-0", "block-b", 20, ("a-0",)),
+            build("a-1", "block-a", 1, ("b-0",)),
+            build("b-1", "block-b", 19, ("a-1",)),
+            build("a-2", "block-a", 2, ("b-1",)),
+            build("a-3", "block-a", 3, ("b-1",)),
+        ]
+        packages = _make_work_packages(
+            actions,
+            PrototypeCatalog.from_dict(
+                {"items": [{"name": "steel-chest", "stack_size": 50}]}
+            ),
+            Position(0, 0),
+            2,
+        )
+
+        package_actions = [list(package.action_ids) for package in packages]
+        completed: set[str] = set()
+        while any(package_actions):
+            progressed = False
+            for pending in package_actions:
+                if not pending:
+                    continue
+                action = next(value for value in actions if value.id == pending[0])
+                if all(
+                    dependency in completed
+                    for dependency in action.depends_on
+                ):
+                    completed.add(pending.pop(0))
+                    progressed = True
+            self.assertTrue(progressed, package_actions)
+        self.assertEqual(completed, {action.id for action in actions})
+
+    def test_weighted_package_partition_keeps_blocks_contiguous_and_balanced(
+        self,
+    ):
+        actions = [
+            PlanAction(
+                f"{block_id}-{index}",
+                "build",
+                "Build belt.",
+                {
+                    "entity": "transport-belt",
+                    "item": "transport-belt",
+                    "position": {
+                        "x": block_x,
+                        "y": index,
+                    },
+                    "block_id": block_id,
+                },
+            )
+            for block_id, block_x, action_count in (
+                ("block-a", 0, 8),
+                ("block-b", 10, 8),
+                ("block-c", 20, 1),
+                ("block-d", 30, 1),
+            )
+            for index in range(action_count)
+        ]
+        packages = _make_work_packages(
+            actions,
+            PrototypeCatalog.from_dict(
+                {
+                    "items": [
+                        {
+                            "name": "transport-belt",
+                            "stack_size": 100,
+                        }
+                    ]
+                }
+            ),
+            Position(0, 0),
+            2,
+        )
+        self.assertEqual(
+            [len(package.action_ids) for package in packages],
+            [8, 10],
+        )
+        package_by_action = {
+            action_id: package.id
+            for package in packages
+            for action_id in package.action_ids
+        }
+        for block_id, _, action_count in (
+            ("block-a", 0, 8),
+            ("block-b", 10, 8),
+            ("block-c", 20, 1),
+            ("block-d", 30, 1),
+        ):
+            self.assertEqual(
+                {
+                    package_by_action[f"{block_id}-{index}"]
+                    for index in range(action_count)
+                },
+                {
+                    package_by_action[f"{block_id}-0"],
+                },
+            )
+
     def test_configuration_actions_follow_builds_without_entering_manifest(self):
         actions = [
             PlanAction(
@@ -1352,6 +1737,263 @@ class ProceduralPlannerTests(unittest.TestCase):
             )
             connected_poles.append(position)
 
+    def test_terminal_flows_enter_input_belts_upstream_of_consumers(self):
+        endpoints = [
+            InputEndpoint(
+                f"iron-east-{index}",
+                "iron-plate",
+                75,
+                500 + index,
+                Position(80.5, y),
+                Direction.WEST,
+                "player",
+                "nauvis",
+                1,
+                egress_direction=Direction.WEST,
+                egress_inserter_position=Position(79.5, y),
+                egress_belt_position=Position(78.5, y),
+            ).to_dict()
+            for index, y in enumerate((-16.5, 16.5), start=1)
+        ]
+        snapshot = WorldSnapshot(
+            tick=1,
+            players=[
+                PlayerSnapshot(
+                    1,
+                    "ted",
+                    "player",
+                    "nauvis",
+                    Position(-48, 0),
+                )
+            ],
+            input_endpoints=endpoints,
+            site_context={
+                "power_poles": [
+                    {
+                        "name": "medium-electric-pole",
+                        "position": {"x": -56, "y": 0},
+                    }
+                ]
+            },
+        )
+        goal = GoalSpec(
+            "goal-east-fed-belts",
+            "make 75 transport belts per minute",
+            "Transport belts",
+            1,
+            "player",
+            "nauvis",
+            1,
+            "transport-belt",
+            75,
+            constraints={"require_input_endpoints": True},
+        )
+
+        plan = ProceduralPlanner(
+            PrototypeCatalog.from_dict(LOGISTIC_CATALOG)
+        ).plan(goal, snapshot)
+        action_by_id = {action.id: action for action in plan.actions}
+        for flow in plan.material_flows:
+            if not flow.source_endpoint_id:
+                continue
+            flow_actions = [
+                action_by_id[action_id]
+                for action_id in flow.action_ids
+            ]
+            terminal = next(
+                action
+                for action in reversed(flow_actions)
+                if (
+                    action.payload.get("entity") == "transport-belt"
+                    and action.payload.get("port_id")
+                    == flow.ingredient_port_id
+                    and not action.payload.get("flow_id")
+                )
+            )
+            feed_belts = [
+                action_by_id[dependency]
+                for action in plan.actions
+                if (
+                    action.payload.get("port_id")
+                    == flow.ingredient_port_id
+                    and action.payload.get("entity")
+                    in {"fast-inserter", "long-handed-inserter"}
+                    and not action.payload.get("flow_id")
+                )
+                for dependency in action.depends_on
+                if action_by_id[dependency].payload.get("entity")
+                == "transport-belt"
+            ]
+            self.assertTrue(feed_belts, flow.id)
+            terminal_position = Position.from_dict(
+                terminal.payload["position"]
+            )
+            direction = int(terminal.payload["direction"])
+            for feed_belt in feed_belts:
+                feed_position = Position.from_dict(
+                    feed_belt.payload["position"]
+                )
+                if direction == Direction.EAST:
+                    self.assertLessEqual(
+                        terminal_position.x,
+                        feed_position.x,
+                        flow.id,
+                    )
+                elif direction == Direction.WEST:
+                    self.assertGreaterEqual(
+                        terminal_position.x,
+                        feed_position.x,
+                        flow.id,
+                    )
+                elif direction == Direction.SOUTH:
+                    self.assertLessEqual(
+                        terminal_position.y,
+                        feed_position.y,
+                        flow.id,
+                    )
+                else:
+                    self.assertGreaterEqual(
+                        terminal_position.y,
+                        feed_position.y,
+                        flow.id,
+                    )
+
+    def test_high_rate_intermediate_uses_every_output_buffer(self):
+        endpoints = [
+            InputEndpoint(
+                f"copper-{index}",
+                "copper-plate",
+                120,
+                200 + index,
+                Position(-64, y),
+                Direction.EAST,
+                "player",
+                "nauvis",
+                1,
+            ).to_dict()
+            for index, y in enumerate((-48, -32, -16, 0), start=1)
+        ]
+        endpoints.extend(
+            InputEndpoint(
+                f"iron-{index}",
+                "iron-plate",
+                120,
+                300 + index,
+                Position(-64, y),
+                Direction.EAST,
+                "player",
+                "nauvis",
+                1,
+            ).to_dict()
+            for index, y in enumerate((16, 32, 48), start=1)
+        )
+        snapshot = WorldSnapshot(
+            tick=1,
+            players=[
+                PlayerSnapshot(
+                    1,
+                    "ted",
+                    "player",
+                    "nauvis",
+                    Position(0, 0),
+                )
+            ],
+            input_endpoints=endpoints,
+            site_context={
+                "power_poles": [
+                    {
+                        "name": "medium-electric-pole",
+                        "position": {"x": -8, "y": -8},
+                    }
+                ]
+            },
+        )
+        goal = GoalSpec(
+            "goal-circuit-300",
+            "make 300 electronic circuits per minute",
+            "Electronic circuits",
+            1,
+            "player",
+            "nauvis",
+            900,
+            "electronic-circuit",
+            300,
+            constraints={"require_input_endpoints": True},
+        )
+
+        plan = ProceduralPlanner(
+            PrototypeCatalog.from_dict(LOGISTIC_CATALOG)
+        ).plan(goal, snapshot)
+        blocks = {block.recipe: block for block in plan.production_blocks}
+        self.assertEqual(blocks["copper-cable"].machine_count, 5)
+        self.assertEqual(blocks["electronic-circuit"].machine_count, 5)
+
+        action_by_id = {action.id: action for action in plan.actions}
+        cable_block_id = blocks["copper-cable"].id
+        cable_chests = {
+            action.id
+            for action in plan.actions
+            if action.payload.get("block_id") == cable_block_id
+            and action.payload.get("entity") == "steel-chest"
+        }
+        cable_output_inserters = [
+            action
+            for action in plan.actions
+            if action.payload.get("block_id") == cable_block_id
+            and action.payload.get("entity") == "fast-inserter"
+            and not action.payload.get("flow_id")
+            and not action.payload.get("port_id")
+        ]
+        cable_flows = [
+            flow for flow in plan.material_flows
+            if flow.item == "copper-cable"
+        ]
+        self.assertEqual(len(cable_chests), 10)
+        self.assertEqual(len(cable_output_inserters), 10)
+        self.assertEqual(len(cable_flows), 10)
+        self.assertEqual(
+            {flow.rate_per_minute for flow in cable_flows},
+            {90},
+        )
+        self.assertEqual(
+            {
+                action_by_id[flow.action_ids[0]].depends_on[0]
+                for flow in cable_flows
+            },
+            cable_chests,
+        )
+        self.assertTrue(
+            any(
+                set(left.action_ids) & set(right.action_ids)
+                for index, left in enumerate(cable_flows)
+                for right in cable_flows[index + 1 :]
+            )
+        )
+        machine_positions = [
+            Position.from_dict(action.payload["position"])
+            for action in plan.actions
+            if action.payload.get("entity") == "assembling-machine-2"
+        ]
+        routed_belts = [
+            Position.from_dict(action.payload["position"])
+            for action in plan.actions
+            if action.payload.get("flow_id")
+            and action.payload.get("entity") in {
+                "transport-belt",
+                "underground-belt",
+            }
+        ]
+        self.assertTrue(
+            all(
+                abs(machine.x - belt.x) > 1
+                or abs(machine.y - belt.y) > 1
+                for machine in machine_positions
+                for belt in routed_belts
+            )
+        )
+        _validate_action_dependencies(plan.actions)
+        _validate_material_flows(plan.actions, plan.material_flows)
+
     def test_low_rate_endpoint_bank_merges_before_shared_ingredient_port(self):
         endpoints = [
             InputEndpoint(
@@ -1449,6 +2091,37 @@ class ProceduralPlannerTests(unittest.TestCase):
                 (10, 20),
                 (-5, 3),
             },
+        )
+
+    def test_existing_belt_exit_tiles_are_reserved_against_side_ingress(self):
+        blockers = [
+            {
+                "name": "transport-belt",
+                "type": "transport-belt",
+                "position": {"x": -156.5, "y": -527.5},
+                "bounding_box": {
+                    "left_top": {
+                        "x": -156.8984375,
+                        "y": -527.8984375,
+                    },
+                    "right_bottom": {
+                        "x": -156.1015625,
+                        "y": -527.1015625,
+                    },
+                },
+                "direction": Direction.WEST,
+            },
+            {
+                "name": "steel-chest",
+                "type": "container",
+                "position": {"x": 10.5, "y": 20.5},
+                "direction": Direction.EAST,
+            },
+        ]
+
+        self.assertEqual(
+            _site_belt_exit_tiles(blockers),
+            {(-158, -528)},
         )
 
     def test_long_belt_route_uses_distance_scaled_detour_limit(self):
@@ -1595,6 +2268,99 @@ class ProceduralPlannerTests(unittest.TestCase):
             endpoint.egress_inserter_position,
         )
         self.assertEqual(source_action.payload["direction"], Direction.WEST)
+        self.assertEqual(source_action.payload["filter_item"], "iron-plate")
+
+    def test_same_item_endpoint_runways_merge_out_of_adjacent_bank(self):
+        endpoints = [
+            InputEndpoint(
+                f"iron-bank-{index + 1}",
+                "iron-plate",
+                75,
+                200 + index,
+                Position(-40.5 + index * 4, 0.5),
+                Direction.SOUTH,
+                "player",
+                "nauvis",
+                1,
+                egress_direction=Direction.SOUTH,
+                egress_inserter_position=Position(
+                    -40.5 + index * 4,
+                    1.5,
+                ),
+                egress_belt_position=Position(
+                    -40.5 + index * 4,
+                    2.5,
+                ),
+            )
+            for index in range(3)
+        ]
+        blockers = [
+            {
+                "name": "transport-belt",
+                "type": "transport-belt",
+                "position": {"x": x + 0.5, "y": 7.5},
+            }
+            for x in range(-60, 21)
+        ]
+        bank_snapshot = WorldSnapshot(
+            tick=1,
+            players=[
+                PlayerSnapshot(
+                    1,
+                    "ted",
+                    "player",
+                    "nauvis",
+                    Position(0, 0),
+                ),
+            ],
+            input_endpoints=endpoints,
+            site_context={
+                "power_poles": [
+                    {
+                        "name": "medium-electric-pole",
+                        "position": {"x": 16.5, "y": 100.5},
+                    },
+                ],
+                "blockers": blockers,
+            },
+        )
+        goal = GoalSpec(
+            "goal-adjacent-bank",
+            "make 60 transport belts per minute",
+            "Transport belts",
+            1,
+            "player",
+            "nauvis",
+            target_item="transport-belt",
+            target_rate=60,
+            constraints={
+                "require_input_endpoints": True,
+                "anchor_offset_y": 100,
+                "construction_bounds": {
+                    "left_top_x": -96,
+                    "left_top_y": -64,
+                    "right_bottom_x": 160,
+                    "right_bottom_y": 192,
+                },
+                "site_blockers": blockers,
+            },
+        )
+
+        plan = ProceduralPlanner(
+            PrototypeCatalog.from_dict(LOGISTIC_CATALOG)
+        ).plan(goal, bank_snapshot)
+
+        terminal_flows = [
+            flow
+            for flow in plan.material_flows
+            if flow.source_endpoint_id
+        ]
+        self.assertGreaterEqual(len(terminal_flows), 2)
+        self.assertIn(
+            "iron-bank-2",
+            {flow.source_endpoint_id for flow in terminal_flows},
+        )
+        _validate_material_flows(plan.actions, plan.material_flows)
 
     def test_input_cap_reports_declared_usable_and_missing_rates(self):
         endpoints = (
@@ -1660,6 +2426,49 @@ class ProceduralPlannerTests(unittest.TestCase):
                 for allocation in allocations
             },
             {"iron-1": 0, "iron-2": 100},
+        )
+
+    def test_input_allocation_rejects_a_physically_occupied_egress(self):
+        endpoints = (
+            InputEndpoint(
+                "blocked-iron",
+                "iron-plate",
+                120,
+                1,
+                Position(0, 0),
+                Direction.EAST,
+                "player",
+                "nauvis",
+                1,
+                available_rate_per_minute=120,
+                egress_available=False,
+            ),
+            InputEndpoint(
+                "clear-iron",
+                "iron-plate",
+                120,
+                2,
+                Position(0, 8),
+                Direction.EAST,
+                "player",
+                "nauvis",
+                1,
+                available_rate_per_minute=120,
+                egress_available=True,
+            ),
+        )
+
+        allocations = ProceduralPlanner._allocate_inputs(
+            endpoints,
+            {"iron-plate": 100},
+        )
+
+        self.assertEqual(
+            {
+                allocation.endpoint_id: allocation.allocated_rate_per_minute
+                for allocation in allocations
+            },
+            {"blocked-iron": 0, "clear-iron": 100},
         )
 
 

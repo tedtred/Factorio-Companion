@@ -33,6 +33,7 @@ class StepType(str, Enum):
     BUILD = "build"
     SET_RECIPE = "set_recipe"
     REGISTER_INPUT = "register_input"
+    REGISTER_FLUID = "register_fluid"
     REGISTER_SUPPLY = "register_supply"
     SET_STATION_NAME = "set_station_name"
     FUEL_TRAIN = "fuel_train"

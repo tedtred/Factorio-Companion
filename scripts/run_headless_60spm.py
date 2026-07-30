@@ -24,6 +24,9 @@ from factorio_companion.tasks import StepType, TaskStatus
 
 PRODUCTION_MOD = ROOT / "mods" / "factorio-companion_1.0.0"
 TEST_HELPER_MOD = ROOT / "mods" / "factorio-companion-test-helper_1.0.0"
+FRESH_TEST_MARKER_MOD = (
+    ROOT / "mods" / "factorio-companion-fresh-test-marker_1.0.0"
+)
 FIXTURES = ROOT / "tests" / "fixtures"
 INITIAL_DEPOT = {
     "assembling-machine-2": 20,
@@ -44,13 +47,21 @@ INITIAL_DEPOT = {
 
 
 def run(command: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
+    result = subprocess.run(
         command,
         cwd=ROOT,
-        check=check,
+        check=False,
         text=True,
         capture_output=True,
     )
+    if check and result.returncode != 0:
+        rendered = subprocess.list2cmdline(command)
+        raise RuntimeError(
+            f"command failed ({result.returncode}): {rendered}\n"
+            f"stdout:\n{result.stdout[-8000:]}\n"
+            f"stderr:\n{result.stderr[-8000:]}"
+        )
+    return result
 
 
 class HeadlessScenario:
@@ -60,12 +71,30 @@ class HeadlessScenario:
         rcon_port: int,
         artifact_dir: Path,
         keep: bool,
+        *,
+        game_port: int | None = None,
+        mod_list_name: str = "mod-list.json",
+        server_settings_name: str = "server-settings.json",
+        container_label: str = "60spm",
+        extra_mods: tuple[Path, ...] = (),
+        map_gen_settings_name: str = "",
+        map_settings_name: str = "",
+        map_gen_seed: int = 424242,
     ):
         self.image = image
         self.rcon_port = rcon_port
         self.artifact_dir = artifact_dir.resolve()
         self.keep = keep
-        self.container = f"factorio-companion-60spm-{os.getpid()}"
+        self.game_port = game_port
+        self.mod_list_name = mod_list_name
+        self.server_settings_name = server_settings_name
+        self.extra_mods = tuple(extra_mods)
+        self.map_gen_settings_name = map_gen_settings_name
+        self.map_settings_name = map_settings_name
+        self.map_gen_seed = int(map_gen_seed)
+        self.container = (
+            f"factorio-companion-{container_label}-{os.getpid()}"
+        )
         self.mods = self.artifact_dir / "mods"
         self.saves = self.artifact_dir / "saves"
         self.log_chunks: list[str] = []
@@ -80,10 +109,17 @@ class HeadlessScenario:
         self.saves.mkdir()
         shutil.copytree(PRODUCTION_MOD, self.mods / PRODUCTION_MOD.name)
         shutil.copytree(TEST_HELPER_MOD, self.mods / TEST_HELPER_MOD.name)
-        shutil.copy2(FIXTURES / "mod-list.json", self.mods / "mod-list.json")
+        for mod in self.extra_mods:
+            if not mod.is_dir():
+                raise RuntimeError(f"headless mod directory is missing: {mod}")
+            shutil.copytree(mod, self.mods / mod.name)
+        shutil.copy2(
+            FIXTURES / self.mod_list_name,
+            self.mods / "mod-list.json",
+        )
 
-    def create_save(self) -> Path:
-        save = self.saves / "fc-60spm.zip"
+    def create_save(self, save_name: str = "fc-60spm") -> Path:
+        save = self.saves / f"{save_name}.zip"
         command = [
             "docker",
             "run",
@@ -92,16 +128,54 @@ class HeadlessScenario:
             f"{self.mods}:/factorio/mods",
             "-v",
             f"{self.saves}:/opt/factorio/saves",
-            "--entrypoint",
-            "/opt/factorio/bin/x64/factorio",
-            self.image,
-            "--mod-directory",
-            "/factorio/mods",
-            "--create",
-            f"/opt/factorio/saves/{save.name}",
-            "--map-gen-seed",
-            "424242",
         ]
+        if self.map_gen_settings_name:
+            command.extend(
+                [
+                    "-v",
+                    (
+                        f"{(FIXTURES / self.map_gen_settings_name).resolve()}:"
+                        "/factorio/map-gen-settings.json:ro"
+                    ),
+                ]
+            )
+        if self.map_settings_name:
+            command.extend(
+                [
+                    "-v",
+                    (
+                        f"{(FIXTURES / self.map_settings_name).resolve()}:"
+                        "/factorio/map-settings.json:ro"
+                    ),
+                ]
+            )
+        command.extend(
+            [
+                "--entrypoint",
+                "/opt/factorio/bin/x64/factorio",
+                self.image,
+                "--mod-directory",
+                "/factorio/mods",
+                "--create",
+                f"/opt/factorio/saves/{save.name}",
+                "--map-gen-seed",
+                str(self.map_gen_seed),
+            ]
+        )
+        if self.map_gen_settings_name:
+            command.extend(
+                [
+                    "--map-gen-settings",
+                    "/factorio/map-gen-settings.json",
+                ]
+            )
+        if self.map_settings_name:
+            command.extend(
+                [
+                    "--map-settings",
+                    "/factorio/map-settings.json",
+                ]
+            )
         run(command)
         if not save.exists():
             raise RuntimeError(f"Factorio did not create {save}")
@@ -123,7 +197,10 @@ class HeadlessScenario:
             "-v",
             f"{self.saves}:/opt/factorio/saves",
             "-v",
-            f"{(FIXTURES / 'server-settings.json').resolve()}:/factorio/server-settings.json:ro",
+            (
+                f"{(FIXTURES / self.server_settings_name).resolve()}:"
+                "/factorio/server-settings.json:ro"
+            ),
             "--entrypoint",
             "/opt/factorio/bin/x64/factorio",
             self.image,
@@ -132,6 +209,11 @@ class HeadlessScenario:
             "--start-server",
             f"/opt/factorio/saves/{save.name}",
         ]
+        if self.game_port is not None:
+            command[6:6] = [
+                "-p",
+                f"{self.game_port}:34197/udp",
+            ]
         command.extend(
             [
                 "--server-settings",
@@ -167,6 +249,7 @@ class HeadlessScenario:
                 self.rcon_port,
                 "factorio-companion-test",
                 timeout=15,
+                response_idle_timeout=0.005,
             )
         )
 

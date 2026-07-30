@@ -6,8 +6,12 @@ from dataclasses import dataclass, replace
 from itertools import permutations
 from typing import Any, Iterable, Protocol
 
+from .blueprint_ir import BlueprintIRError, PlanBlueprintCompiler
 from .copilot_models import (
+    ArchitectureQuote,
     CapabilitySnapshot,
+    CatalogProfile,
+    FactoryArchitecture,
     FluidEndpoint,
     GoalSpec,
     InputAllocation,
@@ -18,6 +22,7 @@ from .copilot_models import (
     MissionState,
     MissionStatus,
     MaterialFlow,
+    ModuleTemplate,
     Observation,
     PlanAction,
     PlanRevision,
@@ -28,14 +33,22 @@ from .copilot_models import (
     RiskLevel,
     StrategyCandidate,
     TechnologySpec,
+    TopologyBlock,
+    TopologyFlow,
     ValidationIssue,
     VerificationSpec,
     VerificationTarget,
+)
+from .factory_architecture import (
+    ArchitecturePlanningError,
+    FactoryArchitecturePlanner,
+    default_module_templates,
 )
 from .generic_production import (
     GenericProductionCompiler,
     validate_generic_topology,
 )
+from .legacy_catalog import LegacyCatalog, LegacyCatalogError
 from .mission_planner import (
     PlannerRegistry,
     ResearchPlanError,
@@ -56,19 +69,21 @@ from .procedural_planner import (
     _direction_between,
     _make_work_packages,
     _maximum_route_tiles,
-    _straight_pole_chain,
     _underground_tunnel_occupancy,
     compile_fluid_pipe_routes,
     emit_belt_route_steps,
     fluid_connection_points,
 )
 from .rail_planner import RailOutpostCapabilityPlanner
+from .rail_network import RailNetworkPlanner, RailServiceRequest
 from .reasoners import ReasonerDecision
 from .state_store import CompanionStateStore
 
 
 MISSION_EVENT_TYPES = {
     "mission_approved",
+    "mission_architecture_requested",
+    "mission_catalog_batch_complete",
     "mission_capabilities_changed",
     "mission_research_queued",
     "mission_stage_blocked",
@@ -90,6 +105,88 @@ RAIL_OUTPOST_TECHNOLOGIES = (
     "fast-inserter",
 )
 
+# One fast inserter moving between a belt and chest is materially slower than
+# its idealized rotation-only rate. Generated one-inserter contracts use this
+# measured-safe ceiling; user-declared endpoints retain their explicit rates.
+FAST_INSERTER_CHEST_RATE = 75.0
+BULK_INSERTER_CHEST_RATE = 120.0
+# Mining source merges do not deliberately balance both belt lanes. Size each
+# collector for the one lane the deterministic direct-output routes guarantee.
+TRANSPORT_BELT_SINGLE_LANE_RATE = 450.0
+MINING_ENDPOINT_EGRESS_RUNWAY = 16
+SMELTING_INPUT_APPROACH_RUNWAY = 16
+SMELTING_STEADY_STATE_BUFFER_TICKS = 7200
+
+
+def _append_managed_fluid_outputs(
+    actions: list[PlanAction],
+    rates: dict[str, float],
+    mission: MissionState,
+    stage: MissionStage,
+) -> list[dict[str, Any]]:
+    contracts: list[dict[str, Any]] = []
+    pipe_actions = tuple(
+        action
+        for action in actions
+        if action.type == "build"
+        and str(action.payload.get("entity", ""))
+        in {"pipe", "pipe-to-ground", "storage-tank"}
+        and action.payload.get("position")
+        and action.payload.get("fluid")
+    )
+    for fluid, rate in sorted(rates.items()):
+        if rate <= 0:
+            continue
+        candidates = [
+            action
+            for action in pipe_actions
+            if str(action.payload.get("fluid", "")) == fluid
+        ]
+        if not candidates:
+            raise MissionStrategyRequired(
+                f"no approved {fluid} pipe can become a managed endpoint"
+            )
+        source = min(
+            candidates,
+            key=lambda action: (
+                str(action.payload.get("entity", "")) != "pipe",
+                float(action.payload["position"].get("y", 0)),
+                float(action.payload["position"].get("x", 0)),
+                action.id,
+            ),
+        )
+        endpoint_id = (
+            f"fc-mission-fluid-{mission.spec.id}-{stage.id}-{fluid}"
+        )
+        action_id = f"register-fluid-{fluid}"
+        payload = {
+            "endpoint_id": endpoint_id,
+            "entity": str(source.payload["entity"]),
+            "fluid": fluid,
+            "rate_per_minute": float(rate),
+            "position": dict(source.payload["position"]),
+            "owner_player": mission.spec.owner_player,
+            "block_id": f"managed-fluid-{fluid}",
+        }
+        actions.append(
+            PlanAction(
+                action_id,
+                "register_fluid",
+                f"Register managed {fluid} production output.",
+                payload,
+                depends_on=(source.id,),
+                preconditions=(
+                    "approved_revision",
+                    "reserved_area",
+                ),
+                idempotency_key=(
+                    f"{mission.spec.id}:{stage.id}:{action_id}"
+                ),
+            )
+        )
+        contracts.append(dict(payload))
+    return contracts
+
 
 class MissionEngineError(RuntimeError):
     pass
@@ -109,15 +206,13 @@ class TopologyValidationError(MissionEngineError):
 
 
 class MissionBridge(Protocol):
-    def capabilities(self, force: str = "player") -> CapabilitySnapshot:
-        ...
+    def capabilities(self, force: str = "player") -> CapabilitySnapshot: ...
 
     def technologies(
         self,
         force: str = "player",
         page_size: int = 100,
-    ) -> list[TechnologySpec]:
-        ...
+    ) -> list[TechnologySpec]: ...
 
     def missions(
         self,
@@ -125,18 +220,18 @@ class MissionBridge(Protocol):
         player_index: int | None = None,
         force: str = "",
         status: str = "",
-    ) -> list[MissionState]:
-        ...
+    ) -> list[MissionState]: ...
 
     def stage_mission(
         self,
         mission: MissionState,
         research_plans: tuple[ResearchPlan, ...] | list[ResearchPlan] = (),
-    ) -> dict[str, Any]:
-        ...
+        *,
+        catalog_profile: CatalogProfile | None = None,
+        module_templates: tuple[ModuleTemplate, ...] | list[ModuleTemplate] = (),
+    ) -> dict[str, Any]: ...
 
-    def mission_step(self, mission_id: str) -> dict[str, Any]:
-        ...
+    def mission_step(self, mission_id: str) -> dict[str, Any]: ...
 
     def queue_research(
         self,
@@ -144,28 +239,22 @@ class MissionBridge(Protocol):
         stage_id: str,
         plan: ResearchPlan,
         capability_fingerprint: str,
-    ) -> dict[str, Any]:
-        ...
+    ) -> dict[str, Any]: ...
 
-    def snapshot(self) -> WorldSnapshot:
-        ...
+    def snapshot(self) -> WorldSnapshot: ...
 
-    def prototype_catalog(self, force: str = "player") -> dict[str, Any]:
-        ...
+    def prototype_catalog(self, force: str = "player") -> dict[str, Any]: ...
 
-    def validate_plan(self, plan: PlanRevision) -> dict[str, Any]:
-        ...
+    def validate_plan(self, plan: PlanRevision) -> dict[str, Any]: ...
 
-    def stage_plan(self, plan: PlanRevision) -> dict[str, Any]:
-        ...
+    def stage_plan(self, plan: PlanRevision) -> dict[str, Any]: ...
 
     def say(
         self,
         message: str,
         player_index: int | None = None,
         idempotency_key: str = "",
-    ) -> dict[str, Any]:
-        ...
+    ) -> dict[str, Any]: ...
 
 
 class MissionStrategist(Protocol):
@@ -175,8 +264,7 @@ class MissionStrategist(Protocol):
         stage: MissionStage,
         capabilities: CapabilitySnapshot,
         technologies: tuple[TechnologySpec, ...],
-    ) -> PlanSketch:
-        ...
+    ) -> PlanSketch: ...
 
     def research_plan(
         self,
@@ -184,8 +272,7 @@ class MissionStrategist(Protocol):
         stage: MissionStage,
         capabilities: CapabilitySnapshot,
         technologies: tuple[TechnologySpec, ...],
-    ) -> ResearchPlan:
-        ...
+    ) -> ResearchPlan: ...
 
 
 class RuleBasedMissionStrategist:
@@ -207,7 +294,8 @@ class RuleBasedMissionStrategist:
             block["recipe"] = target_item
         sketch_schema = (
             2
-            if domain in {
+            if domain
+            in {
                 GenericProductionCompiler.id,
                 "rail-deliveries",
             }
@@ -224,36 +312,26 @@ class RuleBasedMissionStrategist:
                     "objective": stage.objective,
                     "target_item": target_item,
                     "target_rate_per_minute": target_rate,
-                    "zone_id": str(
-                        mission.envelope.expansion_zones[0].get("id", "")
-                    ),
+                    "zone_id": str(mission.envelope.expansion_zones[0].get("id", "")),
                 }
             )
         blocks = (block,)
         acceptance_metrics = (
-            {target_item: target_rate}
-            if target_item and target_rate > 0
-            else {}
+            {target_item: target_rate} if target_item and target_rate > 0 else {}
         )
         if domain == "rail-deliveries":
             output_rates = {
                 str(item): float(rate)
-                for item, rate in (
-                    stage.verification.get("output_rates") or {}
-                ).items()
+                for item, rate in (stage.verification.get("output_rates") or {}).items()
             }
             blocks = tuple(
                 {
                     "id": f"{stage.id}-{item}-service",
                     "capability": RailOutpostCapabilityPlanner.id,
-                    "objective": (
-                        f"Mine and deliver dedicated {item} cargo."
-                    ),
+                    "objective": (f"Mine and deliver dedicated {item} cargo."),
                     "target_item": item,
                     "target_rate_per_minute": rate,
-                    "zone_id": str(
-                        mission.envelope.expansion_zones[0].get("id", "")
-                    ),
+                    "zone_id": str(mission.envelope.expansion_zones[0].get("id", "")),
                     "inputs": [],
                     "outputs": [
                         {
@@ -271,8 +349,7 @@ class RuleBasedMissionStrategist:
                 for item, rate in sorted(output_rates.items())
             )
             acceptance_metrics = {
-                item: rate * 0.8
-                for item, rate in output_rates.items()
+                item: rate * 0.8 for item, rate in output_rates.items()
             }
         return PlanSketch(
             id=f"{mission.spec.id}-{stage.id}-sketch-{capabilities.fingerprint}",
@@ -309,6 +386,13 @@ class RuleBasedMissionStrategist:
                 "domain": domain,
                 "target_item": target_item,
                 "target_rate_per_minute": target_rate,
+                "science_items": tuple(
+                    str(value)
+                    for value in stage.verification.get(
+                        "science_items",
+                        (),
+                    )
+                ),
                 "preserve_existing": True,
             },
             acceptance_metrics=acceptance_metrics,
@@ -384,7 +468,9 @@ class MissionBlueprintCompiler:
     ) -> MissionState:
         player = snapshot.player_for_event(event)
         if player is None:
-            raise MissionEngineError("a connected player is required to stage a mission")
+            raise MissionEngineError(
+                "a connected player is required to stage a mission"
+            )
         mission_id = f"fc-mission-{event.id}"
         surface = decision.mission_surface or player.surface
         if surface not in capabilities.surfaces:
@@ -396,6 +482,20 @@ class MissionBlueprintCompiler:
             or str(event.payload.get("text", ""))
             or decision.title
         )
+        if decision.mission_kind == "legacy_catalog_campaign":
+            return self._compile_legacy_campaign(
+                decision,
+                event,
+                snapshot,
+                capabilities,
+                tuple(technologies),
+                catalog,
+                player.index,
+                player.force,
+                surface,
+                objective,
+                player.position,
+            )
         completion_metrics = {}
         if decision.completion_target and decision.completion_amount > 0:
             completion_metrics[decision.completion_target] = decision.completion_amount
@@ -435,7 +535,9 @@ class MissionBlueprintCompiler:
             allowed_actions=tuple(allowed_actions),
             max_risk=RiskLevel.MEDIUM,
             material_budget=material_budget,
-            power_budget_kw=150_000 if decision.mission_kind == "rocket_launch" else 25_000,
+            power_budget_kw=150_000
+            if decision.mission_kind == "rocket_launch"
+            else 25_000,
             area_budget_tiles=float(
                 self.zone_width
                 * self.zone_height
@@ -454,6 +556,963 @@ class MissionBlueprintCompiler:
             status=MissionStatus.DRAFTED,
             capability_fingerprint=capabilities.fingerprint,
         )
+
+    def compile_linked_military(
+        self,
+        civilian: MissionState,
+        capabilities: CapabilitySnapshot,
+        technologies: Iterable[TechnologySpec],
+        catalog: dict[str, Any],
+    ) -> MissionState:
+        """Create the separately approvable military half of a catalog campaign."""
+        if not civilian.spec.linked_military_mission_id:
+            raise MissionEngineError(
+                "civilian catalog campaign has no linked military mission"
+            )
+        technology_specs = tuple(technologies)
+        legacy = LegacyCatalog.load().bind_runtime(catalog, technology_specs)
+        all_targets = legacy.targets(include_military=True)
+        military_targets = tuple(
+            target for target in all_targets if target.permission_class == "military"
+        )
+        military_ledger = replace(
+            legacy.initialize_ledger(
+                civilian.spec.linked_military_mission_id,
+                include_military=True,
+            ),
+            targets=military_targets,
+        )
+        research_order = legacy.finite_research_plan(
+            technology_specs,
+            include_military=True,
+        )
+        military_names = {
+            technology.name for technology in technology_specs if technology.military
+        }
+        military_research = tuple(
+            name
+            for name in research_order
+            if name in military_names
+            or any(
+                entry.military and name in entry.technologies
+                for entry in legacy.entries.values()
+            )
+        )
+        mission_id = civilian.spec.linked_military_mission_id
+        spec = MissionSpec(
+            id=mission_id,
+            objective=(
+                "Research and manufacture the military portion of the "
+                "Factorio 1.0 compatibility catalog without deploying weapons."
+            ),
+            title="Base 1.0 military catalog",
+            owner_player=civilian.spec.owner_player,
+            force=civilian.spec.force,
+            created_event_id=civilian.spec.created_event_id,
+            preferred_surfaces=civilian.spec.preferred_surfaces,
+            constraints={
+                "preserve_existing": True,
+                "mission_kind": "legacy_catalog_military",
+                "parent_mission_id": civilian.spec.id,
+                "manufacture_only": True,
+                "allowed_technologies": list(military_research),
+            },
+            completion_metrics={
+                "catalog_targets": float(len(military_targets)),
+                "military_science_rate": 60.0,
+            },
+            catalog_profile=legacy.profile.id,
+            catalog_profile_hash=legacy.profile.manifest_hash,
+            architecture=civilian.spec.architecture,
+            completion_policy="all-military-targets-stocked",
+        )
+        envelope = MissionEnvelope(
+            mission_id=mission_id,
+            owner_player=spec.owner_player,
+            force=spec.force,
+            approved_surfaces=civilian.envelope.approved_surfaces,
+            expansion_zones=civilian.envelope.expansion_zones,
+            allowed_actions=(
+                "construction",
+                "configuration",
+                "research",
+                "military",
+            ),
+            max_risk=RiskLevel.MEDIUM,
+            material_budget=dict(civilian.envelope.material_budget),
+            power_budget_kw=150_000,
+            area_budget_tiles=civilian.envelope.area_budget_tiles,
+            tolerance=0.15,
+            allow_deconstruction=False,
+            allow_military=True,
+            allow_cross_surface=False,
+            envelope_schema=2,
+            catalog_profile_hash=legacy.profile.manifest_hash,
+            architecture=civilian.spec.architecture,
+            module_template_versions=dict(civilian.envelope.module_template_versions),
+            rail_standard=civilian.envelope.rail_standard,
+            research_closure_hash=legacy.research_hash(military_research),
+            stock_targets_hash=legacy.targets_hash(military_targets),
+        )
+        stages = self._legacy_military_stages(
+            mission_id,
+            technology_specs,
+            military_research,
+        )
+        return MissionState(
+            spec=spec,
+            envelope=envelope,
+            stages=stages,
+            status=MissionStatus.DRAFTED,
+            capability_fingerprint=capabilities.fingerprint,
+            catalog_ledger=military_ledger,
+            architecture_quotes=civilian.architecture_quotes,
+        )
+
+    def _compile_legacy_campaign(
+        self,
+        decision: ReasonerDecision,
+        event: BridgeEvent,
+        snapshot: WorldSnapshot,
+        capabilities: CapabilitySnapshot,
+        technologies: tuple[TechnologySpec, ...],
+        catalog: dict[str, Any],
+        owner_player: int,
+        force: str,
+        surface: str,
+        objective: str,
+        origin: Position,
+    ) -> MissionState:
+        del snapshot
+        try:
+            source_catalog = LegacyCatalog.load()
+            legacy = source_catalog.bind_runtime(catalog, technologies)
+        except LegacyCatalogError as exc:
+            raise MissionEngineError(str(exc)) from exc
+        mission_id = f"fc-mission-{event.id}"
+        military_mission_id = f"{mission_id}-military"
+        zone = self._legacy_expansion_zone(surface, origin)
+        topology_blocks, topology_flows = self._legacy_topology(zone["id"])
+        architecture_planner = FactoryArchitecturePlanner()
+        requested = decision.mission_architecture or FactoryArchitecture.AUTO.value
+        material_budget = self._legacy_material_budget(catalog)
+        try:
+            architecture = architecture_planner.select(
+                requested,
+                topology_blocks,
+                topology_flows,
+                zone,
+                material_quote=material_budget,
+                power_kw=500_000,
+            )
+        except (ArchitecturePlanningError, ValueError) as exc:
+            raise MissionEngineError(str(exc)) from exc
+        ledger = legacy.initialize_ledger(
+            mission_id,
+            include_military=False,
+        )
+        research_order = legacy.finite_research_plan(
+            technologies,
+            include_military=False,
+        )
+        legacy_science_bill = legacy.legacy_science_bill(
+            technologies,
+            include_military=False,
+        )
+        launches_for_research = legacy.required_legacy_launches(
+            technologies,
+            include_military=False,
+        )
+        spec = MissionSpec(
+            id=mission_id,
+            objective=objective,
+            title=decision.title or "Base 1.0 autonomous factory campaign",
+            owner_player=owner_player,
+            force=force,
+            created_event_id=event.id,
+            preferred_surfaces=(surface,),
+            constraints={
+                "preserve_existing": True,
+                "mission_kind": "legacy_catalog_campaign",
+                "requested_architecture": requested,
+                "legacy_source_manifest_hash": (source_catalog.profile.manifest_hash),
+                "allowed_technologies": list(research_order),
+                "space_science_launches": launches_for_research,
+                "legacy_science_bill": legacy_science_bill,
+                "military_requires_linked_grant": True,
+                "planning_center": origin.to_dict(),
+            },
+            completion_metrics={
+                "catalog_targets": float(len(ledger.targets)),
+                "finite_technologies": float(len(research_order)),
+                "science_rate": 60.0,
+                "final_rocket_launch": 1.0,
+            },
+            catalog_profile=legacy.profile.id,
+            catalog_profile_hash=legacy.profile.manifest_hash,
+            architecture=architecture.selected,
+            completion_policy=("all-finite-research-catalog-stock-and-final-launch"),
+            linked_military_mission_id=military_mission_id,
+        )
+        envelope = MissionEnvelope(
+            mission_id=mission_id,
+            owner_player=owner_player,
+            force=force,
+            approved_surfaces=(surface,),
+            expansion_zones=(zone,),
+            allowed_actions=(
+                "construction",
+                "configuration",
+                "gathering",
+                "research",
+            ),
+            max_risk=RiskLevel.MEDIUM,
+            material_budget=material_budget,
+            power_budget_kw=500_000,
+            area_budget_tiles=self._zone_area(zone),
+            tolerance=0.15,
+            allow_deconstruction=False,
+            allow_military=False,
+            allow_cross_surface=False,
+            envelope_schema=2,
+            catalog_profile_hash=legacy.profile.manifest_hash,
+            architecture=architecture.selected,
+            module_template_versions=architecture_planner.template_versions,
+            rail_standard="rhd-two-track-1-4-item-1-2-fluid-v1",
+            research_closure_hash=legacy.research_hash(research_order),
+            stock_targets_hash=legacy.targets_hash(ledger.targets),
+        )
+        return MissionState(
+            spec=spec,
+            envelope=envelope,
+            stages=self._legacy_campaign_stages(
+                mission_id,
+                military_mission_id,
+                technologies,
+                research_order,
+                launches_for_research,
+                legacy.profile.manifest_hash,
+                catalog,
+            ),
+            status=MissionStatus.DRAFTED,
+            capability_fingerprint=capabilities.fingerprint,
+            catalog_ledger=ledger,
+            architecture_quotes=architecture.quotes,
+        )
+
+    @staticmethod
+    def _legacy_expansion_zone(
+        surface: str,
+        origin: Position,
+    ) -> dict[str, Any]:
+        return {
+            "id": "legacy-campaign-expansion",
+            "surface": surface,
+            "left_top_x": round(origin.x - 1024),
+            "left_top_y": round(origin.y - 2048),
+            "right_bottom_x": round(origin.x + 1024),
+            "right_bottom_y": round(origin.y + 1024),
+        }
+
+    @staticmethod
+    def _zone_area(zone: dict[str, Any]) -> float:
+        return float(
+            (float(zone["right_bottom_x"]) - float(zone["left_top_x"]))
+            * (float(zone["right_bottom_y"]) - float(zone["left_top_y"]))
+        )
+
+    @staticmethod
+    def _legacy_material_budget(catalog: dict[str, Any]) -> dict[str, int]:
+        available = {
+            str(item.get("name", ""))
+            for item in catalog.get("items", [])
+            if item.get("name")
+        }
+        budget = {
+            **ROCKET_MATERIAL_BUDGET,
+            "electric-mining-drill": 2000,
+            "fast-inserter": 20000,
+            "inserter": 20000,
+            "long-handed-inserter": 10000,
+            "medium-electric-pole": 20000,
+            "steel-chest": 10000,
+            "rail": 20000,
+            "rail-signal": 1200,
+            "rail-chain-signal": 600,
+            "train-stop": 64,
+            "locomotive": 64,
+            "cargo-wagon": 128,
+            "coal": 5000,
+            "fluid-wagon": 64,
+            "pump": 256,
+            "storage-tank": 256,
+            "electric-furnace": 512,
+            "centrifuge": 128,
+            "assembling-machine-3": 512,
+            "oil-refinery": 128,
+            "chemical-plant": 512,
+            "substation": 1024,
+            "big-electric-pole": 2048,
+            "transport-belt": 50000,
+            "underground-belt": 8000,
+            "splitter": 4000,
+            "pipe": 12000,
+            "pipe-to-ground": 4000,
+        }
+        return {
+            item: int(count)
+            for item, count in sorted(budget.items())
+            if not available or item in available
+        }
+
+    @staticmethod
+    def _legacy_science_demands(
+        catalog: dict[str, Any],
+        *,
+        science_rate_per_minute: float = 60.0,
+        intermediate_headroom: float = 0.25,
+    ) -> dict[str, float]:
+        science_items = (
+            "automation-science-pack",
+            "logistic-science-pack",
+            "chemical-science-pack",
+            "production-science-pack",
+            "utility-science-pack",
+        )
+        recipes = {
+            recipe.name: recipe
+            for recipe in PrototypeCatalog.from_dict(catalog).recipes.values()
+        }
+        baseline: Counter[str] = Counter()
+
+        def expand(
+            item: str,
+            rate: float,
+            stack: tuple[str, ...],
+        ) -> None:
+            baseline[item] += rate
+            recipe = recipes.get(item)
+            if recipe is None or not recipe.ingredients:
+                return
+            if item in stack:
+                cycle = " -> ".join((*stack, item))
+                raise MissionEngineError(
+                    f"legacy science recipe cycle detected: {cycle}"
+                )
+            products = [
+                product
+                for product in recipe.products
+                if product.name == item and product.probability > 0
+            ]
+            if not products or any(
+                product.name != item for product in recipe.products
+            ):
+                return
+            output_per_craft = sum(
+                product.amount * product.probability
+                for product in products
+            )
+            if output_per_craft <= 0:
+                return
+            crafts_per_minute = rate / output_per_craft
+            for ingredient in recipe.ingredients:
+                expand(
+                    ingredient.name,
+                    crafts_per_minute * ingredient.amount,
+                    (*stack, item),
+                )
+
+        for science_item in science_items:
+            expand(
+                science_item,
+                science_rate_per_minute,
+                (),
+            )
+        multiplier = 1.0 + intermediate_headroom
+        return {
+            item: round(
+                rate if item in science_items else rate * multiplier,
+                6,
+            )
+            for item, rate in sorted(baseline.items())
+        }
+
+    @staticmethod
+    def _legacy_topology(
+        zone_id: str,
+    ) -> tuple[tuple[TopologyBlock, ...], tuple[TopologyFlow, ...]]:
+        block_specs = (
+            ("survey", "resource-discovery", "Survey resources"),
+            ("power", "power", "Generate campaign power"),
+            ("iron-mine", "mining", "Mine iron"),
+            ("copper-mine", "mining", "Mine copper"),
+            ("coal-mine", "mining", "Mine coal"),
+            ("stone-mine", "mining", "Mine stone"),
+            ("uranium-mine", "mining", "Mine uranium"),
+            ("ore-railhead", "railhead", "Receive remote ores"),
+            ("oil-railhead", "railhead", "Receive remote crude oil"),
+            ("iron-smelting", "smelting", "Smelt iron"),
+            ("copper-smelting", "smelting", "Smelt copper"),
+            ("steel-smelting", "smelting", "Smelt steel"),
+            ("stone-smelting", "smelting", "Smelt brick"),
+            ("oil-processing", "fluid-production", "Balance oil products"),
+            ("chemistry", "fluid-production", "Produce chemical intermediates"),
+            ("solids", "generic-production", "Produce solid intermediates"),
+            ("automation-science", "science", "Produce automation science"),
+            ("logistic-science", "science", "Produce logistic science"),
+            ("military-science", "science", "Produce military science"),
+            ("chemical-science", "science", "Produce chemical science"),
+            ("production-science", "science", "Produce production science"),
+            ("utility-science", "science", "Produce utility science"),
+            ("labs", "science-labs", "Consume all pre-space science"),
+            ("batch-mall", "batch-mall", "Stock the legacy catalog"),
+            ("replenishment", "supply-replenishment", "Restock workers"),
+            ("rocket", "rocket-construction", "Build and launch rockets"),
+        )
+        blocks = tuple(
+            TopologyBlock(
+                id=block_id,
+                capability=capability,
+                objective=objective,
+                zone_id=zone_id,
+            )
+            for block_id, capability, objective in block_specs
+        )
+        flow_specs = (
+            ("iron-ore", "iron-mine", "iron-smelting", "item", 3600),
+            ("copper-ore", "copper-mine", "copper-smelting", "item", 2400),
+            ("coal", "coal-mine", "oil-processing", "item", 1200),
+            ("stone", "stone-mine", "stone-smelting", "item", 900),
+            ("uranium-ore", "uranium-mine", "batch-mall", "item", 300),
+            ("iron-plate", "iron-smelting", "solids", "item", 3000),
+            ("copper-plate", "copper-smelting", "solids", "item", 1800),
+            ("steel-plate", "steel-smelting", "solids", "item", 900),
+            ("stone-brick", "stone-smelting", "solids", "item", 600),
+            ("electronic-circuit", "solids", "logistic-science", "item", 900),
+            ("advanced-circuit", "solids", "chemical-science", "item", 600),
+            ("processing-unit", "solids", "utility-science", "item", 300),
+            ("low-density-structure", "solids", "rocket", "item", 300),
+            ("crude-oil", "oil-railhead", "oil-processing", "fluid", 12000),
+            ("water", "survey", "oil-processing", "fluid", 12000),
+            ("lubricant", "oil-processing", "chemistry", "fluid", 3000),
+        )
+        flows = tuple(
+            TopologyFlow(
+                id=f"campaign-flow-{index:03d}-{material}",
+                material_kind=kind,
+                material_name=material,
+                source_id=source,
+                target_id=target,
+                rate_per_minute=float(rate),
+                logistics_modes=(
+                    ("rail", "pipe")
+                    if kind == "fluid" and source.endswith("railhead")
+                    else ("pipe", "underground-pipe")
+                    if kind == "fluid"
+                    else ("rail", "belt")
+                    if source.endswith("mine")
+                    else ("belt", "underground-belt")
+                ),
+            )
+            for index, (material, source, target, kind, rate) in enumerate(
+                flow_specs,
+                start=1,
+            )
+        )
+        return blocks, flows
+
+    def _legacy_campaign_stages(
+        self,
+        mission_id: str,
+        military_mission_id: str,
+        technologies: tuple[TechnologySpec, ...],
+        research_order: tuple[str, ...],
+        launches_for_research: int,
+        profile_hash: str,
+        catalog: dict[str, Any],
+    ) -> tuple[MissionStage, ...]:
+        stages: list[MissionStage] = []
+        rail_inserted = False
+        science_demands = self._legacy_science_demands(catalog)
+        local_mining_targets = {
+            "iron-ore": min(
+                science_demands.get("iron-ore", 3300.0),
+                3300.0,
+            ),
+            "copper-ore": min(
+                science_demands.get("copper-ore", 2100.0),
+                2100.0,
+            ),
+            "coal": science_demands.get("coal", 650.0),
+            "stone": science_demands.get("stone", 875.0),
+        }
+        target_rate_stages = {
+            "stage-036-transport-belt-supply": "transport-belt",
+            "stage-037-inserter-supply": "inserter",
+            "stage-077-electronic-circuit": "electronic-circuit",
+            "stage-085-engine-unit": "engine-unit",
+            "stage-087-advanced-circuit": "advanced-circuit",
+            "stage-096-rail": "rail",
+            "stage-097-electric-furnace": "electric-furnace",
+            "stage-098-productivity-module": "productivity-module",
+            "stage-113-low-density-structure": "low-density-structure",
+            "stage-114-flying-robot-frame": "flying-robot-frame",
+        }
+        output_rate_stages = {
+            "stage-052-capacity-mining": (
+                "coal",
+                "stone",
+            ),
+            "stage-075-chemical-smelting": (
+                "steel-plate",
+                "stone-brick",
+            ),
+            "stage-076-campaign-plate-capacity": (
+                "iron-plate",
+                "copper-plate",
+            ),
+            "stage-086-chemical-precursors": (
+                "plastic-bar",
+                "sulfur",
+            ),
+            "stage-111-sulfuric-electronics": (
+                "processing-unit",
+                "battery",
+            ),
+            "stage-112-advanced-oil-components": (
+                "electric-engine-unit",
+            ),
+        }
+        for stage in self._rocket_stages(mission_id, technologies):
+            verification = dict(stage.verification)
+            target_item = str(verification.get("target_item", ""))
+            if stage.id == "stage-052-capacity-mining":
+                verification["output_rates"] = dict(local_mining_targets)
+                stage = replace(
+                    stage,
+                    objective=(
+                        "Use the certified local patches for compact base-load "
+                        "extraction before remote rail supply comes online."
+                    ),
+                    verification=verification,
+                )
+            if target_item in {
+                "automation-science-pack",
+                "logistic-science-pack",
+                "chemical-science-pack",
+                "production-science-pack",
+                "utility-science-pack",
+            }:
+                verification["target_rate_per_minute"] = 60.0
+                if "output_rates" in verification:
+                    verification["output_rates"] = {target_item: 60.0}
+                stage = replace(
+                    stage,
+                    objective=(f"Produce and sustain 60 {target_item} per minute."),
+                    verification=verification,
+                )
+            demand_item = target_rate_stages.get(stage.id)
+            if demand_item and demand_item in science_demands:
+                demand_rate = science_demands[demand_item]
+                verification["target_rate_per_minute"] = demand_rate
+                stage = replace(
+                    stage,
+                    objective=(
+                        f"Produce {demand_rate:g} {demand_item} per minute "
+                        "for the sustained science campaign."
+                    ),
+                    verification=verification,
+                )
+            demand_outputs = output_rate_stages.get(stage.id, ())
+            if demand_outputs:
+                current_outputs = dict(verification.get("output_rates") or {})
+                changed = False
+                for item in demand_outputs:
+                    if item in science_demands:
+                        current_outputs[item] = science_demands[item]
+                        changed = True
+                if changed:
+                    verification["output_rates"] = current_outputs
+                    stage = replace(
+                        stage,
+                        objective=(
+                            "Build the catalog-derived intermediate capacity "
+                            "required to sustain every pre-space science at "
+                            "60 per minute."
+                        ),
+                        verification=verification,
+                    )
+            if str(verification.get("domain", "")) == "rocket-launch":
+                verification["minimum_launches"] = launches_for_research
+                stage = replace(
+                    stage,
+                    objective=(
+                        f"Complete {launches_for_research} launch"
+                        f"{'es' if launches_for_research != 1 else ''} "
+                        "to reserve the exact space-science research bill."
+                    ),
+                    verification=verification,
+                )
+            stages.append(stage)
+            science_items = tuple(stage.verification.get("science_items", ()))
+            if (
+                not rail_inserted
+                and str(stage.verification.get("domain", "")) == "science-labs"
+                and "logistic-science-pack" in science_items
+            ):
+                stages.append(
+                    MissionStage(
+                        id="stage-066-research-railway",
+                        mission_id=mission_id,
+                        sequence=66,
+                        kind="research",
+                        objective=(
+                            "Research the legal prerequisite closure for "
+                            "railway logistics."
+                        ),
+                        required_capabilities=("automated-rail-transportation",),
+                    )
+                )
+                rail_stage = _construction_stage(
+                    mission_id,
+                    67,
+                    "remote-resource-rail",
+                    (
+                        "Build the right-hand two-track backbone and dedicated "
+                        "long-range iron and copper services."
+                    ),
+                    "rail-deliveries",
+                )
+                stages.append(
+                    replace(
+                        rail_stage,
+                        verification={
+                            **rail_stage.verification,
+                            "output_rates": {
+                                "iron-ore": max(
+                                    0.0,
+                                    science_demands.get(
+                                        "iron-ore",
+                                        local_mining_targets["iron-ore"]
+                                        + 1800.0,
+                                    )
+                                    - local_mining_targets["iron-ore"],
+                                ),
+                                "copper-ore": max(
+                                    0.0,
+                                    science_demands.get(
+                                        "copper-ore",
+                                        local_mining_targets["copper-ore"]
+                                        + 1200.0,
+                                    )
+                                    - local_mining_targets["copper-ore"],
+                                ),
+                            },
+                            "rail_standard": ("rhd-two-track-1-4-item-1-2-fluid-v1"),
+                        },
+                    )
+                )
+                rail_inserted = True
+            if (
+                stage.id == "stage-125-utility-science-pack-labs"
+                and any(
+                    technology.name == "uranium-processing"
+                    for technology in technologies
+                )
+            ):
+                stages.append(
+                    MissionStage(
+                        id="stage-126-research-uranium-processing",
+                        mission_id=mission_id,
+                        sequence=126,
+                        kind="research",
+                        objective=(
+                            "Research the legal prerequisite closure for "
+                            "uranium processing and efficient extraction."
+                        ),
+                        required_capabilities=(
+                            "uranium-processing",
+                            "mining-productivity-3",
+                            "bulk-inserter",
+                        ),
+                    )
+                )
+                bulk_inserter_supply = _construction_stage(
+                    mission_id,
+                    127,
+                    "bulk-inserter-supply",
+                    (
+                        "Manufacture bulk inserters into registered worker "
+                        "supply for the compact uranium collector."
+                    ),
+                    "solid-assembly",
+                    target_item="bulk-inserter",
+                    target_rate=4.0,
+                )
+                stages.append(
+                    replace(
+                        bulk_inserter_supply,
+                        verification={
+                            **bulk_inserter_supply.verification,
+                            "register_supply": True,
+                            "batch_production": True,
+                        },
+                    )
+                )
+                centrifuge_supply = _construction_stage(
+                    mission_id,
+                    127,
+                    "centrifuge-supply",
+                    (
+                        "Manufacture centrifuges into registered worker supply "
+                        "for isotope processing."
+                    ),
+                    "solid-assembly",
+                    target_item="centrifuge",
+                    target_rate=9.0,
+                )
+                stages.append(
+                    replace(
+                        centrifuge_supply,
+                        verification={
+                            **centrifuge_supply.verification,
+                            "register_supply": True,
+                            "batch_production": True,
+                        },
+                    )
+                )
+                uranium_mining = _construction_stage(
+                    mission_id,
+                    128,
+                    "uranium-mining",
+                    (
+                        "Mine 450 uranium ore per minute using the managed "
+                        "sulfuric-acid contract."
+                    ),
+                    "mining",
+                )
+                stages.append(
+                    replace(
+                        uranium_mining,
+                        verification={
+                            **uranium_mining.verification,
+                            "output_rates": {"uranium-ore": 450.0},
+                        },
+                    )
+                )
+                uranium_processing = _construction_stage(
+                    mission_id,
+                    129,
+                    "uranium-processing",
+                    (
+                        "Process registered uranium ore until managed isotope "
+                        "stock reaches the catalog targets."
+                    ),
+                    "uranium-processing",
+                )
+                stages.append(
+                    replace(
+                        uranium_processing,
+                        verification={
+                            **uranium_processing.verification,
+                            "ore_rate_per_minute": 450.0,
+                            "stock_targets": {
+                                "uranium-235": 200,
+                                "uranium-238": 200,
+                            },
+                        },
+                    )
+                )
+        requires_raw_fish = any(
+            str(ingredient.get("name", "")) == "raw-fish"
+            for recipe in catalog.get("recipes", [])
+            for ingredient in recipe.get("ingredients", [])
+        )
+        if requires_raw_fish:
+            stages.append(
+                MissionStage(
+                    id="stage-199-raw-fish-gathering",
+                    mission_id=mission_id,
+                    sequence=199,
+                    kind="construction",
+                    objective=(
+                        "Gather one surveyed raw fish into an approved shore "
+                        "buffer for the legacy spidertron recipe."
+                    ),
+                    verification={
+                        "domain": "fish-gathering",
+                        "target_item": "raw-fish",
+                        "amount": 1,
+                    },
+                )
+            )
+        stages.extend(
+            (
+                MissionStage(
+                    id="stage-200-research-finite-catalog",
+                    mission_id=mission_id,
+                    sequence=200,
+                    kind="research",
+                    objective=(
+                        "Research the complete finite nonmilitary legacy "
+                        "technology closure."
+                    ),
+                    required_capabilities=research_order,
+                ),
+                MissionStage(
+                    id="stage-210-catalog-production",
+                    mission_id=mission_id,
+                    sequence=210,
+                    kind="catalog",
+                    objective=(
+                        "Run compact deterministic batch modules until every "
+                        "civilian legacy catalog stock target is verified."
+                    ),
+                    verification={
+                        "domain": "catalog-production",
+                        "catalog_profile_hash": profile_hash,
+                        "include_military": False,
+                        "batch_production": True,
+                    },
+                ),
+                MissionStage(
+                    id="stage-220-linked-military",
+                    mission_id=mission_id,
+                    sequence=220,
+                    kind="linked_mission",
+                    objective=(
+                        "Wait for the separately approved military research "
+                        "and manufacturing mission."
+                    ),
+                    verification={
+                        "linked_mission_id": military_mission_id,
+                    },
+                ),
+                _construction_stage(
+                    mission_id,
+                    230,
+                    "final-proof-launch",
+                    "Launch one final proof rocket after catalog completion.",
+                    "rocket-launch",
+                ),
+            )
+        )
+        return self._chain_stages(stages)
+
+    @staticmethod
+    def _legacy_military_stages(
+        mission_id: str,
+        technologies: tuple[TechnologySpec, ...],
+        research_order: tuple[str, ...],
+    ) -> tuple[MissionStage, ...]:
+        researched = {
+            technology.name for technology in technologies if technology.researched
+        }
+        stages: list[MissionStage] = []
+        if "military" not in researched:
+            stages.append(
+                MissionStage(
+                    id="stage-010-research-military-science",
+                    mission_id=mission_id,
+                    sequence=10,
+                    kind="research",
+                    objective="Unlock military science production.",
+                    required_capabilities=("military",),
+                )
+            )
+        stages.extend(
+            (
+                _construction_stage(
+                    mission_id,
+                    20,
+                    "military-science",
+                    "Produce and sustain 60 military science packs per minute.",
+                    "solid-assembly",
+                    target_item="military-science-pack",
+                    target_rate=60,
+                ),
+                replace(
+                    _construction_stage(
+                        mission_id,
+                        30,
+                        "military-science-labs",
+                        "Feed military science into the shared powered lab bank.",
+                        "science-labs",
+                    ),
+                    verification={
+                        "domain": "science-labs",
+                        "science_items": (
+                            "automation-science-pack",
+                            "logistic-science-pack",
+                            "military-science-pack",
+                        ),
+                    },
+                ),
+                MissionStage(
+                    id="stage-040-research-finite-military",
+                    mission_id=mission_id,
+                    sequence=40,
+                    kind="research",
+                    objective=(
+                        "Research the remaining finite military technology "
+                        "closure without deploying weapons."
+                    ),
+                    required_capabilities=tuple(
+                        name for name in research_order if name != "military"
+                    ),
+                ),
+                MissionStage(
+                    id="stage-050-military-catalog",
+                    mission_id=mission_id,
+                    sequence=50,
+                    kind="catalog",
+                    objective=(
+                        "Manufacture every military catalog target into managed "
+                        "stock without deployment."
+                    ),
+                    verification={
+                        "domain": "catalog-production",
+                        "include_military": True,
+                    },
+                ),
+            )
+        )
+        return MissionBlueprintCompiler._chain_stages(stages)
+
+    @staticmethod
+    def _chain_stages(
+        stages: Iterable[MissionStage],
+    ) -> tuple[MissionStage, ...]:
+        result: list[MissionStage] = []
+        previous = ""
+        for stage in stages:
+            result.append(
+                replace(
+                    stage,
+                    dependencies=(previous,) if previous else (),
+                )
+            )
+            previous = stage.id
+        return tuple(result)
+
+    @staticmethod
+    def _space_science_launches(
+        research_order: Iterable[str],
+        technologies: Iterable[TechnologySpec],
+    ) -> int:
+        by_name = {technology.name: technology for technology in technologies}
+        required = 0.0
+        for name in research_order:
+            technology = by_name.get(name)
+            if technology is None or technology.researched:
+                continue
+            required += technology.unit_count * float(
+                technology.science_ingredients.get(
+                    "space-science-pack",
+                    0,
+                )
+            )
+        return max(1, math.ceil(required / 1000.0))
 
     def _expansion_zone(
         self,
@@ -503,7 +1562,7 @@ class MissionBlueprintCompiler:
                 "rail": 4000,
                 "train-stop": 8,
                 "locomotive": 8,
-                "cargo-wagon": 4,
+                "cargo-wagon": 8,
                 "electric-mining-drill": 160,
                 "transport-belt": 5000,
                 "fast-inserter": 500,
@@ -522,9 +1581,7 @@ class MissionBlueprintCompiler:
         if not available_items:
             return dict(source)
         return {
-            item: count
-            for item, count in source.items()
-            if item in available_items
+            item: count for item, count in source.items() if item in available_items
         }
 
     @staticmethod
@@ -536,11 +1593,7 @@ class MissionBlueprintCompiler:
         if decision.mission_kind == "rocket_launch" and "rocket-silo" in known:
             return ["rocket-silo"]
         if decision.mission_kind == "rail_outpost":
-            return [
-                name
-                for name in RAIL_OUTPOST_TECHNOLOGIES
-                if name in known
-            ]
+            return [name for name in RAIL_OUTPOST_TECHNOLOGIES if name in known]
         normalized = decision.completion_target.replace(" ", "-")
         return [normalized] if normalized in known else []
 
@@ -601,8 +1654,7 @@ class MissionBlueprintCompiler:
         required_research = tuple(
             name
             for name in RAIL_OUTPOST_TECHNOLOGIES
-            if name in technology_by_name
-            and not technology_by_name[name].researched
+            if name in technology_by_name and not technology_by_name[name].researched
         )
         stages: list[MissionStage] = []
         dependency = ""
@@ -613,8 +1665,7 @@ class MissionBlueprintCompiler:
                 sequence=10,
                 kind="research",
                 objective=(
-                    "Research the legal prerequisites for dedicated ore "
-                    "rail service."
+                    "Research the legal prerequisites for dedicated ore rail service."
                 ),
                 required_capabilities=required_research,
             )
@@ -700,7 +1751,7 @@ class MissionBlueprintCompiler:
                 verification={
                     **mining_stage.verification,
                     "output_rates": {
-                        "iron-ore": 600.0,
+                        "iron-ore": 720.0,
                         "copper-ore": 240.0,
                         "coal": 120.0,
                         "stone": 60.0,
@@ -721,7 +1772,7 @@ class MissionBlueprintCompiler:
                 verification={
                     **smelting_stage.verification,
                     "output_rates": {
-                        "iron-plate": 600.0,
+                        "iron-plate": 720.0,
                         "copper-plate": 240.0,
                     },
                 },
@@ -756,9 +1807,34 @@ class MissionBlueprintCompiler:
                     verification={
                         **supply_stage.verification,
                         "register_supply": True,
+                        **(
+                            {"minimum_supply_count": 4000}
+                            if item == "transport-belt"
+                            else {}
+                        ),
                     },
                 )
             )
+        furnace_supply = _construction_stage(
+            mission_id,
+            39,
+            "stone-furnace-supply",
+            "Replenish stone furnaces into registered worker supply.",
+            "solid-assembly",
+            target_item="stone-furnace",
+            target_rate=12.0,
+        )
+        add(
+            replace(
+                furnace_supply,
+                verification={
+                    **furnace_supply.verification,
+                    "register_supply": True,
+                    "batch_production": True,
+                    "minimum_supply_count": 220,
+                },
+            )
+        )
         add(
             _construction_stage(
                 mission_id,
@@ -768,6 +1844,25 @@ class MissionBlueprintCompiler:
                 "solid-assembly",
                 target_item="automation-science-pack",
                 target_rate=60,
+            )
+        )
+        lab_supply = _construction_stage(
+            mission_id,
+            44,
+            "lab-supply",
+            "Replenish labs into registered worker supply.",
+            "solid-assembly",
+            target_item="lab",
+            target_rate=6.0,
+        )
+        add(
+            replace(
+                lab_supply,
+                verification={
+                    **lab_supply.verification,
+                    "register_supply": True,
+                    "batch_production": True,
+                },
             )
         )
         science_items = ["automation-science-pack"]
@@ -807,11 +1902,54 @@ class MissionBlueprintCompiler:
                         required_capabilities=("oil-gathering",),
                     )
                 )
+                oil_bootstrap_smelting = _construction_stage(
+                    mission_id,
+                    sequence + 1,
+                    "oil-bootstrap-steel",
+                    (
+                        "Produce registered steel plates for the first "
+                        "pumpjack and oil-machinery bootstrap."
+                    ),
+                    "smelting",
+                )
+                add(
+                    replace(
+                        oil_bootstrap_smelting,
+                        verification={
+                            **oil_bootstrap_smelting.verification,
+                            "output_rates": {
+                                "steel-plate": 30.0,
+                            },
+                        },
+                    )
+                )
+                pumpjack_supply = _construction_stage(
+                    mission_id,
+                    sequence + 2,
+                    "pumpjack-supply",
+                    (
+                        "Manufacture pumpjacks into registered worker supply "
+                        "before satisfying the oil-processing trigger."
+                    ),
+                    "solid-assembly",
+                    target_item="pumpjack",
+                    target_rate=3.0,
+                )
+                add(
+                    replace(
+                        pumpjack_supply,
+                        verification={
+                            **pumpjack_supply.verification,
+                            "register_supply": True,
+                            "batch_production": True,
+                        },
+                    )
+                )
                 add(
                     replace(
                         _construction_stage(
                             mission_id,
-                            sequence + 1,
+                            sequence + 3,
                             "trigger-oil-processing",
                             (
                                 "Pump the surveyed crude-oil well to satisfy "
@@ -831,15 +1969,38 @@ class MissionBlueprintCompiler:
                 )
                 add(
                     MissionStage(
-                        id="stage-072-research-chemical-science-pack",
+                        id="stage-074-research-chemical-science-pack",
                         mission_id=mission_id,
-                        sequence=sequence + 2,
+                        sequence=sequence + 4,
                         kind="research",
                         objective=(
                             "Research the remaining legal path to "
                             "chemical-science-pack."
                         ),
                         required_capabilities=(technology_name,),
+                    )
+                )
+                assembler_supply = _construction_stage(
+                    mission_id,
+                    sequence + 4,
+                    "assembling-machine-2-supply",
+                    (
+                        "Manufacture assembling machine 2 units into "
+                        "registered worker supply before the campaign "
+                        "capacity build."
+                    ),
+                    "solid-assembly",
+                    target_item="assembling-machine-2",
+                    target_rate=6.0,
+                )
+                add(
+                    replace(
+                        assembler_supply,
+                        verification={
+                            **assembler_supply.verification,
+                            "register_supply": True,
+                            "batch_production": True,
+                        },
                     )
                 )
             else:
@@ -854,6 +2015,18 @@ class MissionBlueprintCompiler:
                     )
                 )
             if technology_name == "logistic-science-pack":
+                drill_supply = _construction_stage(
+                    mission_id,
+                    sequence + 1,
+                    "electric-mining-drill-supply",
+                    (
+                        "Manufacture electric mining drills into registered "
+                        "worker supply for the capacity expansion."
+                    ),
+                    "solid-assembly",
+                    target_item="electric-mining-drill",
+                    target_rate=30.0,
+                )
                 expanded_mining = _construction_stage(
                     mission_id,
                     sequence + 2,
@@ -870,7 +2043,7 @@ class MissionBlueprintCompiler:
                         verification={
                             **expanded_mining.verification,
                             "output_rates": {
-                                "iron-ore": 1230.0,
+                                "iron-ore": 2700.0,
                                 "copper-ore": 1080.0,
                                 "coal": 600.0,
                                 "stone": 300.0,
@@ -880,7 +2053,7 @@ class MissionBlueprintCompiler:
                 )
                 expanded_plates = _construction_stage(
                     mission_id,
-                    sequence + 4,
+                    sequence + 6,
                     "capacity-smelting",
                     "Expand registered iron-plate and copper-plate capacity.",
                     "smelting",
@@ -891,12 +2064,170 @@ class MissionBlueprintCompiler:
                         verification={
                             **expanded_plates.verification,
                             "output_rates": {
-                                "iron-plate": 600.0,
-                                "copper-plate": 600.0,
+                                "iron-plate": 2700.0,
+                                "copper-plate": 900.0,
                             },
                         },
                     )
                 )
+                add(
+                    replace(
+                        drill_supply,
+                        verification={
+                            **drill_supply.verification,
+                            "register_supply": True,
+                            "batch_production": True,
+                            "minimum_supply_count": 700,
+                        },
+                    )
+                )
+                for offset, item, rate, objective in (
+                    (
+                        3,
+                        "underground-belt",
+                        60.0,
+                        (
+                            "Replenish underground belts into registered "
+                            "worker supply."
+                        ),
+                    ),
+                    (
+                        4,
+                        "long-handed-inserter",
+                        30.0,
+                        (
+                            "Replenish long-handed inserters into registered "
+                            "worker supply."
+                        ),
+                    ),
+                ):
+                    logistics_supply = _construction_stage(
+                        mission_id,
+                        sequence + offset,
+                        f"{item}-supply",
+                        objective,
+                        "solid-assembly",
+                        target_item=item,
+                        target_rate=rate,
+                    )
+                    add(
+                        replace(
+                            logistics_supply,
+                            verification={
+                                **logistics_supply.verification,
+                                "register_supply": True,
+                                "batch_production": True,
+                            },
+                        )
+                    )
+                belt_resupply = _construction_stage(
+                    mission_id,
+                    sequence + 5,
+                    "transport-belt-resupply",
+                    (
+                        "Restock transport belts for the capacity smelting and "
+                        "logistic-science districts."
+                    ),
+                    "solid-assembly",
+                    target_item="transport-belt",
+                    target_rate=300.0,
+                )
+                add(
+                    replace(
+                        belt_resupply,
+                        verification={
+                            **belt_resupply.verification,
+                            "register_supply": True,
+                            "batch_production": True,
+                            "minimum_supply_count": 7000,
+                        },
+                    )
+                )
+                rail_steel = _construction_stage(
+                    mission_id,
+                    sequence + 7,
+                    "rail-bootstrap-steel",
+                    (
+                        "Produce registered steel plates before manufacturing "
+                        "the remote-station buffer chests."
+                    ),
+                    "smelting",
+                )
+                add(
+                    replace(
+                        rail_steel,
+                        verification={
+                            **rail_steel.verification,
+                            "output_rates": {
+                                "steel-plate": 150.0,
+                            },
+                        },
+                    )
+                )
+                assembler_supply = _construction_stage(
+                    mission_id,
+                    sequence + 7,
+                    "assembling-machine-1-supply",
+                    (
+                        "Manufacture assembling machine 1 units into "
+                        "registered worker supply."
+                    ),
+                    "solid-assembly",
+                    target_item="assembling-machine-1",
+                    target_rate=12.0,
+                )
+                add(
+                    replace(
+                        assembler_supply,
+                        verification={
+                            **assembler_supply.verification,
+                            "register_supply": True,
+                            "batch_production": True,
+                        },
+                    )
+                )
+                for offset, item, rate, minimum_count, objective in (
+                    (
+                        8,
+                        "steel-chest",
+                        15.0,
+                        500,
+                        (
+                            "Manufacture steel chests into registered worker "
+                            "supply for the remote rail stations."
+                        ),
+                    ),
+                    (
+                        9,
+                        "fast-inserter",
+                        60.0,
+                        600,
+                        (
+                            "Manufacture fast inserters into registered worker "
+                            "supply for the remote rail stations."
+                        ),
+                    ),
+                ):
+                    rail_supply = _construction_stage(
+                        mission_id,
+                        sequence + offset,
+                        f"{item}-rail-supply",
+                        objective,
+                        "solid-assembly",
+                        target_item=item,
+                        target_rate=rate,
+                    )
+                    add(
+                        replace(
+                            rail_supply,
+                            verification={
+                                **rail_supply.verification,
+                                "register_supply": True,
+                                "batch_production": True,
+                                "minimum_supply_count": minimum_count,
+                            },
+                        )
+                    )
             if technology_name == "chemical-science-pack":
                 advanced_smelting = _construction_stage(
                     mission_id,
@@ -907,18 +2238,6 @@ class MissionBlueprintCompiler:
                         "engines and advanced machines."
                     ),
                     "smelting",
-                )
-                add(
-                    replace(
-                        advanced_smelting,
-                        verification={
-                            **advanced_smelting.verification,
-                            "output_rates": {
-                                "steel-plate": 75.0,
-                                "stone-brick": 60.0,
-                            },
-                        },
-                    )
                 )
                 campaign_plates = _construction_stage(
                     mission_id,
@@ -943,6 +2262,18 @@ class MissionBlueprintCompiler:
                     )
                 )
                 add(
+                    replace(
+                        advanced_smelting,
+                        verification={
+                            **advanced_smelting.verification,
+                            "output_rates": {
+                                "steel-plate": 75.0,
+                                "stone-brick": 60.0,
+                            },
+                        },
+                    )
+                )
+                add(
                     _construction_stage(
                         mission_id,
                         sequence + 7,
@@ -956,10 +2287,64 @@ class MissionBlueprintCompiler:
                         target_rate=300,
                     )
                 )
+                for offset, item, rate, objective in (
+                    (
+                        8,
+                        "medium-electric-pole",
+                        120.0,
+                        (
+                            "Replenish medium electric poles into registered "
+                            "worker supply."
+                        ),
+                    ),
+                    (
+                        9,
+                        "steel-chest",
+                        30.0,
+                        "Replenish steel chests into registered worker supply.",
+                    ),
+                    (
+                        11,
+                        "oil-refinery",
+                        1.0,
+                        "Replenish oil refineries into registered worker supply.",
+                    ),
+                    (
+                        12,
+                        "chemical-plant",
+                        4.0,
+                        "Replenish chemical plants into registered worker supply.",
+                    ),
+                    (
+                        13,
+                        "pipe",
+                        120.0,
+                        "Replenish pipes into registered worker supply.",
+                    ),
+                ):
+                    machinery_supply = _construction_stage(
+                        mission_id,
+                        sequence + offset,
+                        f"{item}-supply",
+                        objective,
+                        "solid-assembly",
+                        target_item=item,
+                        target_rate=rate,
+                    )
+                    add(
+                        replace(
+                            machinery_supply,
+                            verification={
+                                **machinery_supply.verification,
+                                "register_supply": True,
+                                "batch_production": True,
+                            },
+                        )
+                    )
                 add(
                     _construction_stage(
                         mission_id,
-                        sequence + 9,
+                        sequence + 15,
                         "engine-unit",
                         (
                             "Produce 30 engine units per minute for chemical "
@@ -972,7 +2357,7 @@ class MissionBlueprintCompiler:
                 )
                 precursor_stage = _construction_stage(
                     mission_id,
-                    sequence + 10,
+                    sequence + 16,
                     "chemical-precursors",
                     (
                         "Produce 180 plastic bars and 30 sulfur per minute from "
@@ -995,7 +2380,7 @@ class MissionBlueprintCompiler:
                 add(
                     _construction_stage(
                         mission_id,
-                        sequence + 11,
+                        sequence + 17,
                         "advanced-circuit",
                         (
                             "Produce 60 advanced circuits per minute from "
@@ -1009,7 +2394,7 @@ class MissionBlueprintCompiler:
                 add(
                     _construction_stage(
                         mission_id,
-                        sequence + 12,
+                        sequence + 18,
                         technology_name,
                         (
                             "Produce 15 chemical science packs per minute from "
@@ -1039,6 +2424,9 @@ class MissionBlueprintCompiler:
                             "output_rates": {
                                 "processing-unit": 20.0,
                                 "battery": 8.0,
+                            },
+                            "fluid_output_rates": {
+                                "sulfuric-acid": 4500.0,
                             },
                         },
                     )
@@ -1108,6 +2496,45 @@ class MissionBlueprintCompiler:
                     else "advanced-assembly"
                 )
                 if technology_name == "production-science-pack":
+                    for offset, item, rate, objective in (
+                        (
+                            1,
+                            "offshore-pump",
+                            3.0,
+                            (
+                                "Replenish offshore pumps into registered "
+                                "worker supply."
+                            ),
+                        ),
+                        (
+                            2,
+                            "pipe-to-ground",
+                            30.0,
+                            (
+                                "Replenish underground pipes into registered "
+                                "worker supply."
+                            ),
+                        ),
+                    ):
+                        fluid_supply = _construction_stage(
+                            mission_id,
+                            sequence + offset,
+                            f"{item}-supply",
+                            objective,
+                            "solid-assembly",
+                            target_item=item,
+                            target_rate=rate,
+                        )
+                        add(
+                            replace(
+                                fluid_supply,
+                                verification={
+                                    **fluid_supply.verification,
+                                    "register_supply": True,
+                                    "batch_production": True,
+                                },
+                            )
+                        )
                     advanced_smelting = _construction_stage(
                         mission_id,
                         sequence + 5,
@@ -1183,11 +2610,16 @@ class MissionBlueprintCompiler:
                     )
                 )
             science_items.append(technology_name)
+            lab_sequence = (
+                sequence + 19
+                if technology_name == "chemical-science-pack"
+                else sequence + 15
+            )
             add(
                 replace(
                     _construction_stage(
                         mission_id,
-                        sequence + 15,
+                        lab_sequence,
                         f"{technology_name}-labs",
                         (
                             "Feed all currently required science packs into a "
@@ -1201,6 +2633,25 @@ class MissionBlueprintCompiler:
                     },
                 )
             )
+            if (
+                technology_name == "logistic-science-pack"
+                and "electric-energy-distribution-1" in technology_names
+            ):
+                add(
+                    MissionStage(
+                        id="stage-068-research-electric-distribution",
+                        mission_id=mission_id,
+                        sequence=68,
+                        kind="research",
+                        objective=(
+                            "Research medium-pole distribution for campaign "
+                            "construction replenishment."
+                        ),
+                        required_capabilities=(
+                            "electric-energy-distribution-1",
+                        ),
+                    )
+                )
 
         if "rocket-silo" in technology_names:
             add(
@@ -1377,8 +2828,7 @@ class SolidAssemblyCapabilityPlanner:
         deficient = [
             target.item
             for target in targets
-            if float(measured.get(target.item, 0))
-            < target.minimum_rate_per_minute
+            if float(measured.get(target.item, 0)) < target.minimum_rate_per_minute
         ]
         return {"ok": not deficient, "deficient_items": deficient}
 
@@ -1419,32 +2869,38 @@ class SolidAssemblyCapabilityPlanner:
         top = float(bounds.get("left_top_y", player_y - 128))
         right = float(bounds.get("right_bottom_x", player_x + 384))
         bottom = float(bounds.get("right_bottom_y", player_y + 128))
+        context_center = context.get("center")
+        context_radius = float(context.get("radius", 0) or 0)
+        if isinstance(context_center, dict) and context_radius > 0:
+            surveyed = Position.from_dict(context_center)
+            left = max(left, surveyed.x - context_radius)
+            top = max(top, surveyed.y - context_radius)
+            right = min(right, surveyed.x + context_radius)
+            bottom = min(bottom, surveyed.y + context_radius)
+            if right <= left or bottom <= top:
+                raise MissionStrategyRequired(
+                    "the surveyed construction area does not overlap the "
+                    "approved mission zone"
+                )
         endpoints = tuple(
-            InputEndpoint.from_dict(value)
+            endpoint
             for value in self.snapshot.input_endpoints
-            if str(value.get("force", "")) == self.mission.spec.force
-            and str(value.get("surface", "")) == sketch.surfaces[0]
+            for endpoint in (
+                value
+                if isinstance(value, InputEndpoint)
+                else InputEndpoint.from_dict(value),
+            )
+            if endpoint.force == self.mission.spec.force
+            and endpoint.surface == sketch.surfaces[0]
         )
         terminals = {endpoint.item for endpoint in endpoints}
-        requirements_builder = getattr(
-            self.planner,
-            "_external_requirements",
-            None,
-        )
-        requirements = (
-            requirements_builder(
-                self.catalog,
-                target,
-                target_rate,
-                terminal_items=terminals,
-            )
-            if callable(requirements_builder)
-            else {item: 1.0 for item in terminals}
+        requirements = self._item_source_requirements(
+            target,
+            target_rate,
+            terminals,
         )
         relevant_endpoints = tuple(
-            endpoint
-            for endpoint in endpoints
-            if endpoint.item in requirements
+            endpoint for endpoint in endpoints if endpoint.item in requirements
         )
         if not relevant_endpoints:
             relevant_endpoints = endpoints
@@ -1480,6 +2936,7 @@ class SolidAssemblyCapabilityPlanner:
             }
             for tile_x, tile_y in sorted(_site_water_tiles(context))
         ]
+        resource_blockers = _resource_patch_blockers(context)
         goal = GoalSpec(
             id=f"{self.mission.spec.id}-{self.stage.id}-goal",
             text=self.stage.objective,
@@ -1499,6 +2956,7 @@ class SolidAssemblyCapabilityPlanner:
                         *context.get("blockers", []),
                         *context.get("power_poles", []),
                         *water_blockers,
+                        *resource_blockers,
                     )
                 ),
                 "construction_bounds": {
@@ -1531,30 +2989,133 @@ class SolidAssemblyCapabilityPlanner:
         self._compiled[sketch.id] = plan
         return plan
 
-    def _compile_goal(self, goal: GoalSpec) -> PlanRevision:
-        return self.planner.plan(
-            goal,
-            self.snapshot,
-            catalog=self.catalog,
+    def _item_source_requirements(
+        self,
+        target: str,
+        target_rate: float,
+        terminals: set[str],
+    ) -> dict[str, float]:
+        requirements_builder = getattr(
+            self.planner,
+            "_external_requirements",
+            None,
         )
+        if not callable(requirements_builder):
+            return {item: 1.0 for item in terminals}
+        return requirements_builder(
+            self.catalog,
+            target,
+            target_rate,
+            terminal_items=terminals,
+        )
+
+    def _compile_goal(self, goal: GoalSpec) -> PlanRevision:
+        catalog = self.catalog
+        if goal.target_item in {
+            "assembling-machine-2",
+            "assembling-machine-3",
+        }:
+            target_machine = catalog.machines.get(goal.target_item)
+            if target_machine is not None and target_machine.available:
+                catalog = replace(
+                    catalog,
+                    machines={
+                        **catalog.machines,
+                        goal.target_item: replace(
+                            target_machine,
+                            available=False,
+                        ),
+                    },
+                )
+        supplies = self._construction_supply_counts(goal.surface)
+        previous_plan: PlanRevision | None = None
+        while True:
+            try:
+                plan = self.planner.plan(
+                    goal,
+                    self.snapshot,
+                    catalog=catalog,
+                )
+            except ValueError:
+                if previous_plan is not None:
+                    return previous_plan
+                raise
+            machine_by_item = {
+                (machine.item or name): name
+                for name, machine in self.catalog.machines.items()
+            }
+            unavailable_selection = any(
+                required > 0
+                and item in machine_by_item
+                and not catalog.machines[machine_by_item[item]].available
+                for item, required in plan.required_items.items()
+                if item in machine_by_item
+                and machine_by_item[item] in catalog.machines
+            )
+            if unavailable_selection:
+                return previous_plan or plan
+            shortages = sorted(
+                (
+                    catalog.machines[machine_by_item[item]]
+                    for item, required in plan.required_items.items()
+                    if item in machine_by_item
+                    and machine_by_item[item] in catalog.machines
+                    and catalog.machines[machine_by_item[item]].available
+                    and required > supplies.get(item, 0)
+                ),
+                key=lambda machine: (
+                    -machine.crafting_speed,
+                    machine.name,
+                ),
+            )
+            if not shortages:
+                return plan
+            selected = shortages[0]
+            stocked_alternative = any(
+                machine.available
+                and machine.name != selected.name
+                and supplies.get(machine.item or machine.name, 0) > 0
+                for machine in catalog.machines.values()
+            )
+            if not stocked_alternative:
+                return plan
+            previous_plan = plan
+            catalog = replace(
+                catalog,
+                machines={
+                    **catalog.machines,
+                    selected.name: replace(selected, available=False),
+                },
+            )
+
+    def _construction_supply_counts(self, surface: str) -> Counter[str]:
+        supplies: Counter[str] = Counter()
+        for chest in self.snapshot.supply_chests.get(
+            self.mission.spec.force,
+            [],
+        ):
+            if str(chest.get("surface", "")) != surface:
+                continue
+            supplies.update(
+                {
+                    str(item): int(count)
+                    for item, count in (chest.get("inventory") or {}).items()
+                }
+            )
+        return supplies
 
     @staticmethod
     def _target(sketch: PlanSketch) -> str:
-        explicit = str(
-            sketch.strategy_preferences.get("target_item", "")
-        )
+        explicit = str(sketch.strategy_preferences.get("target_item", ""))
         if explicit:
             return explicit
         source_blocks = {
-            flow.source_id
-            for flow in sketch.topology_flows
-            if flow.source_id
+            flow.source_id for flow in sketch.topology_flows if flow.source_id
         }
         candidates = [
             block
             for block in sketch.topology_blocks
-            if block.id not in source_blocks
-            and (block.target_item or block.recipe)
+            if block.id not in source_blocks and (block.target_item or block.recipe)
         ]
         if not candidates:
             candidates = [
@@ -1572,9 +3133,15 @@ class SolidAssemblyCapabilityPlanner:
         plan: PlanRevision,
         target_item: str,
         target_rate: float,
+        *,
+        final_recipe: str = "",
+        chest_indexes: tuple[int, ...] = (),
     ) -> PlanRevision:
+        final_recipe = final_recipe or target_item
         final_blocks = [
-            block for block in plan.production_blocks if block.recipe == target_item
+            block
+            for block in plan.production_blocks
+            if block.recipe == final_recipe
         ]
         if not final_blocks:
             return plan
@@ -1590,38 +3157,131 @@ class SolidAssemblyCapabilityPlanner:
                 self.catalog.entities.get(str(action.payload.get("entity", "")))
                 is not None
             )
-            and self.catalog.entities[
-                str(action.payload.get("entity", ""))
-            ].type
+            and self.catalog.entities[str(action.payload.get("entity", ""))].type
             in {"container", "logistic-container", "linked-container"}
         ]
-        if not chest_actions:
+        ordered_chests = sorted(
+            chest_actions,
+            key=lambda action: (
+                float(action.payload["position"]["y"]),
+                float(action.payload["position"]["x"]),
+                action.id,
+            ),
+        )
+        if chest_indexes:
+            selected = set(chest_indexes)
+            ordered_chests = [
+                action
+                for index, action in enumerate(ordered_chests, start=1)
+                if index in selected
+            ]
+        if not ordered_chests:
             raise MissionStrategyRequired(
                 f"the {target_item} compiler produced no registerable output buffers"
             )
-        per_chest_rate = target_rate / len(chest_actions)
+        per_chest_rate = target_rate / len(ordered_chests)
         actions = list(plan.actions)
         contracts: list[dict[str, Any]] = []
-        batch_production = bool(
-            self.stage.verification.get("batch_production", False)
+        action_by_id = {action.id: action for action in actions}
+        reserved_egress: set[tuple[int, int]] = set()
+        blocked_egress = {
+            _position_tile(
+                Position.from_dict(action.payload.get("position"))
+            )
+            for action in actions
+            if action.type == "build" and action.payload.get("position")
+        }
+        blocked_egress.update(
+            _site_blocked_tiles(self.snapshot.site_context or {})
         )
-        for index, chest_action in enumerate(
-            sorted(
-                chest_actions,
-                key=lambda action: (
-                    float(action.payload["position"]["y"]),
-                    float(action.payload["position"]["x"]),
-                    action.id,
-                ),
-            ),
-            start=1,
-        ):
+        blocked_egress.update(
+            _site_water_tiles(self.snapshot.site_context or {})
+        )
+        batch_production = bool(self.stage.verification.get("batch_production", False))
+        for index, chest_action in enumerate(ordered_chests, start=1):
             endpoint_id = (
                 f"fc-mission-input-{self.mission.spec.id}-"
                 f"{self.stage.id}-{target_item}-{index:02d}"
             )
             action_id = f"register-{target_item}-{index:02d}"
             position = dict(chest_action.payload["position"])
+            chest_position = Position.from_dict(position)
+            preferred_vectors: list[tuple[int, int, int]] = []
+            for dependency_id in chest_action.depends_on:
+                dependency = action_by_id.get(dependency_id)
+                if dependency is None or not dependency.payload.get("position"):
+                    continue
+                dependency_entity = self.catalog.entities.get(
+                    str(dependency.payload.get("entity", ""))
+                )
+                if dependency_entity is None or dependency_entity.type != "inserter":
+                    continue
+                dependency_position = Position.from_dict(
+                    dependency.payload["position"]
+                )
+                delta_x = round(chest_position.x - dependency_position.x)
+                delta_y = round(chest_position.y - dependency_position.y)
+                if abs(delta_x) + abs(delta_y) != 1:
+                    continue
+                preferred_vectors.append(
+                    (
+                        delta_x,
+                        delta_y,
+                        (
+                            Direction.EAST
+                            if delta_x > 0
+                            else Direction.WEST
+                            if delta_x < 0
+                            else Direction.SOUTH
+                            if delta_y > 0
+                            else Direction.NORTH
+                        ),
+                    )
+                )
+            preferred_vectors.extend(
+                (
+                    (1, 0, Direction.EAST),
+                    (0, 1, Direction.SOUTH),
+                    (-1, 0, Direction.WEST),
+                    (0, -1, Direction.NORTH),
+                )
+            )
+            egress_contract: dict[str, Any] | None = None
+            seen_vectors: set[tuple[int, int]] = set()
+            for delta_x, delta_y, direction in preferred_vectors:
+                vector = (delta_x, delta_y)
+                if vector in seen_vectors:
+                    continue
+                seen_vectors.add(vector)
+                inserter_position = chest_position.offset(delta_x, delta_y)
+                belt_position = chest_position.offset(
+                    delta_x * 2,
+                    delta_y * 2,
+                )
+                egress_tiles = {
+                    _position_tile(
+                        chest_position.offset(
+                            delta_x * distance,
+                            delta_y * distance,
+                        )
+                    )
+                    for distance in range(1, 7)
+                }
+                if egress_tiles & (blocked_egress | reserved_egress):
+                    continue
+                reserved_egress.update(egress_tiles)
+                egress_contract = {
+                    "egress_direction": direction,
+                    "egress_inserter_position": inserter_position.to_dict(),
+                    "egress_belt_position": belt_position.to_dict(),
+                }
+                break
+            if egress_contract is None and not batch_production:
+                raise MissionStrategyRequired(
+                    f"the {target_item} output buffer at "
+                    f"{chest_position.x},{chest_position.y} has no reserved "
+                    "extraction corridor"
+                )
             supply_dependency = chest_action.id
             if not batch_production:
                 actions.append(
@@ -1636,9 +3296,8 @@ class SolidAssemblyCapabilityPlanner:
                             "rate_per_minute": per_chest_rate,
                             "position": position,
                             "owner_player": self.mission.spec.owner_player,
-                            "block_id": str(
-                                chest_action.payload.get("block_id", "")
-                            ),
+                            "block_id": str(chest_action.payload.get("block_id", "")),
+                            **egress_contract,
                         },
                         depends_on=(chest_action.id,),
                         idempotency_key=(
@@ -1647,13 +3306,10 @@ class SolidAssemblyCapabilityPlanner:
                     )
                 )
                 supply_dependency = action_id
-            if (
-                target_item == "rocket-silo"
-                or bool(
-                    self.stage.verification.get(
-                        "register_supply",
-                        False,
-                    )
+            if target_item == "rocket-silo" or bool(
+                self.stage.verification.get(
+                    "register_supply",
+                    False,
                 )
             ):
                 supply_action_id = f"register-supply-{target_item}-{index:02d}"
@@ -1667,14 +3323,11 @@ class SolidAssemblyCapabilityPlanner:
                             "entity": str(chest_action.payload["entity"]),
                             "position": position,
                             "owner_player": self.mission.spec.owner_player,
-                            "block_id": str(
-                                chest_action.payload.get("block_id", "")
-                            ),
+                            "block_id": str(chest_action.payload.get("block_id", "")),
                         },
                         depends_on=(supply_dependency,),
                         idempotency_key=(
-                            f"{self.mission.spec.id}:{self.stage.id}:"
-                            f"{supply_action_id}"
+                            f"{self.mission.spec.id}:{self.stage.id}:{supply_action_id}"
                         ),
                     )
                 )
@@ -1685,6 +3338,7 @@ class SolidAssemblyCapabilityPlanner:
                         "item": target_item,
                         "rate_per_minute": per_chest_rate,
                         "position": position,
+                        **egress_contract,
                     }
                 )
         verification = plan.verification or VerificationSpec(
@@ -1692,13 +3346,42 @@ class SolidAssemblyCapabilityPlanner:
             target_rate,
             target_rate * 0.9,
         )
+        minimum_supply_count = max(
+            0,
+            int(self.stage.verification.get("minimum_supply_count", 0)),
+        )
+        deadline_ticks = verification.deadline_ticks
+        if minimum_supply_count > 0:
+            minimum_rate = max(target_rate * 0.9, 0.1)
+            stock_ticks = math.ceil(
+                minimum_supply_count / minimum_rate * 3600
+            )
+            deadline_ticks = max(
+                deadline_ticks,
+                verification.warmup_ticks
+                + verification.window_ticks
+                + stock_ticks
+                + 3600,
+            )
         verification = replace(
             verification,
             domain="production-outputs",
+            deadline_ticks=deadline_ticks,
             contracts={
                 **verification.contracts,
-                "endpoints": contracts,
+                "endpoints": [
+                    *verification.contracts.get("endpoints", []),
+                    *contracts,
+                ],
                 "pause_and_release_inputs_on_complete": batch_production,
+                **(
+                    {
+                        "supply_item": target_item,
+                        "minimum_supply_count": minimum_supply_count,
+                    }
+                    if minimum_supply_count > 0
+                    else {}
+                ),
             },
         )
         return replace(
@@ -1714,6 +3397,409 @@ class SolidAssemblyCapabilityPlanner:
             ),
             verification=verification,
         )
+
+
+class UraniumProcessingCapabilityPlanner:
+    """Compile probabilistic uranium processing into verified isotope stock."""
+
+    id = "nauvis-uranium-processing-v1"
+    ore_rate_per_minute = 450.0
+    u235_probability = 0.007
+    u238_probability = 0.993
+
+    def __init__(
+        self,
+        mission: MissionState,
+        stage: MissionStage,
+        snapshot: WorldSnapshot,
+        catalog: PrototypeCatalog,
+        planner: ProceduralPlanner,
+    ):
+        self.mission = mission
+        self.stage = stage
+        self.snapshot = snapshot
+        self.catalog = catalog
+        self.planner = planner
+        self._compiled: dict[str, PlanRevision] = {}
+
+    def supports(
+        self,
+        sketch: PlanSketch,
+        capabilities: CapabilitySnapshot,
+    ) -> tuple[bool, tuple[str, ...]]:
+        domain = str(sketch.strategy_preferences.get("domain", ""))
+        if domain != "uranium-processing":
+            return False, (
+                f"domain {domain or 'unspecified'} is not uranium processing",
+            )
+        reasons: list[str] = []
+        if sketch.surfaces != ("nauvis",):
+            reasons.append("the uranium-processing compiler supports Nauvis only")
+        recipe = self.catalog.recipes.get("uranium-processing")
+        if (
+            recipe is None
+            or not recipe.enabled
+            or "uranium-processing" not in capabilities.recipes
+        ):
+            reasons.append("uranium-processing is not currently unlocked")
+        machine = self.catalog.machines.get("centrifuge")
+        if (
+            machine is None
+            or not machine.available
+            or "centrifuge" not in capabilities.machines
+            or "centrifuge" not in capabilities.entities
+        ):
+            reasons.append("centrifuge is not currently available")
+        for entity in (
+            "transport-belt",
+            "fast-inserter",
+            "steel-chest",
+        ):
+            if entity not in capabilities.entities:
+                reasons.append(f"{entity} is not currently placeable")
+        if not MiningCapabilityPlanner._pole_name(capabilities):
+            reasons.append("no currently placeable electric pole is available")
+        if not (self.snapshot.site_context or {}).get("power_poles"):
+            reasons.append("uranium processing has no existing power anchor")
+        try:
+            ProceduralPlanner._allocate_inputs(
+                self._ore_endpoints(),
+                {"uranium-ore": self._ore_rate()},
+            )
+        except MissingInputError as exc:
+            reasons.append(str(exc))
+        return not reasons, tuple(dict.fromkeys(reasons))
+
+    def quote(
+        self,
+        sketch: PlanSketch,
+        capabilities: CapabilitySnapshot,
+    ) -> StrategyCandidate:
+        plan = self._plan(sketch, capabilities)
+        return StrategyCandidate(
+            id=f"{sketch.id}:{self.id}",
+            planner_id=self.id,
+            sketch_id=sketch.id,
+            supported=True,
+            material_quote=dict(plan.required_items),
+            power_kw=float(plan.mission_quote.get("power_kw", 0)),
+            area_tiles=_preview_area(plan),
+            throughput_headroom=1.0,
+            risk=plan.risk,
+            score=860.0 - len(plan.actions) / 1000.0,
+        )
+
+    def compile(
+        self,
+        sketch: PlanSketch,
+        capabilities: CapabilitySnapshot,
+    ) -> PlanRevision:
+        return self._plan(sketch, capabilities)
+
+    def verify(
+        self,
+        plan: PlanRevision,
+        observation: dict[str, Any],
+    ) -> dict[str, Any]:
+        targets = (
+            plan.verification.contracts.get("stock_targets", {})
+            if plan.verification
+            else {}
+        )
+        stock = observation.get("stock_counts", {})
+        missing = {
+            item: max(0, int(amount) - int(stock.get(item, 0)))
+            for item, amount in targets.items()
+            if int(stock.get(item, 0)) < int(amount)
+        }
+        return {"ok": not missing, "missing": missing}
+
+    def _plan(
+        self,
+        sketch: PlanSketch,
+        capabilities: CapabilitySnapshot,
+    ) -> PlanRevision:
+        cached = self._compiled.get(sketch.id)
+        if cached is not None:
+            return cached
+        recipe = self.catalog.recipes.get("uranium-processing")
+        if recipe is None:
+            raise MissionStrategyRequired("uranium-processing recipe is unavailable")
+        u235_product = next(
+            (
+                product
+                for product in recipe.products
+                if product.name == "uranium-235" and product.type == "item"
+            ),
+            None,
+        )
+        if u235_product is None:
+            raise MissionStrategyRequired(
+                "uranium-processing has no uranium-235 product"
+            )
+        ore_rate = self._ore_rate()
+        ore_per_craft = next(
+            (
+                ingredient.amount
+                for ingredient in recipe.ingredients
+                if ingredient.name == "uranium-ore"
+                and ingredient.type == "item"
+            ),
+            0.0,
+        )
+        if ore_per_craft <= 0:
+            raise MissionStrategyRequired(
+                "uranium-processing has no uranium-ore ingredient"
+            )
+        roll_rate = ore_rate / ore_per_craft
+        synthetic_recipe = replace(
+            recipe,
+            products=(
+                replace(
+                    u235_product,
+                    amount=1.0,
+                    probability=1.0,
+                ),
+            ),
+        )
+        synthetic_catalog = replace(
+            self.catalog,
+            recipes={
+                **self.catalog.recipes,
+                "uranium-processing": synthetic_recipe,
+            },
+        )
+        planner_stage = replace(
+            self.stage,
+            verification={
+                "domain": "solid-assembly",
+                "target_item": "uranium-235",
+                "target_rate_per_minute": roll_rate,
+            },
+        )
+        adapter = SolidAssemblyCapabilityPlanner(
+            self.mission,
+            planner_stage,
+            self.snapshot,
+            synthetic_catalog,
+            self.planner,
+        )
+        adapter_sketch = replace(
+            sketch,
+            strategy_preferences={
+                **sketch.strategy_preferences,
+                "domain": "solid-assembly",
+                "target_item": "uranium-235",
+                "target_rate_per_minute": roll_rate,
+            },
+        )
+        plan = adapter._plan(adapter_sketch, capabilities)
+        final_blocks = [
+            block
+            for block in plan.production_blocks
+            if block.recipe == "uranium-processing"
+        ]
+        final_action_ids = {
+            action_id
+            for block in final_blocks
+            for action_id in block.action_ids
+        }
+        chest_actions = sorted(
+            (
+                action
+                for action in plan.actions
+                if action.id in final_action_ids
+                and action.type == "build"
+                and synthetic_catalog.entities.get(
+                    str(action.payload.get("entity", ""))
+                )
+                is not None
+                and synthetic_catalog.entities[
+                    str(action.payload.get("entity", ""))
+                ].type
+                in {"container", "logistic-container", "linked-container"}
+            ),
+            key=lambda action: (
+                float(action.payload["position"]["y"]),
+                float(action.payload["position"]["x"]),
+                action.id,
+            ),
+        )
+        if len(chest_actions) < 2:
+            raise MissionStrategyRequired(
+                "uranium processing needs at least two managed isotope buffers"
+            )
+        split = math.ceil(len(chest_actions) / 2)
+        u235_rate = roll_rate * self.u235_probability
+        u238_rate = roll_rate * self.u238_probability
+        plan = adapter._register_output_contracts(
+            plan,
+            "uranium-235",
+            u235_rate * split / len(chest_actions),
+            final_recipe="uranium-processing",
+            chest_indexes=tuple(range(1, split + 1)),
+        )
+        plan = adapter._register_output_contracts(
+            plan,
+            "uranium-238",
+            u238_rate * (len(chest_actions) - split) / len(chest_actions),
+            final_recipe="uranium-processing",
+            chest_indexes=tuple(range(split + 1, len(chest_actions) + 1)),
+        )
+        stock_targets, catalog_targets = self._stock_targets()
+        stock_buffers = [
+            {
+                "entity": str(action.payload["entity"]),
+                "position": dict(action.payload["position"]),
+            }
+            for action in chest_actions
+        ]
+        endpoint_contracts = list(
+            (plan.verification.contracts if plan.verification else {}).get(
+                "endpoints",
+                [],
+            )
+        )
+        deadline_ticks = max(
+            21600,
+            math.ceil(
+                stock_targets["uranium-235"]
+                / max(u235_rate, 1e-9)
+                * 3600
+                * 1.25
+            ),
+        )
+        verification = VerificationSpec(
+            "",
+            0,
+            0,
+            warmup_ticks=0,
+            window_ticks=0,
+            deadline_ticks=deadline_ticks,
+            domain="uranium-processing-stock",
+            contracts={
+                "endpoints": endpoint_contracts,
+                "stock_buffers": stock_buffers,
+                "stock_targets": stock_targets,
+            },
+        )
+        quote = {
+            **plan.mission_quote,
+            "materials": dict(plan.required_items),
+            "power_kw": float(
+                plan.expected_metrics.get("estimated_power_kw", 0)
+            ),
+            "ore_rate_per_minute": ore_rate,
+            "isotope_rates": {
+                "uranium-235": u235_rate,
+                "uranium-238": u238_rate,
+            },
+            "prestock_catalog_targets": [
+                {
+                    "item": item,
+                    "amount": amount,
+                    "catalog_targets": list(catalog_targets.get(item, ())),
+                    "buffers": stock_buffers,
+                }
+                for item, amount in sorted(stock_targets.items())
+            ],
+        }
+        plan = replace(
+            plan,
+            plan_id=f"fc-plan-{self.mission.spec.id}-{self.stage.id}",
+            title=self.stage.objective,
+            summary=(
+                "Nine deterministic centrifuge cells process registered uranium "
+                "ore while authoritative mixed buffers accumulate both isotopes."
+            ),
+            acceptance_criteria=(
+                "Every centrifuge runs the currently unlocked uranium-processing recipe.",
+                "Managed buffers contain at least 200 uranium-235 and 200 uranium-238.",
+                "Filtered registered endpoints expose both isotopes to later recipes.",
+            ),
+            expected_metrics={
+                "uranium-235-stock": float(stock_targets["uranium-235"]),
+                "uranium-238-stock": float(stock_targets["uranium-238"]),
+                "uranium-ore": ore_rate,
+                "estimated_power_kw": float(
+                    plan.expected_metrics.get("estimated_power_kw", 0)
+                ),
+            },
+            planner_version=self.id,
+            verification=verification,
+            revision_schema=max(4, plan.revision_schema),
+            mission_id=self.mission.spec.id,
+            mission_stage_id=self.stage.id,
+            mission_envelope_hash=self.mission.envelope.envelope_hash,
+            mission_quote=quote,
+        )
+        self._compiled[sketch.id] = plan
+        return plan
+
+    def _ore_rate(self) -> float:
+        return max(
+            1.0,
+            float(
+                self.stage.verification.get(
+                    "ore_rate_per_minute",
+                    self.ore_rate_per_minute,
+                )
+            ),
+        )
+
+    def _ore_endpoints(self) -> tuple[InputEndpoint, ...]:
+        return tuple(
+            sorted(
+                (
+                    endpoint
+                    for endpoint in (
+                        value
+                        if isinstance(value, InputEndpoint)
+                        else InputEndpoint.from_dict(value)
+                        for value in self.snapshot.input_endpoints
+                    )
+                    if endpoint.item == "uranium-ore"
+                    and endpoint.force == self.mission.spec.force
+                    and endpoint.surface == "nauvis"
+                    and endpoint.owner_player == self.mission.spec.owner_player
+                    and endpoint.unit_number > 0
+                ),
+                key=lambda endpoint: (
+                    endpoint.position.y,
+                    endpoint.position.x,
+                    endpoint.id,
+                ),
+            )
+        )
+
+    def _stock_targets(
+        self,
+    ) -> tuple[dict[str, int], dict[str, tuple[str, ...]]]:
+        stock_targets = {
+            "uranium-235": 200,
+            "uranium-238": 200,
+        }
+        catalog_targets: dict[str, tuple[str, ...]] = {}
+        ledger = self.mission.catalog_ledger
+        if ledger is not None:
+            for item in tuple(stock_targets):
+                matching = [
+                    target
+                    for target in ledger.targets
+                    if target.item == item
+                ]
+                if matching:
+                    stock_targets[item] = max(
+                        target.stock_amount for target in matching
+                    )
+                    catalog_targets[item] = tuple(
+                        sorted(
+                            target.catalog_id
+                            for target in matching
+                            if target.catalog_id
+                        )
+                    )
+        return stock_targets, catalog_targets
 
 
 class RocketLaunchCapabilityPlanner:
@@ -1841,29 +3927,45 @@ class RocketLaunchCapabilityPlanner:
                 "no force-owned rocket silo exists inside the approved mission zone"
             )
         position = Position.from_dict(silo.get("position"))
-        action_id = "launch-rocket-0001"
-        action = PlanAction(
-            action_id,
-            "launch_rocket",
-            "Launch one rocket from the approved silo.",
-            {
-                "entity": "rocket-silo",
-                "unit_number": int(silo.get("unit_number", 0)),
-                "position": position.to_dict(),
-                "owner_player": self.mission.spec.owner_player,
-                "block_id": "rocket-launch",
-                "role": "mission-launch",
-            },
-            risk=RiskLevel.MEDIUM,
-            preconditions=(
-                "approved_revision",
-                "approved_mission_grant",
-                "approved_silo_identity",
-            ),
-            idempotency_key=(
-                f"{self.mission.spec.id}:{self.stage.id}:{action_id}"
-            ),
+        launch_count = max(
+            1,
+            int(self.stage.verification.get("minimum_launches", 1)),
         )
+        actions: list[PlanAction] = []
+        previous_action = ""
+        for index in range(1, launch_count + 1):
+            action_id = f"launch-rocket-{index:04d}"
+            actions.append(
+                PlanAction(
+                    action_id,
+                    "launch_rocket",
+                    (
+                        f"Launch rocket {index} of {launch_count} from the "
+                        "approved silo."
+                    ),
+                    {
+                        "entity": "rocket-silo",
+                        "unit_number": int(silo.get("unit_number", 0)),
+                        "position": position.to_dict(),
+                        "owner_player": self.mission.spec.owner_player,
+                        "block_id": "rocket-launch",
+                        "role": "mission-launch",
+                        "launch_index": index,
+                        "launch_count": launch_count,
+                    },
+                    risk=RiskLevel.MEDIUM,
+                    preconditions=(
+                        "approved_revision",
+                        "approved_mission_grant",
+                        "approved_silo_identity",
+                    ),
+                    depends_on=((previous_action,) if previous_action else ()),
+                    idempotency_key=(
+                        f"{self.mission.spec.id}:{self.stage.id}:{action_id}"
+                    ),
+                )
+            )
+            previous_action = action_id
         goal = GoalSpec(
             id=f"{self.mission.spec.id}-{self.stage.id}-goal",
             text=self.stage.objective,
@@ -1878,24 +3980,29 @@ class RocketLaunchCapabilityPlanner:
             goal=goal,
             title=self.stage.objective,
             summary=(
-                "One physical companion worker will order exactly one launch "
-                "from the approved live rocket silo."
+                f"One physical companion worker will order exactly "
+                f"{launch_count} launch"
+                f"{'es' if launch_count != 1 else ''} from the approved live "
+                "rocket silo, waiting for each rocket to become ready."
             ),
-            actions=(action,),
+            actions=tuple(actions),
             required_items={},
             acceptance_criteria=(
                 "The approved silo accepts one launch order.",
-                "The force rocket-launch statistic increases by at least one.",
+                (
+                    "The force rocket-launch statistic increases by at least "
+                    f"{launch_count}."
+                ),
             ),
             risk=RiskAssessment(
                 RiskLevel.MEDIUM,
-                ("Consumes one completed rocket.",),
+                (f"Consumes {launch_count} completed rockets.",),
             ),
             anchor=position,
             planner_version=self.id,
             work_packages=tuple(
                 _make_work_packages(
-                    [action],
+                    actions,
                     self.catalog,
                     self._owner_position(),
                     package_count=1,
@@ -1912,7 +4019,7 @@ class RocketLaunchCapabilityPlanner:
                 contracts={
                     "silo_unit_number": int(silo.get("unit_number", 0)),
                     "silo_position": position.to_dict(),
-                    "minimum_launches": 1,
+                    "minimum_launches": launch_count,
                 },
             ),
             revision_schema=3,
@@ -1929,9 +4036,7 @@ class RocketLaunchCapabilityPlanner:
         return plan
 
 
-class GenericProductionCapabilityPlanner(
-    SolidAssemblyCapabilityPlanner
-):
+class GenericProductionCapabilityPlanner(SolidAssemblyCapabilityPlanner):
     id = GenericProductionCompiler.id
 
     def __init__(
@@ -1959,9 +4064,7 @@ class GenericProductionCapabilityPlanner(
         capabilities: CapabilitySnapshot,
     ) -> tuple[bool, tuple[str, ...]]:
         reasons: list[str] = []
-        domain = str(
-            sketch.strategy_preferences.get("domain", "")
-        )
+        domain = str(sketch.strategy_preferences.get("domain", ""))
         if domain not in {
             "generic-production",
             GenericProductionCompiler.id,
@@ -1970,18 +4073,12 @@ class GenericProductionCapabilityPlanner(
                 f"domain {domain or 'unspecified'} is not generic production"
             )
         if sketch.surfaces != ("nauvis",):
-            reasons.append(
-                "the first generic production compiler supports Nauvis only"
-            )
+            reasons.append("the first generic production compiler supports Nauvis only")
         target = self._target(sketch)
         if not target:
-            reasons.append(
-                "generic production requires one final topology output"
-            )
+            reasons.append("generic production requires one final topology output")
         elif target not in capabilities.recipes:
-            reasons.append(
-                f"recipe {target} is not currently unlocked"
-            )
+            reasons.append(f"recipe {target} is not currently unlocked")
 
         source_ids = {
             str(value.get("id", ""))
@@ -2049,9 +4146,7 @@ class GenericProductionCapabilityPlanner(
             strategy_preferences={
                 **sketch.strategy_preferences,
                 "target_item": target,
-                "target_rate_per_minute": self._default_target_rate(
-                    target
-                ),
+                "target_rate_per_minute": self._default_target_rate(target),
             },
         )
         return super()._plan(updated, capabilities)
@@ -2059,30 +4154,38 @@ class GenericProductionCapabilityPlanner(
     def _compile_goal(self, goal: GoalSpec) -> PlanRevision:
         return self.compiler.compile(goal, self.snapshot)
 
+    def _item_source_requirements(
+        self,
+        target: str,
+        target_rate: float,
+        terminals: set[str],
+    ) -> dict[str, float]:
+        graph = self.compiler.graph(
+            target,
+            target_rate,
+            "nauvis",
+            item_terminals=terminals,
+            fluid_terminals={
+                str(value.get("fluid", ""))
+                for value in self.snapshot.fluid_endpoints
+                if value.get("fluid")
+            },
+        )
+        return graph.item_requirements
+
     def _default_target_rate(self, target: str) -> float:
         recipe = self.catalog.recipe_for_product(target)
         if recipe is None:
-            raise MissionStrategyRequired(
-                f"no enabled recipe produces {target}"
-            )
+            raise MissionStrategyRequired(f"no enabled recipe produces {target}")
         machine = self.catalog.machine_for_category(
             recipe.category,
             "nauvis",
         )
         product = next(
-            (
-                value
-                for value in recipe.products
-                if value.name == target
-            ),
+            (value for value in recipe.products if value.name == target),
             recipe.products[0],
         )
-        return (
-            60
-            * machine.crafting_speed
-            / recipe.energy
-            * product.amount
-        )
+        return 60 * machine.crafting_speed / recipe.energy * product.amount
 
 
 class ObservationCapabilityPlanner:
@@ -2119,9 +4222,7 @@ class ObservationCapabilityPlanner:
                 for value in context.get("resource_patches", [])
             }
             missing = sorted(set(required) - discovered)
-            reasons = [
-                f"bounded survey has not found {name}" for name in missing
-            ]
+            reasons = [f"bounded survey has not found {name}" for name in missing]
             if self.stage.verification.get("require_water", True) and not context.get(
                 "water_samples"
             ):
@@ -2132,10 +4233,30 @@ class ObservationCapabilityPlanner:
             producers = context.get("power_producers", [])
             reasons = []
             if not poles:
-                reasons.append("no existing electric pole anchors are in the mission zone")
+                reasons.append(
+                    "no existing electric pole anchors are in the mission zone"
+                )
             if not producers:
                 reasons.append("no existing electrical producer is in the mission zone")
             return not reasons, tuple(reasons)
+        if domain == "supply-stock":
+            target_item = str(
+                sketch.strategy_preferences.get("target_item", "")
+            )
+            minimum_count = max(
+                1,
+                int(sketch.strategy_preferences.get("minimum_count", 1)),
+            )
+            stocked = self._supply_count(
+                target_item,
+                sketch.surfaces[0],
+            )
+            if stocked < minimum_count:
+                return False, (
+                    f"registered supply has {stocked} {target_item} but "
+                    f"requires {minimum_count}",
+                )
+            return True, ()
         return False, (f"domain {domain or 'unspecified'} is not observational",)
 
     def quote(
@@ -2182,6 +4303,21 @@ class ObservationCapabilityPlanner:
                     self.stage.verification.get("require_water", True)
                 ),
                 "radius": int((self.snapshot.site_context or {}).get("radius", 256)),
+            }
+        elif domain == "supply-stock":
+            contracts = {
+                "item": str(
+                    sketch.strategy_preferences.get("target_item", "")
+                ),
+                "minimum_count": max(
+                    1,
+                    int(
+                        sketch.strategy_preferences.get(
+                            "minimum_count",
+                            1,
+                        )
+                    ),
+                ),
             }
         else:
             contracts = {
@@ -2231,6 +4367,19 @@ class ObservationCapabilityPlanner:
             },
         )
 
+    def _supply_count(self, item: str, surface: str) -> int:
+        if not item:
+            return 0
+        supplies = self.snapshot.supply_chests.get(
+            self.mission.spec.force,
+            [],
+        )
+        return sum(
+            int((chest.get("inventory") or {}).get(item, 0))
+            for chest in supplies
+            if str(chest.get("surface", "")) == surface
+        )
+
     def verify(
         self,
         plan: PlanRevision,
@@ -2238,6 +4387,310 @@ class ObservationCapabilityPlanner:
     ) -> dict[str, Any]:
         del plan
         return {"ok": bool(observation.get("contract_satisfied", False))}
+
+
+class FishGatheringCapabilityPlanner:
+    id = "nauvis-fish-gathering-v1"
+
+    def __init__(
+        self,
+        mission: MissionState,
+        stage: MissionStage,
+        snapshot: WorldSnapshot,
+        catalog: PrototypeCatalog,
+    ):
+        self.mission = mission
+        self.stage = stage
+        self.snapshot = snapshot
+        self.catalog = catalog
+        self._compiled: dict[str, PlanRevision] = {}
+
+    def supports(
+        self,
+        sketch: PlanSketch,
+        capabilities: CapabilitySnapshot,
+    ) -> tuple[bool, tuple[str, ...]]:
+        domain = str(sketch.strategy_preferences.get("domain", ""))
+        if domain != "fish-gathering":
+            return False, (
+                f"domain {domain or 'unspecified'} is not fish gathering",
+            )
+        reasons: list[str] = []
+        if sketch.surfaces != ("nauvis",):
+            reasons.append("the fish-gathering compiler supports Nauvis only")
+        if "gathering" not in self.mission.envelope.allowed_actions:
+            reasons.append("gathering is outside the approved mission envelope")
+        if "raw-fish" not in self.catalog.items:
+            reasons.append("raw-fish is absent from the live item catalog")
+        if self._chest_name(capabilities) is None:
+            reasons.append("no currently placeable gathering chest is available")
+        try:
+            self._selection(capabilities)
+        except MissionStrategyRequired as exc:
+            reasons.append(str(exc))
+        return not reasons, tuple(dict.fromkeys(reasons))
+
+    def quote(
+        self,
+        sketch: PlanSketch,
+        capabilities: CapabilitySnapshot,
+    ) -> StrategyCandidate:
+        chest_name, _, _ = self._selection(capabilities)
+        return StrategyCandidate(
+            id=f"{sketch.id}:{self.id}",
+            planner_id=self.id,
+            sketch_id=sketch.id,
+            supported=True,
+            material_quote={chest_name: 1},
+            power_kw=0,
+            area_tiles=9,
+            throughput_headroom=1,
+            risk=RiskAssessment(RiskLevel.LOW),
+            score=1500,
+        )
+
+    def compile(
+        self,
+        sketch: PlanSketch,
+        capabilities: CapabilitySnapshot,
+    ) -> PlanRevision:
+        cached = self._compiled.get(sketch.id)
+        if cached is not None:
+            return cached
+        chest_name, gatherable, shore = self._selection(capabilities)
+        chest_position = Position.from_dict(shore.get("position"))
+        gatherable_position = Position.from_dict(gatherable.get("position"))
+        endpoint_id = (
+            f"fc-mission-input-{self.mission.spec.id}-"
+            f"{self.stage.id}-raw-fish-01"
+        )
+        block_id = f"{self.stage.id}-raw-fish-buffer"
+        build_id = "build-raw-fish-buffer"
+        gather_id = "gather-raw-fish-01"
+        register_id = "register-raw-fish-01"
+        actions = [
+            PlanAction(
+                build_id,
+                "build",
+                "Build the approved raw-fish shore buffer.",
+                {
+                    "entity": chest_name,
+                    "item": chest_name,
+                    "position": chest_position.to_dict(),
+                    "direction": Direction.NORTH,
+                    "owner_player": self.mission.spec.owner_player,
+                    "block_id": block_id,
+                },
+                idempotency_key=(
+                    f"{self.mission.spec.id}:{self.stage.id}:{build_id}"
+                ),
+            ),
+            PlanAction(
+                gather_id,
+                "gather_resource",
+                "Gather the approved fish into its adjacent shore buffer.",
+                {
+                    "position": chest_position.to_dict(),
+                    "destination_entity": chest_name,
+                    "destination_position": chest_position.to_dict(),
+                    "gatherable_name": str(gatherable.get("name", "fish")),
+                    "gatherable_unit_number": int(
+                        gatherable.get("unit_number", 0) or 0
+                    ),
+                    "gatherable_id": str(gatherable.get("id", "")),
+                    "gatherable_position": gatherable_position.to_dict(),
+                    "item": "raw-fish",
+                    "amount": 1,
+                    "owner_player": self.mission.spec.owner_player,
+                    "block_id": block_id,
+                },
+                depends_on=(build_id,),
+                idempotency_key=(
+                    f"{self.mission.spec.id}:{self.stage.id}:{gather_id}"
+                ),
+            ),
+            PlanAction(
+                register_id,
+                "register_input",
+                "Register the gathered raw-fish buffer.",
+                {
+                    "endpoint_id": endpoint_id,
+                    "entity": chest_name,
+                    "item": "raw-fish",
+                    "rate_per_minute": 1.0,
+                    "position": chest_position.to_dict(),
+                    "owner_player": self.mission.spec.owner_player,
+                    "block_id": block_id,
+                    "egress_direction": int(shore["egress_direction"]),
+                    "egress_inserter_position": dict(
+                        shore["egress_inserter_position"]
+                    ),
+                    "egress_belt_position": dict(
+                        shore["egress_belt_position"]
+                    ),
+                },
+                depends_on=(gather_id,),
+                idempotency_key=(
+                    f"{self.mission.spec.id}:{self.stage.id}:{register_id}"
+                ),
+            ),
+        ]
+        goal = GoalSpec(
+            id=f"{self.mission.spec.id}-{self.stage.id}-goal",
+            text=self.stage.objective,
+            title=self.stage.objective,
+            player_index=self.mission.spec.owner_player,
+            force=self.mission.spec.force,
+            surface=sketch.surfaces[0],
+        )
+        previews = (
+            {
+                "name": chest_name,
+                "position": chest_position.to_dict(),
+                "direction": Direction.NORTH,
+                "role": "gathered-input-buffer:raw-fish",
+                "block_id": block_id,
+            },
+        )
+        plan = PlanRevision(
+            plan_id=f"fc-plan-{self.mission.spec.id}-{self.stage.id}",
+            revision=1,
+            goal=goal,
+            title=self.stage.objective,
+            summary=(
+                "A physical worker gathers one approved fish into a registered "
+                "shore-side material source."
+            ),
+            actions=tuple(actions),
+            entity_previews=previews,
+            required_items={chest_name: 1},
+            acceptance_criteria=(
+                "The approved fish identity is consumed exactly once.",
+                "The gathered raw fish is present in the approved shore buffer.",
+                "The buffer is registered as a normal immutable input contract.",
+            ),
+            risk=RiskAssessment(RiskLevel.LOW),
+            anchor=chest_position,
+            expected_metrics={"raw-fish": 1.0},
+            planner_version=self.id,
+            work_packages=tuple(
+                _make_work_packages(
+                    actions,
+                    self.catalog,
+                    chest_position,
+                    package_count=1,
+                )
+            ),
+            verification=VerificationSpec(
+                target_item="",
+                target_rate_per_minute=0,
+                minimum_rate_per_minute=0,
+                warmup_ticks=0,
+                window_ticks=0,
+                deadline_ticks=0,
+                domain="fish-gathering",
+                contracts={
+                    "endpoint_id": endpoint_id,
+                    "entity": chest_name,
+                    "position": chest_position.to_dict(),
+                    "item": "raw-fish",
+                    "minimum_count": 1,
+                    "gatherable_name": str(gatherable.get("name", "fish")),
+                    "gatherable_unit_number": int(
+                        gatherable.get("unit_number", 0) or 0
+                    ),
+                    "gatherable_id": str(gatherable.get("id", "")),
+                    "gatherable_position": gatherable_position.to_dict(),
+                },
+            ),
+            revision_schema=3,
+            mission_id=self.mission.spec.id,
+            mission_stage_id=self.stage.id,
+            mission_envelope_hash=self.mission.envelope.envelope_hash,
+            mission_quote={
+                "materials": {chest_name: 1},
+                "power_kw": 0,
+                "area_tiles": 9,
+                "gatherable_unit_number": int(
+                    gatherable.get("unit_number", 0) or 0
+                ),
+                "gatherable_id": str(gatherable.get("id", "")),
+            },
+        )
+        self._compiled[sketch.id] = plan
+        return plan
+
+    def verify(
+        self,
+        plan: PlanRevision,
+        observation: dict[str, Any],
+    ) -> dict[str, Any]:
+        contracts = plan.verification.contracts if plan.verification else {}
+        expected = str(contracts.get("endpoint_id", ""))
+        registered = {
+            str(value.get("id", ""))
+            for value in observation.get("inputs", [])
+        }
+        return {
+            "ok": expected in registered,
+            "missing_endpoints": [] if expected in registered else [expected],
+        }
+
+    @staticmethod
+    def _chest_name(capabilities: CapabilitySnapshot) -> str | None:
+        return next(
+            (
+                name
+                for name in ("steel-chest", "iron-chest", "wooden-chest")
+                if name in capabilities.entities
+            ),
+            None,
+        )
+
+    def _selection(
+        self,
+        capabilities: CapabilitySnapshot,
+    ) -> tuple[str, dict[str, Any], dict[str, Any]]:
+        chest_name = self._chest_name(capabilities)
+        if chest_name is None:
+            raise MissionStrategyRequired(
+                "fish gathering has no currently placeable chest"
+            )
+        gatherables = sorted(
+            (
+                dict(value)
+                for value in (self.snapshot.site_context or {}).get(
+                    "gatherables",
+                    [],
+                )
+                if str(value.get("item", "")) == "raw-fish"
+                and str(value.get("id", ""))
+            ),
+            key=lambda value: (
+                Position.from_dict(value.get("position")).y,
+                Position.from_dict(value.get("position")).x,
+                str(value.get("id", "")),
+            ),
+        )
+        for gatherable in gatherables:
+            candidates = sorted(
+                (
+                    dict(value)
+                    for value in gatherable.get("shore_candidates", [])
+                    if str(value.get("chest_name", "")) == chest_name
+                ),
+                key=lambda value: (
+                    Position.from_dict(value.get("position")).y,
+                    Position.from_dict(value.get("position")).x,
+                    int(value.get("egress_direction", 0)),
+                ),
+            )
+            if candidates:
+                return chest_name, gatherable, candidates[0]
+        raise MissionStrategyRequired(
+            "bounded survey has no raw fish with a reachable shore buffer "
+            "and extraction corridor"
+        )
 
 
 class MiningCapabilityPlanner:
@@ -2263,9 +4716,9 @@ class MiningCapabilityPlanner:
         capabilities: CapabilitySnapshot,
     ) -> tuple[bool, tuple[str, ...]]:
         domain = str(sketch.strategy_preferences.get("domain", ""))
-        reasons: list[str] = []
         if domain != "mining":
-            reasons.append(f"domain {domain or 'unspecified'} is not mining")
+            return False, (f"domain {domain or 'unspecified'} is not mining",)
+        reasons: list[str] = []
         if sketch.surfaces != ("nauvis",):
             reasons.append("the current mining compiler supports Nauvis only")
         if "electric-mining-drill" not in capabilities.entities:
@@ -2278,13 +4731,32 @@ class MiningCapabilityPlanner:
             "resource_samples_by_name",
             {},
         )
-        for item, rate in sorted(self._output_rates().items()):
-            needed = math.ceil(rate / self._rate_per_drill(item))
-            if len(samples.get(item, [])) < needed:
+        for item, rate in sorted(self._build_rates().items()):
+            if not samples.get(item, []):
                 reasons.append(
-                    f"bounded survey has only {len(samples.get(item, []))} "
-                    f"{item} samples for {needed} drills"
+                    f"bounded survey has no {item} samples for the requested "
+                    f"{rate:g}/min output"
                 )
+        fluid_requirements = self._fluid_requirements(self._build_rates())
+        if fluid_requirements:
+            if "pipe" not in capabilities.entities:
+                reasons.append("fluid-assisted mining requires placeable pipe")
+            drill = self.catalog.entities.get("electric-mining-drill")
+            if drill is None or not fluid_connection_points(
+                drill,
+                Position(0.5, 0.5),
+                direction=Direction.NORTH,
+            ):
+                reasons.append(
+                    "electric-mining-drill exposes no catalogued fluid input ports"
+                )
+            try:
+                GenericProductionCompiler._allocate_fluids(
+                    self._fluid_endpoints(),
+                    fluid_requirements,
+                )
+            except ValueError as exc:
+                reasons.append(str(exc))
         if not (self.snapshot.site_context or {}).get("power_poles"):
             reasons.append("mining stage has no existing power anchor")
         return not reasons, tuple(reasons)
@@ -2347,11 +4819,49 @@ class MiningCapabilityPlanner:
         if not chest_name or not pole_name:
             raise MissionStrategyRequired(
                 "mining requires a currently placeable chest and electric pole"
-        )
+            )
         context = self.snapshot.site_context or {}
         samples_by_name = context.get("resource_samples_by_name", {})
-        blocked = _site_blocked_tiles(context)
-        drill_clearance = _site_blocked_tiles(context, padding=1)
+        pole_records = tuple(context.get("power_poles", []))
+        producer_network_ids = {
+            int(value.get("electric_network_id", 0) or 0)
+            for value in context.get("power_producers", [])
+            if int(value.get("electric_network_id", 0) or 0) > 0
+        }
+        live_pole_records = tuple(
+            value
+            for value in pole_records
+            if (
+                not producer_network_ids
+                or int(value.get("electric_network_id", 0) or 0) in producer_network_ids
+            )
+        )
+        if producer_network_ids and not live_pole_records:
+            raise MissionStrategyRequired(
+                "mining stage has no pole on a producer-backed electric network"
+            )
+        resource_tiles_by_name = {
+            str(name): {
+                _position_tile(Position.from_dict(value.get("position")))
+                for value in values
+            }
+            for name, values in samples_by_name.items()
+        }
+        water_tiles = _site_water_tiles(context)
+        blocked = _site_blocked_tiles(context) | water_tiles
+        blocker_types_by_tile: dict[tuple[int, int], set[str]] = {}
+        for value in (
+            *context.get("blockers", []),
+            *context.get("power_poles", []),
+        ):
+            blocker_type = str(
+                value.get("type") or value.get("name") or "entity"
+            )
+            for tile in _site_blocked_tiles({"blockers": [value]}):
+                blocker_types_by_tile.setdefault(tile, set()).add(
+                    blocker_type
+                )
+        drill_clearance = _site_blocked_tiles(context, padding=1) | water_tiles
         occupied: set[tuple[int, int]] = set()
         egress_tiles: set[tuple[int, int]] = set()
         actions: list[PlanAction] = []
@@ -2359,6 +4869,24 @@ class MiningCapabilityPlanner:
         required: Counter[str] = Counter()
         endpoint_contracts: list[dict[str, Any]] = []
         drill_positions: list[Position] = []
+        collection_power_targets: list[Position] = []
+        source_buffers: dict[str, list[dict[str, Any]]] = {}
+        selection_origins = tuple(
+            Position.from_dict(value.get("position"))
+            for value in live_pole_records
+            if value.get("position")
+        )
+        configured_center = self.mission.spec.constraints.get(
+            "planning_center",
+        )
+        selection_center = (
+            Position.from_dict(configured_center)
+            if isinstance(configured_center, dict)
+            else Position.from_dict(context.get("center"))
+        )
+        if not selection_origins:
+            if isinstance(configured_center, dict):
+                selection_origins = (selection_center,)
 
         def reserve_footprint(position: Position, radius: int) -> None:
             center_x, center_y = _position_tile(position)
@@ -2375,6 +4903,8 @@ class MiningCapabilityPlanner:
             role: str,
             block_id: str,
             depends_on: tuple[str, ...] = (),
+            *,
+            belt_to_ground_type: str = "",
         ) -> str:
             action_id = f"build-{len(actions):04d}-{entity}"
             payload = {
@@ -2385,6 +4915,8 @@ class MiningCapabilityPlanner:
                 "owner_player": self.mission.spec.owner_player,
                 "block_id": block_id,
             }
+            if belt_to_ground_type:
+                payload["belt_to_ground_type"] = belt_to_ground_type
             actions.append(
                 PlanAction(
                     action_id,
@@ -2409,90 +4941,387 @@ class MiningCapabilityPlanner:
                     "direction": direction,
                     "role": role,
                     "block_id": block_id,
+                    **(
+                        {"belt_to_ground_type": belt_to_ground_type}
+                        if belt_to_ground_type
+                        else {}
+                    ),
                 }
             )
             required[entity] += 1
             return action_id
 
-        for item, target_rate in sorted(self._output_rates().items()):
-            rate_per_drill = self._rate_per_drill(item)
+        build_rates = self._build_rates()
+        fluid_requirements = self._fluid_requirements(build_rates)
+        fluid_endpoints = self._fluid_endpoints()
+        fluid_allocations = (
+            GenericProductionCompiler._allocate_fluids(
+                fluid_endpoints,
+                fluid_requirements,
+            )
+            if fluid_requirements
+            else ()
+        )
+        allocated_fluid_endpoint_ids = {
+            allocation.endpoint_id
+            for allocation in fluid_allocations
+            if allocation.allocated_rate_per_minute > 0
+        }
+        used_fluid_endpoints = tuple(
+            endpoint
+            for endpoint in fluid_endpoints
+            if endpoint.id in allocated_fluid_endpoint_ids
+        )
+        mining_productivity_multiplier = 1.0 + max(
+            0.0,
+            float(
+                capabilities.modifiers.get(
+                    "mining_drill_productivity_bonus",
+                    0.0,
+                )
+            ),
+        )
+        for item, target_rate in sorted(build_rates.items()):
+            if target_rate <= 0:
+                continue
+            rate_per_drill = (
+                self._rate_per_drill(item)
+                * mining_productivity_multiplier
+            )
             count = math.ceil(target_rate / rate_per_drill)
+            resource = self.catalog.resources.get(item)
+            requires_fluid = bool(resource and resource.required_fluid)
+            drill_spec = self.catalog.entities.get("electric-mining-drill")
             samples = [
                 Position.from_dict(value.get("position"))
                 for value in samples_by_name.get(item, [])
             ]
-            selected: list[tuple[Position, Position, int]] = []
-            for sample in sorted(samples, key=lambda value: (value.y, value.x)):
-                center = Position(
-                    math.floor(sample.x) + 0.5,
-                    math.floor(sample.y) + 0.5,
+            candidate_centers = {
+                (
+                    math.floor(sample.x) + offset_x,
+                    math.floor(sample.y) + offset_y,
                 )
-                if any(
-                    max(abs(center.x - prior[0].x), abs(center.y - prior[0].y))
-                    < 4
-                    for prior in selected
-                ):
-                    continue
-                drill_tiles = {
-                    (x, y)
-                    for x in range(
-                        _position_tile(center)[0] - 1,
-                        _position_tile(center)[0] + 2,
-                    )
-                    for y in range(
-                        _position_tile(center)[1] - 1,
-                        _position_tile(center)[1] + 2,
-                    )
-                }
-                if drill_tiles & (
-                    drill_clearance | occupied | egress_tiles
-                ):
-                    continue
-                output_choice = None
-                for direction, offset in (
-                    (Direction.EAST, (2, 0)),
-                    (Direction.WEST, (-2, 0)),
-                    (Direction.SOUTH, (0, 2)),
-                    (Direction.NORTH, (0, -2)),
-                ):
-                    chest = center.offset(*offset)
-                    tile = _position_tile(chest)
-                    direction_offset = {
-                        Direction.EAST: (1, 0),
-                        Direction.WEST: (-1, 0),
-                        Direction.SOUTH: (0, 1),
-                        Direction.NORTH: (0, -1),
-                    }[direction]
-                    candidate_egress = {
-                        _position_tile(chest.offset(*direction_offset)),
-                        _position_tile(
-                            chest.offset(
-                                direction_offset[0] * 2,
-                                direction_offset[1] * 2,
-                            )
+                for sample in samples
+                for offset_x in (
+                    range(-2, 3) if requires_fluid else (0,)
+                )
+                for offset_y in (
+                    range(-2, 3) if requires_fluid else (0,)
+                )
+            }
+            incompatible_resource_tiles = {
+                tile
+                for name, tiles in resource_tiles_by_name.items()
+                if name != item
+                for tile in tiles
+            }
+            minimum_drill_spacing = (
+                5
+                if requires_fluid
+                else (8 if len(samples) >= count * 3 else 4)
+            )
+            selected: list[
+                tuple[
+                    Position,
+                    Position,
+                    int,
+                    tuple[Position, int, tuple[Position, ...]] | None,
+                    Position,
+                ]
+            ] = []
+            base_occupied = set(occupied)
+            base_egress_tiles = set(egress_tiles)
+            spacing_attempts = tuple(dict.fromkeys((minimum_drill_spacing, 4)))
+            for drill_spacing in spacing_attempts:
+                selected = []
+                occupied.clear()
+                occupied.update(base_occupied)
+                egress_tiles.clear()
+                egress_tiles.update(base_egress_tiles)
+                for sample in (
+                    Position(x + 0.5, y + 0.5)
+                    for x, y in sorted(
+                        candidate_centers,
+                        key=lambda value: (
+                            min(
+                                (
+                                    (value[0] + 0.5 - origin.x) ** 2
+                                    + (value[1] + 0.5 - origin.y) ** 2
+                                    for origin in selection_origins
+                                ),
+                                default=0.0,
+                            ),
+                            value[1],
+                            value[0],
                         ),
+                    )
+                ):
+                    center = Position(
+                        math.floor(sample.x) + 0.5,
+                        math.floor(sample.y) + 0.5,
+                    )
+                    if any(
+                        max(
+                            abs(center.x - prior[0].x),
+                            abs(center.y - prior[0].y),
+                        )
+                        < drill_spacing
+                        for prior in selected
+                    ):
+                        continue
+                    drill_tiles = {
+                        (x, y)
+                        for x in range(
+                            _position_tile(center)[0] - 1,
+                            _position_tile(center)[0] + 2,
+                        )
+                        for y in range(
+                            _position_tile(center)[1] - 1,
+                            _position_tile(center)[1] + 2,
+                        )
+                    }
+                    resource_search_tiles = {
+                        (x, y)
+                        for x in range(
+                            _position_tile(center)[0] - 2,
+                            _position_tile(center)[0] + 3,
+                        )
+                        for y in range(
+                            _position_tile(center)[1] - 2,
+                            _position_tile(center)[1] + 3,
+                        )
                     }
                     if (
-                        tile not in blocked
-                        and tile not in occupied
-                        and tile not in drill_tiles
-                        and tile not in egress_tiles
-                        and candidate_egress.isdisjoint(
-                            blocked | occupied | drill_tiles | egress_tiles
+                        drill_tiles & (drill_clearance | occupied | egress_tiles)
+                        or not (
+                            resource_search_tiles
+                            & resource_tiles_by_name.get(item, set())
                         )
+                        or resource_search_tiles & incompatible_resource_tiles
                     ):
-                        output_choice = (
-                            chest,
-                            direction,
-                            candidate_egress,
+                        continue
+                    output_choice = None
+                    nearest_origin = min(
+                        selection_origins,
+                        key=lambda origin: (
+                            _distance_squared(center, origin),
+                            origin.y,
+                            origin.x,
+                        ),
+                        default=selection_center,
+                    )
+                    delta_x = nearest_origin.x - center.x
+                    delta_y = nearest_origin.y - center.y
+                    if abs(delta_y) >= abs(delta_x):
+                        preferred_direction = (
+                            Direction.NORTH if delta_y <= 0 else Direction.SOUTH
                         )
+                    else:
+                        preferred_direction = (
+                            Direction.WEST if delta_x <= 0 else Direction.EAST
+                        )
+                    direction_order = {
+                        Direction.NORTH: (
+                            Direction.NORTH,
+                            Direction.WEST,
+                            Direction.EAST,
+                            Direction.SOUTH,
+                        ),
+                        Direction.SOUTH: (
+                            Direction.SOUTH,
+                            Direction.EAST,
+                            Direction.WEST,
+                            Direction.NORTH,
+                        ),
+                        Direction.WEST: (
+                            Direction.WEST,
+                            Direction.NORTH,
+                            Direction.SOUTH,
+                            Direction.EAST,
+                        ),
+                        Direction.EAST: (
+                            Direction.EAST,
+                            Direction.SOUTH,
+                            Direction.NORTH,
+                            Direction.WEST,
+                        ),
+                    }[preferred_direction]
+                    offsets = {
+                        Direction.NORTH: (0, -2),
+                        Direction.EAST: (2, 0),
+                        Direction.SOUTH: (0, 2),
+                        Direction.WEST: (-2, 0),
+                    }
+                    for direction in direction_order:
+                        offset = offsets[direction]
+                        chest = center.offset(*offset)
+                        tile = _position_tile(chest)
+                        direction_offset = {
+                            Direction.EAST: (1, 0),
+                            Direction.WEST: (-1, 0),
+                            Direction.SOUTH: (0, 1),
+                            Direction.NORTH: (0, -1),
+                        }[direction]
+                        base_egress = {
+                            _position_tile(
+                                chest.offset(
+                                    direction_offset[0] * distance,
+                                    direction_offset[1] * distance,
+                                )
+                            )
+                            for distance in (
+                                range(1, 3) if requires_fluid else ()
+                            )
+                        }
+                        lateral_offset = (
+                            -direction_offset[1],
+                            direction_offset[0],
+                        )
+                        escape_offsets = (
+                            (
+                                (
+                                    direction_offset[0] * 3,
+                                    direction_offset[1] * 3,
+                                ),
+                                (
+                                    direction_offset[0] * 2
+                                    + lateral_offset[0],
+                                    direction_offset[1] * 2
+                                    + lateral_offset[1],
+                                ),
+                                (
+                                    direction_offset[0] * 2
+                                    - lateral_offset[0],
+                                    direction_offset[1] * 2
+                                    - lateral_offset[1],
+                                ),
+                            )
+                            if requires_fluid
+                            else (
+                                (
+                                    0,
+                                    0,
+                                ),
+                            )
+                        )
+                        for escape_offset in escape_offsets:
+                            escape_position = chest.offset(*escape_offset)
+                            candidate_egress = {
+                                *base_egress,
+                                _position_tile(escape_position),
+                            }
+                            unavailable = (
+                                blocked
+                                | occupied
+                                | drill_tiles
+                                | egress_tiles
+                            )
+                            if (
+                                tile in unavailable
+                                or not candidate_egress.isdisjoint(unavailable)
+                            ):
+                                continue
+                            fluid_port = None
+                            if requires_fluid and drill_spec is not None:
+                                fluid_source_positions = tuple(
+                                    endpoint.connection_position
+                                    or endpoint.position
+                                    for endpoint in used_fluid_endpoints
+                                    if endpoint.fluid
+                                    == resource.required_fluid
+                                )
+                                fluid_ports = []
+                                for port_position, port_direction in (
+                                    fluid_connection_points(
+                                        drill_spec,
+                                        center,
+                                        direction=direction,
+                                    )
+                                ):
+                                    clearance = _fanout_clearance(
+                                        port_position,
+                                        port_direction,
+                                        0,
+                                        forward_distance=1,
+                                    )
+                                    fluid_ports.append(
+                                        (
+                                            port_position,
+                                            port_direction,
+                                            clearance,
+                                        )
+                                    )
+                                fluid_ports.sort(
+                                    key=lambda value: (
+                                        min(
+                                            (
+                                                _distance_squared(
+                                                    source,
+                                                    value[0],
+                                                )
+                                                for source in (
+                                                    fluid_source_positions
+                                                )
+                                            ),
+                                            default=0.0,
+                                        ),
+                                        int(value[1]),
+                                        value[0].y,
+                                        value[0].x,
+                                    ),
+                                )
+                                fluid_port = next(
+                                    (
+                                        value
+                                        for value in fluid_ports
+                                        if {
+                                            _position_tile(value[0]),
+                                            *(
+                                                _position_tile(position)
+                                                for position in value[2]
+                                            ),
+                                        }.isdisjoint(
+                                            unavailable
+                                            | candidate_egress
+                                            | {tile}
+                                        )
+                                    ),
+                                    None,
+                                )
+                                if fluid_port is None:
+                                    continue
+                            output_choice = (
+                                chest,
+                                direction,
+                                candidate_egress,
+                                fluid_port,
+                                escape_position,
+                            )
+                            break
+                        if output_choice is not None:
+                            break
+                    if output_choice is None:
+                        continue
+                    selected.append(
+                        (
+                            center,
+                            output_choice[0],
+                            output_choice[1],
+                            output_choice[3],
+                            output_choice[4],
+                        )
+                    )
+                    reserve_footprint(center, 1)
+                    occupied.add(_position_tile(output_choice[0]))
+                    egress_tiles.update(output_choice[2])
+                    if output_choice[3] is not None:
+                        occupied.add(_position_tile(output_choice[3][0]))
+                        occupied.update(
+                            _position_tile(position)
+                            for position in output_choice[3][2]
+                        )
+                    if len(selected) >= count:
                         break
-                if output_choice is None:
-                    continue
-                selected.append((center, output_choice[0], output_choice[1]))
-                reserve_footprint(center, 1)
-                occupied.add(_position_tile(output_choice[0]))
-                egress_tiles.update(output_choice[2])
                 if len(selected) >= count:
                     break
             if len(selected) < count:
@@ -2500,7 +5329,13 @@ class MiningCapabilityPlanner:
                     f"could not place {count} non-overlapping {item} drills "
                     "inside the surveyed resource patch"
                 )
-            for index, (drill, chest, direction) in enumerate(selected, start=1):
+            for index, (
+                drill,
+                chest,
+                direction,
+                fluid_port,
+                route_clearance,
+            ) in enumerate(selected, start=1):
                 block_id = f"mining-{item}-{index:02d}"
                 direction_offset = {
                     Direction.EAST: (1, 0),
@@ -2508,82 +5343,774 @@ class MiningCapabilityPlanner:
                     Direction.SOUTH: (0, 1),
                     Direction.NORTH: (0, -1),
                 }[direction]
-                egress_inserter_position = chest.offset(*direction_offset)
-                egress_belt_position = chest.offset(
-                    direction_offset[0] * 2,
-                    direction_offset[1] * 2,
+                direct_output = not requires_fluid
+                if direct_output:
+                    chest_action = ""
+                    drill_action = add_build(
+                        "electric-mining-drill",
+                        drill,
+                        direction,
+                        f"mine:{item}",
+                        block_id,
+                    )
+                    egress_inserter_position = None
+                    egress_belt_position = chest
+                    route_clearance_tiles = (
+                        _position_tile(chest),
+                    )
+                else:
+                    egress_inserter_position = chest.offset(*direction_offset)
+                    egress_belt_position = chest.offset(
+                        direction_offset[0] * 2,
+                        direction_offset[1] * 2,
+                    )
+                    chest_action = add_build(
+                        chest_name,
+                        chest,
+                        Direction.NORTH,
+                        f"buffer:{item}",
+                        block_id,
+                    )
+                    drill_action = add_build(
+                        "electric-mining-drill",
+                        drill,
+                        direction,
+                        f"mine:{item}",
+                        block_id,
+                        (chest_action,),
+                    )
+                    route_clearance_tiles = (
+                        _position_tile(route_clearance),
+                    )
+                source_buffers.setdefault(item, []).append(
+                    {
+                        "drill_position": drill,
+                        "position": chest,
+                        "chest_action": chest_action,
+                        "drill_action": drill_action,
+                        "direct_output": direct_output,
+                        "direction": direction,
+                        "fluid_port": fluid_port,
+                        "route_clearance_tiles": route_clearance_tiles,
+                        "egress_inserter_position": (egress_inserter_position),
+                        "egress_belt_position": egress_belt_position,
+                    }
                 )
-                drill_action = add_build(
-                    "electric-mining-drill",
-                    drill,
-                    direction,
-                    f"mine:{item}",
-                    block_id,
+                drill_positions.append(drill)
+
+        if "bulk-inserter" in capabilities.entities:
+            collector_inserter = "bulk-inserter"
+            collector_capacity = BULK_INSERTER_CHEST_RATE
+        elif "fast-inserter" in capabilities.entities:
+            collector_inserter = "fast-inserter"
+            collector_capacity = FAST_INSERTER_CHEST_RATE
+        else:
+            collector_inserter = "inserter"
+            collector_capacity = 45.0
+        belt_tiles: set[tuple[int, int]] = set()
+        belt_items: dict[tuple[int, int], str] = {}
+        underground_tunnels = {
+            (tile[0], tile[1], axis)
+            for value in context.get("blockers", [])
+            if str(value.get("name", "")) == "underground-belt"
+            for tile in (_position_tile(Position.from_dict(value.get("position"))),)
+            for axis in (0, 1)
+        }
+        planning_center = selection_center
+        zone = dict(
+            (self.mission.envelope.expansion_zones[0]).get("area")
+            or self.mission.envelope.expansion_zones[0]
+        )
+
+        def in_zone(position: Position) -> bool:
+            return float(zone["left_top_x"]) <= position.x <= float(
+                zone["right_bottom_x"]
+            ) and float(zone["left_top_y"]) <= position.y <= float(
+                zone["right_bottom_y"]
+            )
+
+        pipe_actions, fluid_route_contracts = self._compile_fluid_network(
+            source_buffers=source_buffers,
+            fluid_requirements=fluid_requirements,
+            used_fluid_endpoints=used_fluid_endpoints,
+            blocked=blocked,
+            occupied=occupied,
+            egress_tiles=egress_tiles,
+            context=context,
+            capabilities=capabilities,
+        )
+        actions.extend(pipe_actions)
+        for action in pipe_actions:
+            entity = str(action.payload.get("entity", "pipe"))
+            position = Position.from_dict(action.payload["position"])
+            previews.append(
+                {
+                    "name": entity,
+                    "position": position.to_dict(),
+                    "direction": int(
+                        action.payload.get("direction", Direction.NORTH)
+                    ),
+                    "role": (
+                        f"mining-fluid:{action.payload.get('fluid', '')}"
+                    ),
+                    "block_id": str(action.payload.get("block_id", "")),
+                }
+            )
+            required[str(action.payload.get("item", entity))] += 1
+            occupied.add(_position_tile(position))
+
+        for item in sorted(source_buffers):
+            rate_per_drill = (
+                self._rate_per_drill(item)
+                * mining_productivity_multiplier
+            )
+            if rate_per_drill > collector_capacity + 1e-6:
+                raise MissionStrategyRequired(
+                    f"{item} drill output {rate_per_drill:g}/min exceeds "
+                    f"{collector_inserter} collector capacity "
+                    f"{collector_capacity:g}/min"
                 )
-                chest_action = add_build(
-                    chest_name,
-                    chest,
-                    Direction.NORTH,
-                    f"buffer:{item}",
-                    block_id,
-                    (drill_action,),
+            sources_per_collector = max(
+                1,
+                math.floor(
+                    TRANSPORT_BELT_SINGLE_LANE_RATE
+                    / rate_per_drill
+                    + 1e-9
+                ),
+            )
+            unassigned_sources = list(
+                enumerate(
+                    sorted(
+                        source_buffers[item],
+                        key=lambda value: (
+                            value["position"].y,
+                            value["position"].x,
+                        ),
+                    ),
+                    start=1,
                 )
-                endpoint_id = (
-                    f"fc-mission-input-{self.mission.spec.id}-"
-                    f"{self.stage.id}-{item}-{index:02d}"
+            )
+            grouped_sources: list[tuple[tuple[int, dict[str, Any]], ...]] = []
+            resource = self.catalog.resources.get(item)
+            fluid_collector = bool(
+                resource is not None and resource.required_fluid
+            )
+            endpoint_capacity = (
+                collector_capacity
+                if fluid_collector
+                else min(collector_capacity, 60.0)
+            )
+            while unassigned_sources:
+                seed = unassigned_sources[0][1]["egress_belt_position"]
+                group = tuple(
+                    sorted(
+                        unassigned_sources,
+                        key=lambda value: (
+                            _distance_squared(
+                                value[1]["egress_belt_position"],
+                                seed,
+                            ),
+                            value[1]["position"].y,
+                            value[1]["position"].x,
+                            value[0],
+                        ),
+                    )[:sources_per_collector]
                 )
-                register_id = f"register-{item}-{index:02d}"
-                actions.append(
-                    PlanAction(
-                        register_id,
-                        "register_input",
-                        f"Register {item} mining buffer.",
+                selected_indexes = {
+                    source_index for source_index, _ in group
+                }
+                unassigned_sources = [
+                    value
+                    for value in unassigned_sources
+                    if value[0] not in selected_indexes
+                ]
+                grouped_sources.append(group)
+            source_groups = tuple(grouped_sources)
+            remaining_rate = build_rates[item]
+            endpoint_sequence = 0
+            for group_index, sources in enumerate(
+                source_groups,
+                start=1,
+            ):
+                output_bank_count = math.ceil(
+                    min(
+                        remaining_rate,
+                        len(sources) * rate_per_drill,
+                    )
+                    / endpoint_capacity
+                )
+                source_belts = [value["egress_belt_position"] for _, value in sources]
+                source_center_y = sum(position.y for position in source_belts) / len(
+                    source_belts
+                )
+                source_min_y = min(position.y for position in source_belts)
+                source_max_y = max(position.y for position in source_belts)
+                source_min_x = min(position.x for position in source_belts)
+                source_max_x = max(position.x for position in source_belts)
+                preferred_north = planning_center.y <= source_center_y
+                collector_failures: Counter[str] = Counter()
+                collector_layout: (
+                    tuple[
+                        list[Position],
+                        bool,
+                        tuple[float, ...],
+                        int,
+                        int,
+                        int,
+                        int,
+                        dict[int, tuple[BeltRouteStep, ...]],
+                    ]
+                    | None
+                ) = None
+                for extra_offset in range(0, 65, 4):
+                    distance_from_sources = 4 + extra_offset
+                    for toward_north in (
+                        preferred_north,
+                        not preferred_north,
+                    ):
+                        line_y = (
+                            math.floor(source_min_y - distance_from_sources) + 0.5
+                            if toward_north
+                            else math.floor(source_max_y + distance_from_sources) + 0.5
+                        )
+                        chest_delta = -2 if toward_north else 2
+                        inserter_delta = -1 if toward_north else 1
+                        egress_delta = -1 if toward_north else 1
+                        for output_east in (True, False):
+                            first_output_x = (
+                                source_max_x + 4
+                                if output_east
+                                else source_min_x - 4
+                            )
+                            output_x_values = tuple(
+                                first_output_x
+                                + (2 * index if output_east else -2 * index)
+                                for index in range(output_bank_count)
+                            )
+                            line_start_x = (
+                                math.floor(
+                                    min(source_min_x, *output_x_values)
+                                )
+                                + 0.5
+                            )
+                            line_end_x = (
+                                math.floor(
+                                    max(source_max_x, *output_x_values)
+                                )
+                                + 0.5
+                            )
+                            candidate_line = [
+                                Position(x + 0.5, line_y)
+                                for x in range(
+                                    math.floor(line_start_x),
+                                    math.floor(line_end_x) + 1,
+                                )
+                            ]
+                            bank_positions = {
+                                _position_tile(
+                                    Position(
+                                        output_x,
+                                        line_y + offset,
+                                    )
+                                )
+                                for output_x in output_x_values
+                                for offset in (
+                                    inserter_delta,
+                                    chest_delta,
+                                    *(
+                                        chest_delta
+                                        + egress_delta * distance
+                                        for distance in range(
+                                            1,
+                                            MINING_ENDPOINT_EGRESS_RUNWAY + 1,
+                                        )
+                                    ),
+                                )
+                            }
+                            candidate_tiles = {
+                                _position_tile(position) for position in candidate_line
+                            }
+                            unavailable = blocked | occupied | belt_tiles | egress_tiles
+                            line_in_zone = all(
+                                in_zone(position) for position in candidate_line
+                            )
+                            line_clear = candidate_tiles.isdisjoint(unavailable)
+                            bank_clear = bank_positions.isdisjoint(unavailable)
+                            if not line_in_zone:
+                                collector_failures["outside-zone"] += 1
+                            elif not line_clear:
+                                collector_failures["corridor-occupied"] += 1
+                                if candidate_tiles & blocked:
+                                    collector_failures[
+                                        "corridor-existing"
+                                    ] += 1
+                                    existing_types = {
+                                        blocker_type
+                                        for tile in candidate_tiles & blocked
+                                        for blocker_type in (
+                                            blocker_types_by_tile.get(
+                                                tile,
+                                                {"water"},
+                                            )
+                                        )
+                                    }
+                                    for blocker_type in existing_types:
+                                        collector_failures[
+                                            "existing-" + blocker_type
+                                        ] += 1
+                                if candidate_tiles & occupied:
+                                    collector_failures[
+                                        "corridor-planned-footprint"
+                                    ] += 1
+                                if candidate_tiles & belt_tiles:
+                                    collector_failures[
+                                        "corridor-planned-belt"
+                                    ] += 1
+                                if candidate_tiles & egress_tiles:
+                                    collector_failures[
+                                        "corridor-egress"
+                                    ] += 1
+                            elif not bank_clear:
+                                collector_failures["output-bank-occupied"] += 1
+                            else:
+                                candidate_routes = None
+                                indexed_sources = tuple(
+                                    sorted(
+                                        sources,
+                                        key=lambda value: value[0],
+                                    )
+                                )
+                                route_orders = (
+                                    permutations(indexed_sources)
+                                    if len(indexed_sources) <= 4
+                                    else (indexed_sources,)
+                                )
+                                for route_order in route_orders:
+                                    routed_tiles = set(belt_tiles) | candidate_tiles
+                                    network_targets = {
+                                        _position_tile(position): position
+                                        for position in candidate_line
+                                    }
+                                    routes: dict[
+                                        int,
+                                        tuple[BeltRouteStep, ...],
+                                    ] = {}
+                                    candidate_tunnels = set(underground_tunnels)
+                                    for (
+                                        source_index,
+                                        source,
+                                    ) in route_order:
+                                        start = source["egress_belt_position"]
+                                        start_tile = _position_tile(start)
+                                        route_steps: tuple[
+                                            BeltRouteStep,
+                                            ...,
+                                        ] = ()
+                                        for goal in sorted(
+                                            network_targets.values(),
+                                            key=lambda position: (
+                                                _distance_squared(
+                                                    start,
+                                                    position,
+                                                ),
+                                                position.y,
+                                                position.x,
+                                            ),
+                                        ):
+                                            goal_tile = _position_tile(goal)
+                                            route_blocked = (
+                                                blocked
+                                                | occupied
+                                                | routed_tiles
+                                                | egress_tiles
+                                                | bank_positions
+                                            ) - {
+                                                start_tile,
+                                                goal_tile,
+                                                *source.get(
+                                                    "route_clearance_tiles",
+                                                    (),
+                                                ),
+                                            }
+                                            candidate = _bounded_path(
+                                                start,
+                                                goal,
+                                                route_blocked,
+                                                _maximum_route_tiles(
+                                                    start,
+                                                    goal,
+                                                ),
+                                            )
+                                            if candidate:
+                                                route_steps = tuple(
+                                                    BeltRouteStep(point)
+                                                    for point in candidate
+                                                )
+                                                break
+                                            underground_entity = (
+                                                self.catalog.entities.get(
+                                                    "underground-belt"
+                                                )
+                                            )
+                                            if (
+                                                underground_entity is not None
+                                                and underground_entity.available
+                                                and "underground-belt"
+                                                in capabilities.entities
+                                            ):
+                                                underground_route = (
+                                                    _bounded_path_with_underground(
+                                                        start,
+                                                        goal,
+                                                        route_blocked,
+                                                        _maximum_route_tiles(
+                                                            start,
+                                                            goal,
+                                                        ),
+                                                        tunnel_occupancy=(
+                                                            candidate_tunnels
+                                                        ),
+                                                    )
+                                                )
+                                                if underground_route is not None:
+                                                    route_steps = (
+                                                        underground_route.steps
+                                                    )
+                                                    break
+                                        if not route_steps:
+                                            routes = {}
+                                            break
+                                        routes[source_index] = route_steps
+                                        routed_tiles.update(
+                                            _position_tile(step.position)
+                                            for step in route_steps[:-1]
+                                        )
+                                        candidate_tunnels.update(
+                                            _underground_tunnel_occupancy(route_steps)
+                                        )
+                                        network_targets.update(
+                                            {
+                                                _position_tile(step.position): (
+                                                    step.position
+                                                )
+                                                for step in route_steps[:-1]
+                                                if step.entity == "transport-belt"
+                                            }
+                                        )
+                                    if len(routes) == len(sources):
+                                        candidate_routes = routes
+                                        break
+                                if candidate_routes is not None:
+                                    collector_layout = (
+                                        candidate_line,
+                                        toward_north,
+                                        output_x_values,
+                                        chest_delta,
+                                        inserter_delta,
+                                        egress_delta,
+                                        (
+                                            Direction.EAST
+                                            if output_east
+                                            else Direction.WEST
+                                        ),
+                                        candidate_routes,
+                                    )
+                                else:
+                                    collector_failures["source-route-failed"] += 1
+                        if collector_layout is not None:
+                            break
+                    if collector_layout is not None:
+                        break
+                if collector_layout is None:
+                    failure_summary = ", ".join(
+                        f"{name}={count}"
+                        for name, count in sorted(collector_failures.items())
+                    )
+                    raise MissionStrategyRequired(
+                        f"no compact collector corridor fits {item} group "
+                        f"{group_index}"
+                        + (
+                            f" ({failure_summary})"
+                            if failure_summary
+                            else ""
+                        )
+                    )
+                (
+                    collector_line,
+                    toward_north,
+                    output_x_values,
+                    chest_delta,
+                    inserter_delta,
+                    egress_delta,
+                    collector_direction,
+                    source_routes,
+                ) = collector_layout
+
+                occupied.update(
+                    _position_tile(
+                        Position(
+                            output_x,
+                            collector_line[0].y + offset,
+                        )
+                    )
+                    for output_x in output_x_values
+                    for offset in (inserter_delta, chest_delta)
+                )
+                egress_tiles.update(
+                    _position_tile(
+                        Position(
+                            output_x,
+                            collector_line[0].y + chest_delta + egress_delta * distance,
+                        )
+                    )
+                    for output_x in output_x_values
+                    for distance in range(
+                        1,
+                        MINING_ENDPOINT_EGRESS_RUNWAY + 1,
+                    )
+                )
+
+                collector_actions: dict[tuple[int, int], str] = {}
+                collector_block_id = f"mining-{item}-collector-{group_index:02d}"
+                for position in collector_line:
+                    action_id = add_build(
+                        "transport-belt",
+                        position,
+                        collector_direction,
+                        f"collector:{item}",
+                        collector_block_id,
+                    )
+                    tile = _position_tile(position)
+                    collector_actions[tile] = action_id
+                    belt_tiles.add(tile)
+                    belt_items[tile] = item
+
+                source_lookup = dict(sources)
+                for source_index, route_steps in source_routes.items():
+                    source = source_lookup[source_index]
+                    source_block_id = f"mining-{item}-source-{source_index:02d}"
+                    if source.get("direct_output"):
+                        source_action = source["drill_action"]
+                    else:
+                        inserter_position = source["egress_inserter_position"]
+                        inserter_tile = _position_tile(inserter_position)
+                        source_direction = {
+                            Direction.NORTH: Direction.SOUTH,
+                            Direction.EAST: Direction.WEST,
+                            Direction.SOUTH: Direction.NORTH,
+                            Direction.WEST: Direction.EAST,
+                        }[source["direction"]]
+                        source_action = add_build(
+                            "inserter",
+                            inserter_position,
+                            source_direction,
+                            f"collect-source:{item}",
+                            source_block_id,
+                            (
+                                source["chest_action"],
+                                source["drill_action"],
+                            ),
+                        )
+                        occupied.add(inserter_tile)
+                        collection_power_targets.append(inserter_position)
+
+                    def emit_route_step(
+                        step: BeltRouteStep,
+                        belt_direction: int,
+                        dependencies: tuple[str, ...],
+                    ) -> str:
+                        tile = _position_tile(step.position)
+                        existing_action = collector_actions.get(tile)
+                        if existing_action is not None:
+                            return existing_action
+                        belt_action = add_build(
+                            step.entity,
+                            Position(
+                                math.floor(step.position.x) + 0.5,
+                                math.floor(step.position.y) + 0.5,
+                            ),
+                            belt_direction,
+                            f"route:{item}",
+                            source_block_id,
+                            dependencies,
+                            belt_to_ground_type=(step.belt_to_ground_type),
+                        )
+                        belt_tiles.add(tile)
+                        belt_items[tile] = item
+                        collector_actions[tile] = belt_action
+                        return belt_action
+
+                    route_action_ids = emit_belt_route_steps(
+                        route_steps,
+                        emit_route_step,
+                        initial_dependency=(
+                            "" if source.get("direct_output") else source_action
+                        ),
+                    )
+                    if source.get("direct_output") and route_action_ids:
+                        for action_index, planned in enumerate(actions):
+                            if planned.id == source_action:
+                                actions[action_index] = replace(
+                                    planned,
+                                    depends_on=(route_action_ids[0],),
+                                )
+                                break
+                    underground_tunnels.update(
+                        _underground_tunnel_occupancy(route_steps)
+                    )
+
+                available_group_rate = min(
+                    remaining_rate,
+                    len(sources) * rate_per_drill,
+                )
+                for bank_index, output_x in enumerate(
+                    output_x_values,
+                    start=1,
+                ):
+                    endpoint_rate = min(
+                        remaining_rate,
+                        available_group_rate,
+                        endpoint_capacity,
+                    )
+                    if endpoint_rate <= 0:
+                        break
+                    remaining_rate -= endpoint_rate
+                    available_group_rate -= endpoint_rate
+                    endpoint_sequence += 1
+                    endpoint_index = endpoint_sequence
+                    belt_position = Position(
+                        output_x,
+                        collector_line[0].y,
+                    )
+                    inserter_position = belt_position.offset(
+                        0,
+                        inserter_delta,
+                    )
+                    chest_position = belt_position.offset(
+                        0,
+                        chest_delta,
+                    )
+                    egress_inserter_position = chest_position.offset(
+                        0,
+                        egress_delta,
+                    )
+                    egress_belt_position = chest_position.offset(
+                        0,
+                        egress_delta * 2,
+                    )
+                    block_id = (
+                        f"mining-{item}-buffer-{endpoint_index:02d}"
+                    )
+                    chest_action = add_build(
+                        chest_name,
+                        chest_position,
+                        Direction.NORTH,
+                        f"managed-buffer:{item}",
+                        block_id,
+                    )
+                    occupied.add(_position_tile(chest_position))
+                    collector_action = add_build(
+                        collector_inserter,
+                        inserter_position,
+                        (
+                            Direction.SOUTH
+                            if toward_north
+                            else Direction.NORTH
+                        ),
+                        f"managed-collect:{item}",
+                        block_id,
+                        (
+                            chest_action,
+                            collector_actions[
+                                _position_tile(belt_position)
+                            ],
+                        ),
+                    )
+                    occupied.add(_position_tile(inserter_position))
+                    collection_power_targets.append(inserter_position)
+                    egress_tiles.update(
+                        _position_tile(
+                                chest_position.offset(
+                                    0,
+                                    egress_delta * distance,
+                                )
+                            )
+                            for distance in range(
+                                1,
+                                MINING_ENDPOINT_EGRESS_RUNWAY + 1,
+                            )
+                        )
+                    endpoint_id = (
+                        f"fc-mission-input-{self.mission.spec.id}-"
+                        f"{self.stage.id}-{item}-{endpoint_index:02d}"
+                    )
+                    register_id = (
+                        f"register-{item}-{endpoint_index:02d}"
+                    )
+                    actions.append(
+                        PlanAction(
+                            register_id,
+                            "register_input",
+                            f"Register managed {item} mining buffer.",
+                            {
+                                "endpoint_id": endpoint_id,
+                                "entity": chest_name,
+                                "item": item,
+                                "rate_per_minute": endpoint_rate,
+                                "position": chest_position.to_dict(),
+                                "owner_player": (
+                                    self.mission.spec.owner_player
+                                ),
+                                "block_id": block_id,
+                                "egress_direction": (
+                                    Direction.NORTH
+                                    if toward_north
+                                    else Direction.SOUTH
+                                ),
+                                "egress_inserter_position": (
+                                    egress_inserter_position.to_dict()
+                                ),
+                                "egress_belt_position": (
+                                    egress_belt_position.to_dict()
+                                ),
+                            },
+                            depends_on=(collector_action,),
+                            idempotency_key=(
+                                f"{self.mission.spec.id}:"
+                                f"{self.stage.id}:{register_id}"
+                            ),
+                        )
+                    )
+                    endpoint_contracts.append(
                         {
                             "endpoint_id": endpoint_id,
-                            "entity": chest_name,
                             "item": item,
-                            "rate_per_minute": rate_per_drill,
-                            "position": chest.to_dict(),
-                            "owner_player": self.mission.spec.owner_player,
-                            "block_id": block_id,
-                            "egress_direction": direction,
+                            "rate_per_minute": endpoint_rate,
+                            "position": chest_position.to_dict(),
+                            "egress_direction": (
+                                Direction.NORTH
+                                if toward_north
+                                else Direction.SOUTH
+                            ),
                             "egress_inserter_position": (
                                 egress_inserter_position.to_dict()
                             ),
                             "egress_belt_position": (
                                 egress_belt_position.to_dict()
                             ),
-                        },
-                        depends_on=(chest_action,),
-                        idempotency_key=(
-                            f"{self.mission.spec.id}:{self.stage.id}:{register_id}"
-                        ),
+                        }
                     )
+            if remaining_rate > 1e-6:
+                raise MissionStrategyRequired(
+                    f"{item} collectors are short {remaining_rate:g}/min after grouping"
                 )
-                endpoint_contracts.append(
-                    {
-                        "endpoint_id": endpoint_id,
-                        "item": item,
-                        "rate_per_minute": rate_per_drill,
-                        "position": chest.to_dict(),
-                        "egress_direction": direction,
-                        "egress_inserter_position": (
-                            egress_inserter_position.to_dict()
-                        ),
-                        "egress_belt_position": egress_belt_position.to_dict(),
-                    }
-                )
-                drill_positions.append(drill)
 
         pole_spec = self.catalog.entities.get(pole_name)
         wire_distance = (
-            max(4.0, pole_spec.max_wire_distance - 0.5)
-            if pole_spec
-            else 6.0
+            max(4.0, pole_spec.max_wire_distance - 0.5) if pole_spec else 6.0
         )
-        pole_records = tuple(context.get("power_poles", []))
         anchor_record = min(
-            pole_records,
+            live_pole_records,
             key=lambda value: min(
                 _distance_squared(
                     Position.from_dict(value.get("position")),
@@ -2593,65 +6120,123 @@ class MiningCapabilityPlanner:
             ),
         )
         power_anchor = Position.from_dict(anchor_record.get("position"))
-        anchor_network_id = int(
-            anchor_record.get("electric_network_id", 0) or 0
-        )
+        anchor_network_id = int(anchor_record.get("electric_network_id", 0) or 0)
         powered_poles = tuple(
             Position.from_dict(value.get("position"))
-            for value in pole_records
+            for value in live_pole_records
             if (
-                anchor_network_id == 0
-                or int(value.get("electric_network_id", 0) or 0)
-                == anchor_network_id
+                producer_network_ids
+                or anchor_network_id == 0
+                or int(value.get("electric_network_id", 0) or 0) == anchor_network_id
             )
         )
-        supply_radius = (
-            max(1.0, pole_spec.supply_area_distance + 1.0)
-            if pole_spec
-            else 3.0
+        pole_supply_distance = (
+            pole_spec.supply_area_distance
+            if pole_spec and pole_spec.supply_area_distance > 0
+            else 2.5
+        )
+        drill_supply_radius = max(
+            1.0,
+            pole_supply_distance + 1.0,
+        )
+        collection_supply_radius = max(
+            1.0,
+            pole_supply_distance,
         )
 
-        def pole_covers_drill(pole: Position, drill: Position) -> bool:
-            return (
-                abs(pole.x - drill.x) <= supply_radius
-                and abs(pole.y - drill.y) <= supply_radius
-            )
+        def pole_covers_target(
+            pole: Position,
+            target: Position,
+            radius: float,
+        ) -> bool:
+            return abs(pole.x - target.x) <= radius and abs(pole.y - target.y) <= radius
 
         pole_targets: list[Position] = []
-        for drill in drill_positions:
+        power_targets = (
+            *((position, drill_supply_radius) for position in drill_positions),
+            *(
+                (position, collection_supply_radius)
+                for position in collection_power_targets
+            ),
+        )
+        for target_position, target_radius in power_targets:
             if any(
-                pole_covers_drill(pole, drill)
+                pole_covers_target(
+                    pole,
+                    target_position,
+                    target_radius,
+                )
                 for pole in (*powered_poles, *pole_targets)
             ):
                 continue
-            target = None
-            for offset_x, offset_y in ((0, 3), (3, 0), (0, -3), (-3, 0)):
-                candidate = drill.offset(offset_x, offset_y)
+            maximum_offset = math.floor(target_radius)
+            pole_candidate_offsets = sorted(
+                (
+                    (offset_x, offset_y)
+                    for offset_x in range(
+                        -maximum_offset,
+                        maximum_offset + 1,
+                    )
+                    for offset_y in range(
+                        -maximum_offset,
+                        maximum_offset + 1,
+                    )
+                    if max(abs(offset_x), abs(offset_y)) >= 2
+                ),
+                key=lambda offset: (
+                    offset[0] * offset[0] + offset[1] * offset[1],
+                    abs(offset[0]) + abs(offset[1]),
+                    offset[1],
+                    offset[0],
+                ),
+            )
+            pole_target = None
+            for offset_x, offset_y in pole_candidate_offsets:
+                candidate = target_position.offset(
+                    offset_x,
+                    offset_y,
+                )
                 tile = _position_tile(candidate)
                 if (
                     tile not in occupied
                     and tile not in blocked
+                    and tile not in belt_tiles
                     and tile not in egress_tiles
                 ):
-                    target = candidate
+                    pole_target = candidate
                     break
-            if target is None:
+            if pole_target is None:
                 raise MissionStrategyRequired(
-                    f"no collision-free pole position covers mining drill at "
-                    f"{drill.x:g},{drill.y:g}"
+                    f"no collision-free pole position covers mining target at "
+                    f"{target_position.x:g},{target_position.y:g}"
                 )
-            pole_targets.append(target)
-            occupied.add(_position_tile(target))
+            pole_targets.append(pole_target)
+            occupied.add(_position_tile(pole_target))
 
-        existing_poles = {
-            _position_tile(position) for position in powered_poles
+        existing_poles = {_position_tile(position) for position in powered_poles}
+        other_existing_poles = {
+            _position_tile(Position.from_dict(value.get("position")))
+            for value in pole_records
+            if _position_tile(Position.from_dict(value.get("position")))
+            not in existing_poles
         }
         planned_poles: dict[tuple[int, int], str] = {}
         network_points = list(powered_poles) or [power_anchor]
-        for target in sorted(
-            pole_targets,
-            key=lambda value: (value.y, value.x),
+        network_tiles = {_position_tile(position) for position in network_points}
+        pole_bounds = (
+            math.ceil(float(zone["left_top_x"])),
+            math.ceil(float(zone["left_top_y"])),
+            math.floor(float(zone["right_bottom_x"])),
+            math.floor(float(zone["right_bottom_y"])),
+        )
+        for target_index, target in enumerate(
+            sorted(
+                pole_targets,
+                key=lambda value: (value.y, value.x),
+            ),
+            start=1,
         ):
+            power_block_id = f"mining-power-{target_index:03d}"
             connection = min(
                 network_points,
                 key=lambda value: (
@@ -2664,57 +6249,61 @@ class MiningCapabilityPlanner:
                 _position_tile(connection),
                 "",
             )
-            for point in _straight_pole_chain(
+            start_tile = _position_tile(connection)
+            target_tile = _position_tile(target)
+            pole_blocked = (
+                blocked
+                | _site_water_tiles(context)
+                | occupied
+                | belt_tiles
+                | egress_tiles
+                | other_existing_poles
+            )
+            pole_blocked.difference_update(existing_poles)
+            pole_blocked.difference_update(planned_poles)
+            pole_blocked.discard(start_tile)
+            pole_blocked.discard(target_tile)
+            path = _bounded_wire_path(
                 connection,
                 target,
+                pole_blocked,
                 wire_distance,
-            ):
+                pole_bounds,
+            )
+            if not path:
+                raise MissionStrategyRequired(
+                    f"no connected pole route reaches mining target at "
+                    f"{target.x:g},{target.y:g}"
+                )
+            for point in path[1:]:
                 snapped = Position(
                     math.floor(point.x) + 0.5,
                     math.floor(point.y) + 0.5,
                 )
-                chosen = None
-                for offset_x, offset_y in (
-                    (0, 0),
-                    (1, 0),
-                    (-1, 0),
-                    (0, 1),
-                    (0, -1),
-                    (1, 1),
-                    (-1, -1),
-                ):
-                    candidate = snapped.offset(offset_x, offset_y)
-                    tile = _position_tile(candidate)
-                    if tile in existing_poles:
-                        chosen = None
-                        break
-                    if tile not in blocked and (
-                        tile not in occupied or tile == _position_tile(target)
-                    ) and tile not in egress_tiles:
-                        chosen = candidate
-                        break
-                if chosen is None:
+                tile = _position_tile(snapped)
+                if tile in existing_poles:
+                    previous_action = ""
+                    if tile not in network_tiles:
+                        network_points.append(snapped)
+                        network_tiles.add(tile)
                     continue
-                tile = _position_tile(chosen)
                 action_id = planned_poles.get(tile)
                 if action_id is None:
                     dependencies = (previous_action,) if previous_action else ()
                     action_id = add_build(
                         pole_name,
-                        chosen,
+                        snapped,
                         Direction.NORTH,
                         "mining-power",
-                        "mining-power",
+                        power_block_id,
                         dependencies,
                     )
                     planned_poles[tile] = action_id
                     occupied.add(tile)
                 previous_action = action_id
-                if not any(
-                    _position_tile(value) == tile
-                    for value in network_points
-                ):
-                    network_points.append(chosen)
+                if tile not in network_tiles:
+                    network_points.append(snapped)
+                    network_tiles.add(tile)
 
         packages = _make_work_packages(
             actions,
@@ -2730,6 +6319,8 @@ class MiningCapabilityPlanner:
             force=self.mission.spec.force,
             surface=sketch.surfaces[0],
         )
+        aggregate_rates = self._output_rates()
+        measured_build_rates = self._build_rates()
         mining_targets = tuple(
             VerificationTarget(
                 item,
@@ -2737,20 +6328,33 @@ class MiningCapabilityPlanner:
                 rate * 0.9,
                 "final",
             )
-            for item, rate in sorted(self._output_rates().items())
+            for item, rate in sorted(measured_build_rates.items())
+            if rate > 1e-6
         )
+        if not mining_targets:
+            raise MissionStrategyRequired(
+                "registered mining endpoints already satisfy this stage"
+            )
         verification = VerificationSpec(
             mining_targets[0].item,
             mining_targets[0].target_rate_per_minute,
             mining_targets[0].minimum_rate_per_minute,
             targets=mining_targets,
             domain="mining-outputs",
-            contracts={"endpoints": endpoint_contracts},
+            contracts={
+                "endpoints": endpoint_contracts,
+                "aggregate_rates": aggregate_rates,
+                "fluid_inputs": [
+                    endpoint.to_dict() for endpoint in used_fluid_endpoints
+                ],
+                "fluid_routes": fluid_route_contracts,
+            },
         )
         quote = {
             "materials": dict(required),
             "power_kw": required["electric-mining-drill"] * 90.0,
             "area_tiles": _area_for_previews(previews),
+            "fluid_inputs": dict(fluid_requirements),
         }
         plan = PlanRevision(
             plan_id=f"fc-plan-{self.mission.spec.id}-{self.stage.id}",
@@ -2775,7 +6379,9 @@ class MiningCapabilityPlanner:
             planner_version=self.id,
             work_packages=tuple(packages),
             verification=verification,
-            revision_schema=3,
+            revision_schema=4 if fluid_requirements else 3,
+            fluid_endpoints=used_fluid_endpoints,
+            fluid_allocations=fluid_allocations,
             mission_id=self.mission.spec.id,
             mission_stage_id=self.stage.id,
             mission_envelope_hash=self.mission.envelope.envelope_hash,
@@ -2783,6 +6389,178 @@ class MiningCapabilityPlanner:
         )
         self._compiled[sketch.id] = plan
         return plan
+
+    def _compile_fluid_network(
+        self,
+        *,
+        source_buffers: dict[str, list[dict[str, Any]]],
+        fluid_requirements: dict[str, float],
+        used_fluid_endpoints: tuple[FluidEndpoint, ...],
+        blocked: set[tuple[int, int]],
+        occupied: set[tuple[int, int]],
+        egress_tiles: set[tuple[int, int]],
+        context: dict[str, Any],
+        capabilities: CapabilitySnapshot,
+    ) -> tuple[tuple[PlanAction, ...], list[dict[str, Any]]]:
+        if not fluid_requirements:
+            return (), []
+        drill_spec = self.catalog.entities.get("electric-mining-drill")
+        if drill_spec is None:
+            raise MissionStrategyRequired(
+                "fluid-assisted mining has no electric-mining-drill metadata"
+            )
+        endpoints_by_fluid: dict[str, list[FluidEndpoint]] = {}
+        for endpoint in used_fluid_endpoints:
+            endpoints_by_fluid.setdefault(endpoint.fluid, []).append(endpoint)
+        fluid_requests: list[FluidRouteRequest] = []
+        contracts: list[dict[str, Any]] = []
+        zone = dict(
+            (self.mission.envelope.expansion_zones[0]).get("area")
+            or self.mission.envelope.expansion_zones[0]
+        )
+
+        def in_zone(position: Position) -> bool:
+            return float(zone["left_top_x"]) <= position.x <= float(
+                zone["right_bottom_x"]
+            ) and float(zone["left_top_y"]) <= position.y <= float(
+                zone["right_bottom_y"]
+            )
+
+        for item in sorted(source_buffers):
+            resource = self.catalog.resources.get(item)
+            if resource is None or not resource.required_fluid:
+                continue
+            sources = endpoints_by_fluid.get(resource.required_fluid, [])
+            if not sources:
+                raise MissionStrategyRequired(
+                    f"no allocated fluid endpoint supplies "
+                    f"{resource.required_fluid}"
+                )
+            records = sorted(
+                source_buffers[item],
+                key=lambda value: (
+                    value["drill_position"].y,
+                    value["drill_position"].x,
+                ),
+            )
+            per_drill_rate = (
+                self._rate_per_drill(item)
+                * resource.fluid_amount
+                / self._resource_output_per_mining_action(item)
+            )
+            for index, record in enumerate(records, start=1):
+                endpoint = sources[(index - 1) % len(sources)]
+                drill_position = record["drill_position"]
+                drill_direction = int(record["direction"])
+                reserved_port = record.get("fluid_port")
+                ports = (
+                    [(reserved_port[0], reserved_port[1])]
+                    if reserved_port is not None
+                    else fluid_connection_points(
+                        drill_spec,
+                        drill_position,
+                        direction=drill_direction,
+                    )
+                )
+                legal_ports = [
+                    value
+                    for value in ports
+                    if (
+                        _position_tile(value[0]) not in blocked
+                        and (
+                            reserved_port is not None
+                            or _position_tile(value[0]) not in occupied
+                        )
+                        and _position_tile(value[0]) not in egress_tiles
+                        and in_zone(value[0])
+                    )
+                ]
+                if not legal_ports:
+                    raise MissionStrategyRequired(
+                        f"no clear {resource.required_fluid} port reaches "
+                        f"{item} drill at {drill_position.x:g},"
+                        f"{drill_position.y:g}"
+                    )
+                source_position = (
+                    endpoint.connection_position or endpoint.position
+                )
+                target_position, _ = min(
+                    legal_ports,
+                    key=lambda value: (
+                        _distance_squared(source_position, value[0]),
+                        int(value[1]),
+                        value[0].y,
+                        value[0].x,
+                    ),
+                )
+                route_id = f"mining-fluid-{item}-{index:03d}"
+                fluid_requests.append(
+                    FluidRouteRequest(
+                        route_id,
+                        resource.required_fluid,
+                        source_position,
+                        target_position,
+                        target_dependency=str(record["drill_action"]),
+                        block_id=f"mining-{item}-{index:03d}",
+                        target_clearance=(
+                            reserved_port[2]
+                            if reserved_port is not None
+                            else ()
+                        ),
+                    )
+                )
+                contracts.append(
+                    {
+                        "id": route_id,
+                        "fluid": resource.required_fluid,
+                        "source_endpoint_id": endpoint.id,
+                        "target_item": item,
+                        "target_position": target_position.to_dict(),
+                        "rate_per_minute": per_drill_rate,
+                    }
+                )
+        route_terminals = {
+            _position_tile(request.source) for request in fluid_requests
+        } | {
+            _position_tile(request.target) for request in fluid_requests
+        }
+        try:
+            pipe_actions, route_action_ids = compile_fluid_pipe_routes(
+                fluid_requests,
+                blocked_tiles=(
+                    blocked
+                    | occupied
+                    | egress_tiles
+                    | _site_water_tiles(context)
+                )
+                - route_terminals,
+                underground_crossing_tiles=(
+                    occupied | egress_tiles
+                    if "pipe-to-ground" in capabilities.entities
+                    else ()
+                ),
+                owner_player=self.mission.spec.owner_player,
+                idempotency_prefix=(
+                    f"{self.mission.spec.id}:{self.stage.id}"
+                ),
+                action_id_prefix="mining-pipe",
+                fluid_priority=tuple(sorted(fluid_requirements)),
+                compact_straight_runs=True,
+                grow_from_existing_network=True,
+            )
+        except ValueError as exc:
+            raise MissionStrategyRequired(
+                f"fluid-assisted mining routing failed: {exc}"
+            ) from exc
+        return pipe_actions, [
+            {
+                **contract,
+                "action_ids": list(
+                    route_action_ids.get(str(contract["id"]), ())
+                ),
+            }
+            for contract in contracts
+        ]
 
     def _output_rates(self) -> dict[str, float]:
         return {
@@ -2792,12 +6570,32 @@ class MiningCapabilityPlanner:
             ).items()
         }
 
+    def _build_rates(self) -> dict[str, float]:
+        targets = self._output_rates()
+        existing: Counter[str] = Counter()
+        for value in self.snapshot.input_endpoints:
+            endpoint = (
+                value
+                if isinstance(value, InputEndpoint)
+                else InputEndpoint.from_dict(value)
+            )
+            if (
+                endpoint.item in targets
+                and endpoint.force == self.mission.spec.force
+                and endpoint.surface == "nauvis"
+                and endpoint.owner_player == self.mission.spec.owner_player
+                and endpoint.unit_number > 0
+            ):
+                existing[endpoint.item] += max(
+                    0.0,
+                    endpoint.rate_per_minute,
+                )
+        return {item: max(0.0, rate - existing[item]) for item, rate in targets.items()}
+
     def _rate_per_drill(self, item: str) -> float:
         drill = self.catalog.entities.get("electric-mining-drill")
         mining_speed = (
-            drill.mining_speed
-            if drill is not None and drill.mining_speed > 0
-            else 0.5
+            drill.mining_speed if drill is not None and drill.mining_speed > 0 else 0.5
         )
         resource = self.catalog.resources.get(item)
         if resource is None:
@@ -2810,6 +6608,64 @@ class MiningCapabilityPlanner:
         if output <= 0:
             output = 1.0
         return mining_speed / resource.mining_time * output * 60
+
+    def _resource_output_per_mining_action(self, item: str) -> float:
+        resource = self.catalog.resources.get(item)
+        if resource is None:
+            return 1.0
+        output = sum(
+            product.amount * product.probability
+            for product in resource.products
+            if product.type == "item" and product.name == item
+        )
+        return output if output > 0 else 1.0
+
+    def _fluid_requirements(
+        self,
+        build_rates: dict[str, float],
+    ) -> dict[str, float]:
+        requirements: Counter[str] = Counter()
+        for item, rate in sorted(build_rates.items()):
+            resource = self.catalog.resources.get(item)
+            if (
+                resource is None
+                or not resource.required_fluid
+                or resource.fluid_amount <= 0
+                or rate <= 0
+            ):
+                continue
+            requirements[resource.required_fluid] += (
+                rate
+                * resource.fluid_amount
+                / self._resource_output_per_mining_action(item)
+            )
+        return dict(requirements)
+
+    def _fluid_endpoints(self) -> tuple[FluidEndpoint, ...]:
+        endpoints = (
+            value
+            if isinstance(value, FluidEndpoint)
+            else FluidEndpoint.from_dict(value)
+            for value in self.snapshot.fluid_endpoints
+        )
+        return tuple(
+            sorted(
+                (
+                    endpoint
+                    for endpoint in endpoints
+                    if endpoint.force == self.mission.spec.force
+                    and endpoint.surface == "nauvis"
+                    and endpoint.owner_player == self.mission.spec.owner_player
+                    and endpoint.unit_number > 0
+                ),
+                key=lambda endpoint: (
+                    endpoint.fluid,
+                    endpoint.position.y,
+                    endpoint.position.x,
+                    endpoint.id,
+                ),
+            )
+        )
 
     @staticmethod
     def _chest_name(capabilities: CapabilitySnapshot) -> str:
@@ -2868,7 +6724,11 @@ class SmeltingCapabilityPlanner:
         furnace = self._furnace_name(capabilities)
         chest = MiningCapabilityPlanner._chest_name(capabilities)
         pole = MiningCapabilityPlanner._pole_name(capabilities)
-        for entity in ("transport-belt", "inserter"):
+        for entity in (
+            "transport-belt",
+            "inserter",
+            "long-handed-inserter",
+        ):
             if entity not in capabilities.entities:
                 reasons.append(f"{entity} is not currently placeable")
         if not furnace:
@@ -2934,8 +6794,7 @@ class SmeltingCapabilityPlanner:
         deficient = {
             target.item: float(measured.get(target.item, 0))
             for target in targets
-            if float(measured.get(target.item, 0))
-            < target.minimum_rate_per_minute
+            if float(measured.get(target.item, 0)) < target.minimum_rate_per_minute
         }
         return {"ok": not deficient, "deficient": deficient}
 
@@ -2952,16 +6811,24 @@ class SmeltingCapabilityPlanner:
         furnace_name = self._furnace_name(capabilities)
         chest_name = MiningCapabilityPlanner._chest_name(capabilities)
         pole_name = MiningCapabilityPlanner._pole_name(capabilities)
-        if not furnace_name or not chest_name or not pole_name:
+        if (
+            not furnace_name
+            or not chest_name
+            or not pole_name
+            or "long-handed-inserter" not in capabilities.entities
+        ):
             raise MissionStrategyRequired(
-                "smelting requires a currently placeable furnace, chest, and pole"
+                "smelting requires a currently placeable furnace, chest, "
+                "pole, and long-handed inserter"
             )
         context = self.snapshot.site_context or {}
         endpoints = self._endpoints()
         outputs = self._output_rates()
+        batch_production = bool(
+            self.stage.verification.get("batch_production", False)
+        )
         row_inputs = {
-            output_item: self._smelting_input(output_item)
-            for output_item in outputs
+            output_item: self._smelting_input(output_item) for output_item in outputs
         }
         if len(set(row_inputs.values())) != len(row_inputs):
             raise MissionStrategyRequired(
@@ -2969,16 +6836,12 @@ class SmeltingCapabilityPlanner:
                 "item per output row"
             )
         furnace_rates = {
-            item: self._furnace_rate(furnace_name, item)
-            for item in outputs
+            item: self._furnace_rate(furnace_name, item) for item in outputs
         }
         furnace_spec = self.catalog.machines.get(furnace_name)
         even_furnace = bool(
             furnace_spec
-            and (
-                furnace_spec.width % 2 == 0
-                or furnace_spec.height % 2 == 0
-            )
+            and (furnace_spec.width % 2 == 0 or furnace_spec.height % 2 == 0)
         )
         counts = {
             item: math.ceil(rate / furnace_rates[item])
@@ -2988,9 +6851,7 @@ class SmeltingCapabilityPlanner:
         bounds = dict(zone.get("area") or zone)
         required_input_items = {*row_inputs.values(), "coal"}
         relevant_endpoints = [
-            endpoint
-            for endpoint in endpoints
-            if endpoint.item in required_input_items
+            endpoint for endpoint in endpoints if endpoint.item in required_input_items
         ]
         available_relevant_endpoints = [
             endpoint
@@ -3005,22 +6866,16 @@ class SmeltingCapabilityPlanner:
                 if endpoint.item == item
             ]
             return available or [
-                endpoint
-                for endpoint in relevant_endpoints
-                if endpoint.item == item
+                endpoint for endpoint in relevant_endpoints if endpoint.item == item
             ]
 
         source_x_by_item = {
-            item: sum(
-                endpoint.position.x for endpoint in placement_sources(item)
-            )
+            item: sum(endpoint.position.x for endpoint in placement_sources(item))
             / len(placement_sources(item))
             for item in row_inputs.values()
         }
         source_y_by_item = {
-            item: sum(
-                endpoint.position.y for endpoint in placement_sources(item)
-            )
+            item: sum(endpoint.position.y for endpoint in placement_sources(item))
             / len(placement_sources(item))
             for item in row_inputs.values()
         }
@@ -3034,28 +6889,85 @@ class SmeltingCapabilityPlanner:
                 ),
             )
         )
-        lane_spacing = 6
-        row_spacing = 12
+        lane_spacing = 3
+        # Leave a complete extraction runway behind each registered output
+        # chest. The next row's fuel belt starts four tiles before its furnace.
+        row_spacing = 20
+        collector_inserter_name = (
+            "fast-inserter" if "fast-inserter" in capabilities.entities else "inserter"
+        )
+        collector_capacity = (
+            FAST_INSERTER_CHEST_RATE
+            if collector_inserter_name == "fast-inserter"
+            else 45.0
+        )
         output_chest_counts = {
-            item: max(1, math.ceil(rate / 45.0))
+            item: min(
+                counts[item],
+                max(2, math.ceil(rate / collector_capacity)),
+            )
             for item, rate in outputs.items()
         }
-        right_extent = max(
-            (counts[item] - 1) * lane_spacing
-            + 3
-            + (output_chest_counts[item] - 1) * 4
-            + 2
-            for item in ordered_outputs
+        output_machine_groups: dict[str, tuple[int, ...]] = {}
+        output_lane_offsets: dict[str, tuple[tuple[float, ...], ...]] = {}
+        output_collector_offsets: dict[str, tuple[float, ...]] = {}
+        output_contract_rates: dict[str, tuple[float, ...]] = {}
+        for item in ordered_outputs:
+            collector_count = output_chest_counts[item]
+            base_group_size, larger_groups = divmod(
+                counts[item],
+                collector_count,
+            )
+            group_sizes = tuple(
+                base_group_size + (1 if index < larger_groups else 0)
+                for index in range(collector_count)
+            )
+            if any(size <= 0 for size in group_sizes):
+                raise MissionStrategyRequired(
+                    f"{item} needs more furnaces before its output can be "
+                    "partitioned into independent buffers"
+                )
+            cursor = 0.0
+            lane_groups: list[tuple[float, ...]] = []
+            collector_offsets: list[float] = []
+            for size in group_sizes:
+                lanes = tuple(cursor + index * lane_spacing for index in range(size))
+                collector_offset = lanes[-1] + 3
+                lane_groups.append(lanes)
+                collector_offsets.append(collector_offset)
+                cursor = collector_offset + 3
+            remaining_rate = outputs[item]
+            contract_rates = [0.0] * collector_count
+            # Ore enters from the right and moves west. Assign the right-most
+            # groups first so each advertised endpoint rate is sustainable
+            # even when the row is operating exactly at its approved input rate.
+            for index in range(collector_count - 1, -1, -1):
+                group_capacity = group_sizes[index] * furnace_rates[item]
+                contract_rates[index] = min(group_capacity, remaining_rate)
+                remaining_rate -= contract_rates[index]
+            if remaining_rate > 1e-6:
+                raise MissionStrategyRequired(
+                    f"{item} output groups are short by {remaining_rate:g}/min"
+                )
+            output_machine_groups[item] = group_sizes
+            output_lane_offsets[item] = tuple(lane_groups)
+            output_collector_offsets[item] = tuple(collector_offsets)
+            output_contract_rates[item] = tuple(contract_rates)
+        common_input_offset = (
+            max(
+                output_collector_offsets[item][-1]
+                for item in ordered_outputs
+            )
+            + 11
         )
+        right_extent = common_input_offset + 2
         source_min_x = min(
             endpoint.position.x
-            for endpoint in (
-                available_relevant_endpoints or relevant_endpoints
-            )
+            for endpoint in (available_relevant_endpoints or relevant_endpoints)
         )
         anchor_x = min(
             float(bounds["right_bottom_x"]) - right_extent - 8,
-            max(float(bounds["left_top_x"]) + 8, source_min_x + 24),
+            max(float(bounds["left_top_x"]) + 8, source_min_x - 24),
         )
         if anchor_x < float(bounds["left_top_x"]) + 8:
             raise MissionStrategyRequired(
@@ -3066,9 +6978,7 @@ class SmeltingCapabilityPlanner:
         ) / 2
         source_ys = sorted(
             endpoint.position.y
-            for endpoint in (
-                available_relevant_endpoints or relevant_endpoints
-            )
+            for endpoint in (available_relevant_endpoints or relevant_endpoints)
         )
         source_center_y = source_ys[len(source_ys) // 2]
         if abs(source_center_y - zone_center_y) > 64:
@@ -3081,31 +6991,33 @@ class SmeltingCapabilityPlanner:
             float(bounds["right_bottom_y"]) - 8,
             max(float(bounds["left_top_y"]) + 8, center_y),
         )
-        blocked_world = _site_blocked_tiles(context)
+        blocked_world = (
+            _site_blocked_tiles(context)
+            | _site_transport_discharge_tiles(context)
+            | _site_water_tiles(context)
+        )
 
         def fixed_layout_tiles(candidate_y: float) -> set[tuple[int, int]]:
             fixed: set[tuple[int, int]] = set()
             candidate_x = math.floor(anchor_x) + 0.5
+            candidate_common_input_x = candidate_x + common_input_offset
             output_inserter_offset = 1 if even_furnace else 2
             output_belt_offset = output_inserter_offset + 1
             for row_index, output_item in enumerate(ordered_outputs):
                 row_center_y = candidate_y + row_index * row_spacing
                 input_y = row_center_y - 3
+                coal_y = input_y - 1
                 output_y = row_center_y + output_belt_offset
-                last_lane_x = (
-                    candidate_x
-                    + (counts[output_item] - 1) * lane_spacing
-                )
-                for index in range(counts[output_item]):
+                lane_groups = output_lane_offsets[output_item]
+                collector_offsets = output_collector_offsets[output_item]
+                for lane_offset in (
+                    offset for group in lane_groups for offset in group
+                ):
                     lane = Position(
-                        candidate_x + index * lane_spacing,
+                        candidate_x + lane_offset,
                         row_center_y,
                     )
-                    center = (
-                        lane.offset(-0.5, -0.5)
-                        if even_furnace
-                        else lane
-                    )
+                    center = lane.offset(-0.5, -0.5) if even_furnace else lane
                     center_x, center_tile_y = _position_tile(center)
                     machine_left = center_x - furnace_spec.width // 2
                     machine_top = center_tile_y - furnace_spec.height // 2
@@ -3121,56 +7033,69 @@ class SmeltingCapabilityPlanner:
                         )
                     )
                     fixed.add(_position_tile(lane.offset(0, -2)))
-                    fixed.add(
-                        _position_tile(
-                            lane.offset(0, output_inserter_offset)
-                        )
-                    )
+                    fixed.add(_position_tile(lane.offset(-1, -2)))
+                    fixed.add(_position_tile(lane.offset(0, output_inserter_offset)))
                 for tile_x in range(
                     math.floor(candidate_x - 4),
-                    math.floor(last_lane_x) + 1,
+                    math.floor(candidate_common_input_x) + 1,
                 ):
                     fixed.add((tile_x, math.floor(input_y)))
-                last_collector_x = (
-                    last_lane_x
-                    + 3
-                    + (output_chest_counts[output_item] - 1) * 4
+                    fixed.add((tile_x, math.floor(coal_y)))
+                fixed.update(
+                    (
+                        math.floor(candidate_common_input_x) + lateral,
+                        math.floor(input_y) + distance,
+                    )
+                    for lateral in (-1, 0, 1)
+                    for distance in range(
+                        1,
+                        SMELTING_INPUT_APPROACH_RUNWAY + 1,
+                    )
                 )
-                for tile_x in range(
-                    math.floor(candidate_x),
-                    math.floor(last_collector_x) + 1,
+                for lanes, collector_offset in zip(
+                    lane_groups,
+                    collector_offsets,
+                    strict=True,
                 ):
-                    fixed.add((tile_x, math.floor(output_y)))
-                for collector_index in range(
-                    output_chest_counts[output_item]
-                ):
-                    collector_x = last_lane_x + 3 + collector_index * 4
+                    for tile_x in range(
+                        math.floor(candidate_x + lanes[0]),
+                        math.floor(candidate_x + collector_offset) + 1,
+                    ):
+                        fixed.add((tile_x, math.floor(output_y)))
+                for collector_offset in collector_offsets:
+                    collector_x = candidate_x + collector_offset
                     collector = Position(collector_x, output_y)
                     chest = collector.offset(0, 2)
                     fixed.add(_position_tile(collector.offset(0, 1)))
                     fixed.add(_position_tile(chest))
-                    fixed.add(_position_tile(chest.offset(0, 1)))
-                    fixed.add(_position_tile(chest.offset(0, 2)))
+                    fixed.update(
+                        _position_tile(chest.offset(0, distance))
+                        for distance in range(1, 7)
+                    )
+            candidate_coal_ys = [
+                math.floor(candidate_y + row_index * row_spacing - 4)
+                for row_index in range(len(ordered_outputs))
+            ]
+            candidate_coal_trunk_x = candidate_common_input_x + 2
+            fixed.update(
+                (math.floor(candidate_coal_trunk_x), coal_y)
+                for coal_y in range(
+                    min(candidate_coal_ys),
+                    max(candidate_coal_ys) + 1,
+                )
+            )
+            fixed.update(
+                (math.floor(candidate_common_input_x + 1), coal_y)
+                for coal_y in candidate_coal_ys
+            )
             return fixed
 
-        for rejected_y in rejected_layout_rows:
-            blocked_world.update(fixed_layout_tiles(rejected_y))
-
         layout_height = (len(ordered_outputs) - 1) * row_spacing
-        preferred_row_y = (
-            math.floor(center_y - layout_height / 2) + 0.5
-        )
+        preferred_row_y = math.floor(center_y - layout_height / 2) + 0.5
         row_y = None
-        minimum_row_y = (
-            math.floor(float(bounds["left_top_y"]) + 4) + 0.5
-        )
+        minimum_row_y = math.floor(float(bounds["left_top_y"]) + 4) + 0.5
         maximum_row_y = (
-            math.floor(
-                float(bounds["right_bottom_y"])
-                - layout_height
-                - 8
-            )
-            + 0.5
+            math.floor(float(bounds["right_bottom_y"]) - layout_height - 8) + 0.5
         )
         nearby_offsets = (
             0,
@@ -3191,10 +7116,7 @@ class SmeltingCapabilityPlanner:
             -16,
             16,
         )
-        candidate_rows = {
-            preferred_row_y + offset
-            for offset in nearby_offsets
-        }
+        candidate_rows = {preferred_row_y + offset for offset in nearby_offsets}
         candidate_rows.update(
             minimum_row_y + offset
             for offset in range(
@@ -3215,11 +7137,9 @@ class SmeltingCapabilityPlanner:
                 for rejected_y in rejected_layout_rows
             ):
                 continue
-            if (
-                candidate_y - 4 < float(bounds["left_top_y"])
-                or candidate_y + layout_height + 8
-                > float(bounds["right_bottom_y"])
-            ):
+            if candidate_y - 4 < float(
+                bounds["left_top_y"]
+            ) or candidate_y + layout_height + 8 > float(bounds["right_bottom_y"]):
                 continue
             if fixed_layout_tiles(candidate_y).isdisjoint(blocked_world):
                 row_y = candidate_y
@@ -3237,18 +7157,18 @@ class SmeltingCapabilityPlanner:
         belt_items: dict[tuple[int, int], str] = {}
         egress_tiles: set[tuple[int, int]] = set()
         protected_endpoint_egress: set[tuple[int, int]] = set()
+        input_runway_items: dict[tuple[int, int], str] = {}
         entity_at: dict[tuple[int, int], tuple[str, str]] = {}
         underground_types: dict[tuple[int, int], str] = {}
         underground_tunnels = {
             (tile[0], tile[1], axis)
             for value in context.get("blockers", [])
             if str(value.get("name", "")) == "underground-belt"
-            for tile in (
-                _position_tile(Position.from_dict(value.get("position"))),
-            )
+            for tile in (_position_tile(Position.from_dict(value.get("position"))),)
             for axis in (0, 1)
         }
         output_contracts: list[dict[str, Any]] = []
+        longest_input_transit_ticks = 0
 
         def reserve_machine(position: Position) -> None:
             tile_x, tile_y = _position_tile(position)
@@ -3280,14 +7200,20 @@ class SmeltingCapabilityPlanner:
             tile = _position_tile(position)
             belt_item = (
                 role.split(":", 1)[1]
-                if entity in {"transport-belt", "underground-belt"}
-                and ":" in role
+                if entity in {"transport-belt", "underground-belt"} and ":" in role
                 else ""
             )
             if tile in egress_tiles:
                 raise MissionStrategyRequired(
                     "smelting layout occupies reserved output egress at "
                     f"{tile[0]},{tile[1]}"
+                )
+            runway_item = input_runway_items.get(tile)
+            if runway_item is not None and belt_item != runway_item:
+                raise MissionStrategyRequired(
+                    "smelting layout occupies the "
+                    f"{runway_item} input runway at {tile[0]},{tile[1]} "
+                    f"with {entity} for {role}"
                 )
             existing = entity_at.get(tile)
             if existing is not None:
@@ -3301,8 +7227,7 @@ class SmeltingCapabilityPlanner:
                     and belt_items.get(tile, belt_item) != belt_item
                 ):
                     raise MissionStrategyRequired(
-                        "smelting material belts collide at "
-                        f"{tile[0]},{tile[1]}"
+                        f"smelting material belts collide at {tile[0]},{tile[1]}"
                     )
                 if (
                     entity == "underground-belt"
@@ -3310,8 +7235,7 @@ class SmeltingCapabilityPlanner:
                     != belt_to_ground_type
                 ):
                     raise MissionStrategyRequired(
-                        "smelting underground endpoints collide at "
-                        f"{tile[0]},{tile[1]}"
+                        f"smelting underground endpoints collide at {tile[0]},{tile[1]}"
                     )
                 return existing[1]
             if tile in blocked_world:
@@ -3375,66 +7299,77 @@ class SmeltingCapabilityPlanner:
 
         row_starts: dict[str, Position] = {}
         base_x = math.floor(anchor_x) + 0.5
+        common_input_x = base_x + common_input_offset
         output_inserter_offset = 1 if even_furnace else 2
         output_belt_offset = output_inserter_offset + 1
         row_centers = {
             output_item: row_y + row_index * row_spacing
             for row_index, output_item in enumerate(ordered_outputs)
         }
-        coal_row_targets: dict[str, Position] = {}
+        coal_row_belt_actions: dict[str, str] = {}
 
         for output_item in ordered_outputs:
             input_item = row_inputs[output_item]
             row_center_y = row_centers[output_item]
             input_y = row_center_y - 3
+            coal_y = input_y - 1
             output_y = row_center_y + output_belt_offset
-            mixed_item = "+".join(sorted((input_item, "coal")))
-            last_lane_x = (
-                base_x + (counts[output_item] - 1) * lane_spacing
-            )
+            lane_groups = output_lane_offsets[output_item]
+            collector_offsets = output_collector_offsets[output_item]
             row_starts[output_item] = Position(base_x - 4, input_y)
-            coal_row_targets[output_item] = Position(base_x - 2, input_y)
             input_belts: dict[int, str] = {}
             for tile_x in range(
                 math.floor(row_starts[output_item].x),
-                math.floor(last_lane_x) + 1,
+                math.floor(common_input_x) + 1,
             ):
                 input_belts[tile_x] = add_build(
                     "transport-belt",
                     Position(tile_x + 0.5, input_y),
-                    Direction.EAST,
-                    f"mixed-input:{mixed_item}",
+                    Direction.WEST,
+                    f"input-belt:{input_item}",
                     f"smelting-{input_item}",
                 )
-
-            last_collector_x = (
-                last_lane_x
-                + 3
-                + (output_chest_counts[output_item] - 1) * 4
-            )
-            output_belts: dict[int, str] = {}
+            coal_belts: dict[int, str] = {}
             for tile_x in range(
-                math.floor(base_x),
-                math.floor(last_collector_x) + 1,
+                math.floor(row_starts[output_item].x),
+                math.floor(common_input_x) + 1,
             ):
-                output_belts[tile_x] = add_build(
+                coal_belts[tile_x] = add_build(
                     "transport-belt",
-                    Position(tile_x + 0.5, output_y),
-                    Direction.EAST,
-                    f"output-belt:{output_item}",
-                    f"smelting-output-{output_item}",
+                    Position(tile_x + 0.5, coal_y),
+                    Direction.WEST,
+                    "fuel-belt:coal",
+                    f"smelting-coal-row-{output_item}",
                 )
+            coal_row_belt_actions[output_item] = coal_belts[math.floor(common_input_x)]
 
-            for index in range(counts[output_item]):
+            output_belts: dict[int, str] = {}
+            for lanes, collector_offset in zip(
+                lane_groups,
+                collector_offsets,
+                strict=True,
+            ):
+                for tile_x in range(
+                    math.floor(base_x + lanes[0]),
+                    math.floor(base_x + collector_offset) + 1,
+                ):
+                    output_belts[tile_x] = add_build(
+                        "transport-belt",
+                        Position(tile_x + 0.5, output_y),
+                        Direction.EAST,
+                        f"output-belt:{output_item}",
+                        f"smelting-output-{output_item}",
+                    )
+
+            lane_offsets = tuple(
+                offset for group in lane_groups for offset in group
+            )
+            for index, lane_offset in enumerate(lane_offsets):
                 lane = Position(
-                    base_x + index * lane_spacing,
+                    base_x + lane_offset,
                     row_center_y,
                 )
-                center = (
-                    lane.offset(-0.5, -0.5)
-                    if even_furnace
-                    else lane
-                )
+                center = lane.offset(-0.5, -0.5) if even_furnace else lane
                 block_id = f"smelting-{output_item}-{index + 1:02d}"
                 reserve_machine(center)
                 furnace = add_build(
@@ -3450,9 +7385,18 @@ class SmeltingCapabilityPlanner:
                     "inserter",
                     lane.offset(0, -2),
                     Direction.NORTH,
-                    f"feed:{mixed_item}",
+                    f"feed:{input_item}",
                     block_id,
                     depends_on=(furnace, feed_belt),
+                )
+                fuel_belt = coal_belts[math.floor(lane.x - 1)]
+                add_build(
+                    "long-handed-inserter",
+                    lane.offset(-1, -2),
+                    Direction.NORTH,
+                    "fuel:coal",
+                    block_id,
+                    depends_on=(furnace, fuel_belt),
                 )
                 output_belt = output_belts[math.floor(lane.x)]
                 add_build(
@@ -3464,28 +7408,17 @@ class SmeltingCapabilityPlanner:
                     depends_on=(furnace, output_belt),
                 )
 
-            per_chest_rate = (
-                outputs[output_item] / output_chest_counts[output_item]
-            )
-            for collector_index in range(
-                output_chest_counts[output_item]
-            ):
-                collector_x = (
-                    last_lane_x + 3 + collector_index * 4
-                )
-                block_id = (
-                    f"smelting-{output_item}-buffer-"
-                    f"{collector_index + 1:02d}"
-                )
+            for collector_index, collector_offset in enumerate(collector_offsets):
+                collector_x = base_x + collector_offset
+                per_chest_rate = output_contract_rates[output_item][collector_index]
+                block_id = f"smelting-{output_item}-buffer-{collector_index + 1:02d}"
                 collector_inserter = add_build(
-                    "inserter",
+                    collector_inserter_name,
                     Position(collector_x, output_y + 1),
                     Direction.NORTH,
                     f"collect:{output_item}",
                     block_id,
-                    depends_on=(
-                        output_belts[math.floor(collector_x)],
-                    ),
+                    depends_on=(output_belts[math.floor(collector_x)],),
                 )
                 output_chest_position = Position(
                     collector_x,
@@ -3502,32 +7435,50 @@ class SmeltingCapabilityPlanner:
                 egress_inserter_position = output_chest_position.offset(0, 1)
                 egress_belt_position = output_chest_position.offset(0, 2)
                 egress_tiles.update(
-                    {
-                        _position_tile(egress_inserter_position),
-                        _position_tile(egress_belt_position),
-                    }
+                    _position_tile(output_chest_position.offset(0, distance))
+                    for distance in range(1, 7)
                 )
                 endpoint_id = (
                     f"fc-mission-input-{self.mission.spec.id}-"
                     f"{self.stage.id}-{output_item}-"
                     f"{collector_index + 1:02d}"
                 )
-                register_id = (
-                    f"register-{output_item}-{collector_index + 1:02d}"
-                )
-                actions.append(
-                    PlanAction(
-                        register_id,
-                        "register_input",
-                        f"Register {output_item} smelting buffer.",
+                register_id = f"register-{output_item}-{collector_index + 1:02d}"
+                if not batch_production:
+                    actions.append(
+                        PlanAction(
+                            register_id,
+                            "register_input",
+                            f"Register {output_item} smelting buffer.",
+                            {
+                                "endpoint_id": endpoint_id,
+                                "entity": chest_name,
+                                "item": output_item,
+                                "rate_per_minute": per_chest_rate,
+                                "position": output_chest_position.to_dict(),
+                                "owner_player": self.mission.spec.owner_player,
+                                "block_id": block_id,
+                                "egress_direction": Direction.SOUTH,
+                                "egress_inserter_position": (
+                                    egress_inserter_position.to_dict()
+                                ),
+                                "egress_belt_position": (
+                                    egress_belt_position.to_dict()
+                                ),
+                            },
+                            depends_on=(output_chest,),
+                            idempotency_key=(
+                                f"{self.mission.spec.id}:"
+                                f"{self.stage.id}:{register_id}"
+                            ),
+                        )
+                    )
+                    output_contracts.append(
                         {
                             "endpoint_id": endpoint_id,
-                            "entity": chest_name,
                             "item": output_item,
                             "rate_per_minute": per_chest_rate,
                             "position": output_chest_position.to_dict(),
-                            "owner_player": self.mission.spec.owner_player,
-                            "block_id": block_id,
                             "egress_direction": Direction.SOUTH,
                             "egress_inserter_position": (
                                 egress_inserter_position.to_dict()
@@ -3535,150 +7486,162 @@ class SmeltingCapabilityPlanner:
                             "egress_belt_position": (
                                 egress_belt_position.to_dict()
                             ),
-                        },
-                        depends_on=(output_chest,),
-                        idempotency_key=(
-                            f"{self.mission.spec.id}:{self.stage.id}:"
-                            f"{register_id}"
-                        ),
+                        }
                     )
-                )
-                output_contracts.append(
-                    {
-                        "endpoint_id": endpoint_id,
-                        "item": output_item,
-                        "rate_per_minute": per_chest_rate,
-                        "position": output_chest_position.to_dict(),
-                        "egress_direction": Direction.SOUTH,
-                        "egress_inserter_position": (
-                            egress_inserter_position.to_dict()
-                        ),
-                        "egress_belt_position": egress_belt_position.to_dict(),
-                    }
-                )
+
+        for output_item in ordered_outputs:
+            input_item = row_inputs[output_item]
+            target = Position(
+                common_input_x,
+                row_starts[output_item].y,
+            )
+            for distance in range(
+                1,
+                SMELTING_INPUT_APPROACH_RUNWAY + 1,
+            ):
+                for lateral in (-1, 0, 1):
+                    tile = _position_tile(
+                        target.offset(lateral, distance)
+                    )
+                    if tile in entity_at:
+                        raise MissionStrategyRequired(
+                            f"smelting {input_item} input runway is occupied at "
+                            f"{tile[0]},{tile[1]}"
+                        )
+                    input_runway_items[tile] = input_item
+
+        coal_trunk_x = common_input_x + 2
+        coal_row_ys = sorted(
+            math.floor(row_starts[output_item].y) - 1 for output_item in ordered_outputs
+        )
+        coal_placement_sources = [
+            endpoint for endpoint in relevant_endpoints if endpoint.item == "coal"
+        ]
+        if not coal_placement_sources:
+            raise MissionStrategyRequired(
+                "smelting requires a registered coal endpoint"
+            )
+        coal_source_y = sum(
+            endpoint.position.y for endpoint in coal_placement_sources
+        ) / len(coal_placement_sources)
+        coal_flows_south = coal_source_y <= (coal_row_ys[0] + coal_row_ys[-1]) / 2
+        coal_trunk_ys = (
+            list(range(coal_row_ys[0], coal_row_ys[-1] + 1))
+            if coal_flows_south
+            else list(range(coal_row_ys[-1], coal_row_ys[0] - 1, -1))
+        )
+        coal_trunk_actions: dict[int, str] = {}
+        previous_coal_trunk = ""
+        for trunk_y in coal_trunk_ys:
+            coal_trunk_actions[trunk_y] = add_build(
+                "transport-belt",
+                Position(coal_trunk_x, trunk_y + 0.5),
+                (Direction.SOUTH if coal_flows_south else Direction.NORTH),
+                "coal-trunk:coal",
+                "smelting-coal-trunk",
+                depends_on=((previous_coal_trunk,) if previous_coal_trunk else ()),
+            )
+            previous_coal_trunk = coal_trunk_actions[trunk_y]
+        for output_item in ordered_outputs:
+            coal_y = math.floor(row_starts[output_item].y) - 1
+            add_build(
+                "inserter",
+                Position(common_input_x + 1, coal_y + 0.5),
+                Direction.EAST,
+                f"coal-feed:{output_item}",
+                f"smelting-coal-feed-{output_item}",
+                depends_on=(
+                    coal_trunk_actions[coal_y],
+                    coal_row_belt_actions[output_item],
+                ),
+            )
 
         used_inputs: list[InputEndpoint] = []
         requirements = self._input_requirements(furnace_name)
-        allocations = list(ProceduralPlanner._allocate_inputs(
-            endpoints,
-            {
-                item: rate
-                for item, rate in requirements.items()
-                if item != "coal"
-            },
-        ))
-        coal_endpoints = [
-            endpoint for endpoint in endpoints if endpoint.item == "coal"
-        ]
-        coal_remaining_capacity = {
-            endpoint.id: endpoint.available_rate
-            for endpoint in coal_endpoints
-        }
-        coal_allocated: Counter[str] = Counter()
-        coal_routes_by_output: dict[str, list[InputEndpoint]] = {}
-        endpoint_uses: Counter[str] = Counter()
-        coal_per_furnace = 90 * 60 / 4_000
-        for output_item in ordered_outputs:
-            remaining = counts[output_item] * coal_per_furnace
-            routed: list[InputEndpoint] = []
-            for _ in range(4):
-                for endpoint in sorted(
-                    coal_endpoints,
-                    key=lambda value: (
-                        value.allocated_rate_per_minute > 1e-6,
-                        endpoint_uses[value.id],
-                        value.position.y,
-                        value.position.x,
-                        value.id,
+        def endpoint_has_open_extraction(endpoint: InputEndpoint) -> bool:
+            if (
+                endpoint.egress_inserter_position is not None
+                and endpoint.egress_belt_position is not None
+            ):
+                candidates = (
+                    (
+                        endpoint.egress_inserter_position,
+                        endpoint.egress_belt_position,
                     ),
-                ):
-                    available = coal_remaining_capacity[endpoint.id]
-                    take = min(45.0, available, remaining)
-                    if take <= 1e-6:
-                        continue
-                    routed.append(endpoint)
-                    endpoint_uses[endpoint.id] += 1
-                    coal_allocated[endpoint.id] += take
-                    coal_remaining_capacity[endpoint.id] -= take
-                    remaining -= take
-                    if remaining <= 1e-6:
-                        break
-                if remaining <= 1e-6:
-                    break
-            if remaining > 1e-6:
-                raise MissionStrategyRequired(
-                    f"coal endpoints cannot provide enough independent "
-                    f"extraction capacity for {output_item}; missing "
-                    f"{remaining:g}/min"
                 )
-            coal_routes_by_output[output_item] = routed
-        allocations.extend(
-            InputAllocation(
-                endpoint.id,
-                "coal",
-                endpoint.rate_per_minute,
-                endpoint.available_rate,
-                coal_allocated[endpoint.id],
+            else:
+                candidates = (
+                    (
+                        endpoint.position.offset(1, 0),
+                        endpoint.position.offset(2, 0),
+                    ),
+                    (
+                        endpoint.position.offset(-1, 0),
+                        endpoint.position.offset(-2, 0),
+                    ),
+                    (
+                        endpoint.position.offset(0, 1),
+                        endpoint.position.offset(0, 2),
+                    ),
+                    (
+                        endpoint.position.offset(0, -1),
+                        endpoint.position.offset(0, -2),
+                    ),
+                )
+            return any(
+                _position_tile(inserter) not in blocked_world
+                and _position_tile(belt) not in blocked_world
+                for inserter, belt in candidates
             )
-            for endpoint in coal_endpoints
+
+        allocatable_endpoints = tuple(
+            endpoint
+            for endpoint in endpoints
+            if endpoint_has_open_extraction(endpoint)
         )
-        allocations = tuple(allocations)
+        allocations = tuple(
+            ProceduralPlanner._allocate_inputs(
+                allocatable_endpoints,
+                requirements,
+            )
+        )
         allocated_by_endpoint = {
             allocation.endpoint_id: allocation.allocated_rate_per_minute
             for allocation in allocations
         }
+        coal_source_inserter = (
+            "fast-inserter" if "fast-inserter" in capabilities.entities else "inserter"
+        )
+        coal_source_capacity = (
+            FAST_INSERTER_CHEST_RATE
+            if coal_source_inserter == "fast-inserter"
+            else 45.0
+        )
+        ore_source_inserter = coal_source_inserter
+        ore_source_capacity = coal_source_capacity
+        coal_route_endpoints = [
+            endpoint
+            for endpoint in endpoints
+            if endpoint.item == "coal"
+            for _ in range(
+                math.ceil(
+                    allocated_by_endpoint.get(endpoint.id, 0.0) / coal_source_capacity
+                )
+            )
+        ]
+        endpoint_route_uses: Counter[str] = Counter()
 
         def route_inputs(
             item: str,
             item_endpoints: list[InputEndpoint],
             target: Position,
             belt_material: str,
+            *,
+            source_inserter: str = "inserter",
         ) -> None:
-            def outside_corridor_path(
-                start: Position,
-                goal: Position,
-                blocked: set[tuple[int, int]],
-                limit: int,
-            ) -> list[Position]:
-                start_tile = _position_tile(start)
-                goal_tile = _position_tile(goal)
-                for offset in (12, 20, 28):
-                    corridor_x = min(start_tile[0], goal_tile[0]) - offset
-                    first_goal = Position(corridor_x, start_tile[1])
-                    second_goal = Position(corridor_x, goal_tile[1])
-                    first = _bounded_path(start, first_goal, blocked, limit)
-                    if not first:
-                        continue
-                    first_tiles = {
-                        _position_tile(position)
-                        for position in first[:-1]
-                    }
-                    second = _bounded_path(
-                        first_goal,
-                        second_goal,
-                        blocked | first_tiles,
-                        limit,
-                    )
-                    if not second:
-                        continue
-                    second_tiles = {
-                        _position_tile(position)
-                        for position in second[:-1]
-                    }
-                    third = _bounded_path(
-                        second_goal,
-                        goal,
-                        blocked | first_tiles | second_tiles,
-                        limit,
-                    )
-                    if not third:
-                        continue
-                    path = first + second[1:] + third[1:]
-                    if len(path) <= limit:
-                        return path
-                return []
-
+            nonlocal longest_input_transit_ticks
             network_targets = [target]
+            network_transit_ticks = {_position_tile(target): 0}
             collector_active = False
             collector_note = "not-attempted"
             endpoint_escape_tiles: dict[str, set[tuple[int, int]]] = {}
@@ -3728,14 +7691,10 @@ class SmeltingCapabilityPlanner:
                             (0, -1),
                         )
                         for distance in (1, 2)
-                        for dx, dy in (
-                            (axis_x * distance, axis_y * distance),
-                        )
+                        for dx, dy in ((axis_x * distance, axis_y * distance),)
                     }
             all_endpoint_escapes = {
-                tile
-                for tiles in endpoint_escape_tiles.values()
-                for tile in tiles
+                tile for tiles in endpoint_escape_tiles.values() for tile in tiles
             }
             protected_endpoint_egress.update(all_endpoint_escapes)
             collector_foreign_halo = {
@@ -3750,19 +7709,21 @@ class SmeltingCapabilityPlanner:
                     (tile[0], tile[1] - 1),
                 )
             }
+            foreign_input_runways = {
+                tile
+                for tile, runway_item in input_runway_items.items()
+                if runway_item != belt_material
+            }
             if len(item_endpoints) >= 3:
                 collector_note = "no-clear-line"
                 source_tiles = [
-                    _position_tile(endpoint.position)
-                    for endpoint in item_endpoints
+                    _position_tile(endpoint.position) for endpoint in item_endpoints
                 ]
                 minimum_x = min(tile[0] for tile in source_tiles)
                 maximum_x = max(tile[0] for tile in source_tiles)
                 minimum_y = min(tile[1] for tile in source_tiles)
                 maximum_y = max(tile[1] for tile in source_tiles)
-                horizontal_bank = (
-                    maximum_x - minimum_x >= maximum_y - minimum_y
-                )
+                horizontal_bank = maximum_x - minimum_x >= maximum_y - minimum_y
                 collector_positions: list[Position] = []
                 for offset in (4, 6, 8, 10):
                     if horizontal_bank:
@@ -3786,6 +7747,7 @@ class SmeltingCapabilityPlanner:
                         | occupied
                         | belt_tiles
                         | collector_foreign_halo
+                        | foreign_input_runways
                         | egress_tiles
                         | all_endpoint_escapes
                     )
@@ -3827,14 +7789,14 @@ class SmeltingCapabilityPlanner:
                         ),
                     )
                     collector_tiles = {
-                        _position_tile(position)
-                        for position in collector_positions
+                        _position_tile(position) for position in collector_positions
                     }
                     collector_route_blocked = (
                         blocked_world
                         | occupied
                         | belt_tiles
                         | collector_foreign_halo
+                        | foreign_input_runways
                         | egress_tiles
                         | all_endpoint_escapes
                         | (collector_tiles - {_position_tile(exit_position)})
@@ -3851,13 +7813,23 @@ class SmeltingCapabilityPlanner:
                     )
                     if collector_route:
                         collector_note = (
-                            f"{_position_tile(exit_position)}->"
-                            f"{_position_tile(target)}"
+                            f"{_position_tile(exit_position)}->{_position_tile(target)}"
+                        )
+                        collector_route_steps = tuple(
+                            BeltRouteStep(
+                                Position(
+                                    math.floor(point.x) + 0.5,
+                                    math.floor(point.y) + 0.5,
+                                )
+                            )
+                            for point in collector_route
+                        )
+                        collector_suffix_ticks = _belt_route_suffix_ticks(
+                            collector_route_steps,
+                            self.catalog,
                         )
                         previous = ""
-                        for path_index, point in enumerate(
-                            collector_route[:-1]
-                        ):
+                        for path_index, point in enumerate(collector_route[:-1]):
                             following = collector_route[path_index + 1]
                             normalized = Position(
                                 math.floor(point.x) + 0.5,
@@ -3875,14 +7847,18 @@ class SmeltingCapabilityPlanner:
                                 depends_on=((previous,) if previous else ()),
                             )
                         exit_tile = _position_tile(exit_position)
+                        for route_index, route_step in enumerate(
+                            collector_route_steps[:-1]
+                        ):
+                            network_transit_ticks[
+                                _position_tile(route_step.position)
+                            ] = collector_suffix_ticks[route_index]
                         exit_index = (
                             0
                             if exit_position == collector_positions[0]
                             else len(collector_positions) - 1
                         )
-                        for collector_index, position in enumerate(
-                            collector_positions
-                        ):
+                        for collector_index, position in enumerate(collector_positions):
                             tile = _position_tile(position)
                             if tile == exit_tile:
                                 continue
@@ -3901,6 +7877,26 @@ class SmeltingCapabilityPlanner:
                                 direction,
                                 f"collector:{belt_material}",
                                 f"collector-{item}",
+                            )
+                            if exit_index == 0:
+                                path_to_exit = tuple(
+                                    BeltRouteStep(value)
+                                    for value in reversed(
+                                        collector_positions[: collector_index + 1]
+                                    )
+                                )
+                            else:
+                                path_to_exit = tuple(
+                                    BeltRouteStep(value)
+                                    for value in collector_positions[collector_index:]
+                                )
+                            path_ticks = _belt_route_suffix_ticks(
+                                path_to_exit,
+                                self.catalog,
+                            )
+                            network_transit_ticks[tile] = (
+                                (path_ticks[0] if path_ticks else 0)
+                                + network_transit_ticks.get(exit_tile, 0)
                             )
                         network_targets = list(collector_positions)
                         network_targets.extend(collector_route[:-1])
@@ -3931,7 +7927,7 @@ class SmeltingCapabilityPlanner:
                         (tile[0], tile[1] - 1),
                     )
                 }
-                source_specs = (
+                generic_source_specs = (
                     (
                         endpoint.position.offset(1, 0),
                         endpoint.position.offset(2, 0),
@@ -3953,6 +7949,7 @@ class SmeltingCapabilityPlanner:
                         Direction.SOUTH,
                     ),
                 )
+                source_specs = generic_source_specs
                 if (
                     endpoint.egress_inserter_position is not None
                     and endpoint.egress_belt_position is not None
@@ -3962,17 +7959,20 @@ class SmeltingCapabilityPlanner:
                         if endpoint.egress_direction is not None
                         else endpoint.direction
                     )
+                    contracted_source = (
+                        endpoint.egress_inserter_position,
+                        endpoint.egress_belt_position,
+                        {
+                            Direction.NORTH: Direction.SOUTH,
+                            Direction.EAST: Direction.WEST,
+                            Direction.SOUTH: Direction.NORTH,
+                            Direction.WEST: Direction.EAST,
+                        }.get(outward_direction, Direction.WEST),
+                    )
                     source_specs = (
-                        (
-                            endpoint.egress_inserter_position,
-                            endpoint.egress_belt_position,
-                            {
-                                Direction.NORTH: Direction.SOUTH,
-                                Direction.EAST: Direction.WEST,
-                                Direction.SOUTH: Direction.NORTH,
-                                Direction.WEST: Direction.EAST,
-                            }.get(outward_direction, Direction.WEST),
-                        ),
+                        (contracted_source,)
+                        if endpoint_route_uses[endpoint.id] == 0
+                        else generic_source_specs
                     )
                 source_choices = tuple(
                     spec
@@ -3984,6 +7984,7 @@ class SmeltingCapabilityPlanner:
                             | occupied
                             | belt_tiles
                             | foreign_belt_halo
+                            | foreign_input_runways
                             | egress_tiles
                         )
                         and _position_tile(spec[1])
@@ -3992,6 +7993,7 @@ class SmeltingCapabilityPlanner:
                             | occupied
                             | belt_tiles
                             | foreign_belt_halo
+                            | foreign_input_runways
                             | egress_tiles
                         )
                     )
@@ -4011,6 +8013,7 @@ class SmeltingCapabilityPlanner:
                             | occupied
                             | belt_tiles
                             | foreign_belt_halo
+                            | foreign_input_runways
                             | egress_tiles
                             | (
                                 all_endpoint_escapes
@@ -4023,7 +8026,7 @@ class SmeltingCapabilityPlanner:
                             merge_target,
                         )
                         candidate_path = (
-                            outside_corridor_path(
+                            _bounded_outside_corridor_path(
                                 start,
                                 merge_target,
                                 route_blocked,
@@ -4041,8 +8044,7 @@ class SmeltingCapabilityPlanner:
                             )
                         route_steps = (
                             tuple(
-                                BeltRouteStep(position)
-                                for position in candidate_path
+                                BeltRouteStep(position) for position in candidate_path
                             )
                             if candidate_path
                             else ()
@@ -4050,29 +8052,60 @@ class SmeltingCapabilityPlanner:
                         if (
                             not route_steps
                             and "underground-belt" in capabilities.entities
-                            and self.catalog.entities.get(
-                                "underground-belt"
-                            ) is not None
+                            and self.catalog.entities.get("underground-belt")
+                            is not None
                         ):
-                            underground_route = (
-                                _bounded_path_with_underground(
+                            underground_blocked = set(route_blocked)
+                            for _ in range(4):
+                                underground_route = _bounded_path_with_underground(
                                     start,
                                     merge_target,
-                                    route_blocked,
+                                    underground_blocked,
                                     route_limit,
                                     tunnel_occupancy=underground_tunnels,
                                 )
-                            )
-                            route_steps = (
-                                underground_route.steps
-                                if underground_route is not None
-                                else ()
-                            )
+                                candidate_steps = (
+                                    underground_route.steps
+                                    if underground_route is not None
+                                    else ()
+                                )
+                                conflicts: set[tuple[int, int]] = set()
+                                candidate_entities: dict[
+                                    tuple[int, int],
+                                    tuple[str, str],
+                                ] = {}
+                                for route_step in candidate_steps[:-1]:
+                                    route_tile = _position_tile(
+                                        route_step.position
+                                    )
+                                    candidate_entity = (
+                                        route_step.entity,
+                                        route_step.belt_to_ground_type,
+                                    )
+                                    existing_candidate = candidate_entities.get(
+                                        route_tile
+                                    )
+                                    existing_entity = entity_at.get(route_tile)
+                                    if (
+                                        existing_candidate is not None
+                                        and existing_candidate != candidate_entity
+                                    ) or (
+                                        existing_entity is not None
+                                        and existing_entity[0]
+                                        != route_step.entity
+                                    ):
+                                        conflicts.add(route_tile)
+                                    candidate_entities[route_tile] = candidate_entity
+                                if not conflicts:
+                                    route_steps = candidate_steps
+                                    break
+                                underground_blocked.update(conflicts)
                         if route_steps and len(route_steps) <= route_limit:
                             selected_route = (
                                 inserter_position,
                                 direction,
                                 route_steps,
+                                merge_target,
                             )
                             break
                     if selected_route is not None:
@@ -4090,17 +8123,29 @@ class SmeltingCapabilityPlanner:
                         f"network_tiles={len(network_targets)}; "
                         f"source_choices={len(source_choices)}"
                     )
-                inserter_position, direction, route_steps = selected_route
-                underground_tunnels.update(
-                    _underground_tunnel_occupancy(route_steps)
+                inserter_position, direction, route_steps, merge_target = selected_route
+                suffix_ticks = _belt_route_suffix_ticks(
+                    route_steps,
+                    self.catalog,
                 )
+                downstream_ticks = network_transit_ticks.get(
+                    _position_tile(merge_target),
+                    0,
+                )
+                if suffix_ticks:
+                    longest_input_transit_ticks = max(
+                        longest_input_transit_ticks,
+                        suffix_ticks[0] + downstream_ticks,
+                    )
+                underground_tunnels.update(_underground_tunnel_occupancy(route_steps))
                 source_action = add_build(
-                    "inserter",
+                    source_inserter,
                     inserter_position,
                     direction,
                     f"source:{item}",
                     f"source-{endpoint.id}",
                 )
+                endpoint_route_uses[endpoint.id] += 1
                 previous = source_action
                 added_points: list[Position] = []
                 for path_index, route_step in enumerate(route_steps[:-1]):
@@ -4125,22 +8170,32 @@ class SmeltingCapabilityPlanner:
                         f"route:{belt_material}",
                         f"route-{endpoint.id}",
                         depends_on=(previous,),
-                        belt_to_ground_type=(
-                            route_step.belt_to_ground_type
-                        ),
+                        belt_to_ground_type=(route_step.belt_to_ground_type),
                     )
                     previous = belt_action
                     if route_step.entity == "transport-belt":
                         added_points.append(normalized)
+                        network_transit_ticks[_position_tile(normalized)] = (
+                            suffix_ticks[path_index] + downstream_ticks
+                        )
                 network_targets.extend(added_points)
                 used_inputs.append(endpoint)
 
         try:
+            route_inputs(
+                "coal",
+                coal_route_endpoints,
+                Position(
+                    coal_trunk_x,
+                    coal_trunk_ys[0] + 0.5,
+                ),
+                "coal",
+                source_inserter=coal_source_inserter,
+            )
             for output_item in ordered_outputs:
                 item = row_inputs[output_item]
-                belt_material = "+".join(sorted((item, "coal")))
                 needed_rate = requirements[item]
-                selected: list[InputEndpoint] = []
+                selected_endpoints: list[InputEndpoint] = []
                 supplied = 0.0
                 for endpoint in sorted(
                     (
@@ -4155,27 +8210,31 @@ class SmeltingCapabilityPlanner:
                         value.id,
                     ),
                 ):
-                    selected.append(endpoint)
+                    selected_endpoints.append(endpoint)
                     supplied += allocated_by_endpoint[endpoint.id]
                     if supplied + 1e-6 >= needed_rate:
                         break
+                selected = [
+                    endpoint
+                    for endpoint in selected_endpoints
+                    for _ in range(
+                        math.ceil(
+                            allocated_by_endpoint[endpoint.id] / ore_source_capacity
+                        )
+                    )
+                ]
                 route_inputs(
                     item,
                     selected,
-                    row_starts[output_item],
-                    belt_material,
-                )
-                route_inputs(
-                    "coal",
-                    coal_routes_by_output[output_item],
-                    coal_row_targets[output_item],
-                    belt_material,
+                    Position(
+                        common_input_x,
+                        row_starts[output_item].y,
+                    ),
+                    item,
+                    source_inserter=ore_source_inserter,
                 )
         except MissionStrategyRequired as exc:
-            if (
-                "no crossing-free" in str(exc)
-                and len(rejected_layout_rows) < 8
-            ):
+            if "no crossing-free" in str(exc) and len(rejected_layout_rows) < 8:
                 return self._plan(
                     sketch,
                     capabilities,
@@ -4188,9 +8247,7 @@ class SmeltingCapabilityPlanner:
 
         pole_spec = self.catalog.entities.get(pole_name)
         wire_distance = (
-            max(4.0, pole_spec.max_wire_distance - 0.5)
-            if pole_spec
-            else 6.0
+            max(4.0, pole_spec.max_wire_distance - 0.5) if pole_spec else 6.0
         )
         supply_range = max(
             2.0,
@@ -4205,16 +8262,13 @@ class SmeltingCapabilityPlanner:
             ),
         )
         power_anchor = Position.from_dict(anchor_record.get("position"))
-        anchor_network_id = int(
-            anchor_record.get("electric_network_id", 0) or 0
-        )
+        anchor_network_id = int(anchor_record.get("electric_network_id", 0) or 0)
         powered_poles = tuple(
             Position.from_dict(value.get("position"))
             for value in pole_records
             if (
                 anchor_network_id == 0
-                or int(value.get("electric_network_id", 0) or 0)
-                == anchor_network_id
+                or int(value.get("electric_network_id", 0) or 0) == anchor_network_id
             )
         )
         pole_targets = sorted(
@@ -4222,12 +8276,8 @@ class SmeltingCapabilityPlanner:
                 Position.from_dict(action.payload["position"])
                 for action in actions
                 if action.type == "build"
-                and self.catalog.entities.get(
-                    str(action.payload.get("entity", ""))
-                )
-                and self.catalog.entities[
-                    str(action.payload.get("entity", ""))
-                ].type
+                and self.catalog.entities.get(str(action.payload.get("entity", "")))
+                and self.catalog.entities[str(action.payload.get("entity", ""))].type
                 == "inserter"
             ),
             key=lambda position: (position.y, position.x),
@@ -4241,6 +8291,7 @@ class SmeltingCapabilityPlanner:
             | belt_tiles
             | egress_tiles
             | protected_endpoint_egress
+            | set(input_runway_items)
         )
         coverage_radius = math.floor(supply_range)
         for target in pole_targets:
@@ -4261,9 +8312,7 @@ class SmeltingCapabilityPlanner:
                         -coverage_radius,
                         coverage_radius + 1,
                     )
-                    if _position_tile(
-                        target.offset(offset_x, offset_y)
-                    )
+                    if _position_tile(target.offset(offset_x, offset_y))
                     not in forbidden
                 ),
                 key=lambda destination: (
@@ -4310,11 +8359,7 @@ class SmeltingCapabilityPlanner:
                     Direction.NORTH,
                     "smelting-power",
                     "smelting-power",
-                    depends_on=(
-                        (previous_action,)
-                        if previous_action
-                        else ()
-                    ),
+                    depends_on=((previous_action,) if previous_action else ()),
                 )
                 forbidden.add(_position_tile(point))
                 power_network.append((point, pole_action))
@@ -4344,18 +8389,56 @@ class SmeltingCapabilityPlanner:
             for item, rate in outputs.items()
         )
         primary_output = ordered_outputs[0]
+        transport_belt = self.catalog.entities.get("transport-belt")
+        belt_speed = (
+            transport_belt.belt_speed
+            if transport_belt is not None and transport_belt.belt_speed > 0
+            else 0.03125
+        )
+        row_distribution_tiles = max(
+            abs(
+                math.floor(common_input_x)
+                - math.floor(row_starts[output_item].x)
+            )
+            for output_item in ordered_outputs
+        )
+        coal_trunk_tiles = max(coal_row_ys) - min(coal_row_ys)
+        internal_distribution_ticks = math.ceil(
+            (row_distribution_tiles + coal_trunk_tiles) / belt_speed
+        )
+        verification_warmup_ticks = max(
+            3600,
+            longest_input_transit_ticks
+            + internal_distribution_ticks
+            + SMELTING_STEADY_STATE_BUFFER_TICKS,
+        )
+        verification_deadline_ticks = max(
+            21600,
+            verification_warmup_ticks + 14400,
+        )
         verification = VerificationSpec(
             primary_output,
             outputs[primary_output],
             outputs[primary_output] * 0.9,
             targets=targets,
             domain="smelting-outputs",
-            contracts={"endpoints": output_contracts},
+            warmup_ticks=verification_warmup_ticks,
+            deadline_ticks=verification_deadline_ticks,
+            contracts={
+                "endpoints": output_contracts,
+                "pause_and_release_inputs_on_complete": batch_production,
+            },
         )
         quote = {
             "materials": dict(required),
-            "power_kw": required["inserter"] * 13.0,
+            "power_kw": (
+                required["inserter"] * 13.0 + required["long-handed-inserter"] * 20.0
+            ),
             "area_tiles": _area_for_previews(previews),
+            "layout_row_y": row_y,
+            "layout_retry_count": len(rejected_layout_rows),
+            "input_transit_ticks": longest_input_transit_ticks,
+            "internal_distribution_ticks": internal_distribution_ticks,
         }
         plan = PlanRevision(
             plan_id=f"fc-plan-{self.mission.spec.id}-{self.stage.id}",
@@ -4363,14 +8446,15 @@ class SmeltingCapabilityPlanner:
             goal=goal,
             title=self.stage.objective,
             summary=(
-                "Burner-furnace smelting rows use bounded mixed feed belts, "
-                "separate collection belts, and routable output buffers."
+                "Burner-furnace smelting rows use separate ore, fuel, and "
+                "collection belts with routable output buffers."
             ),
             actions=tuple(actions),
             entity_previews=tuple(previews),
             required_items=dict(required),
             acceptance_criteria=(
-                "Every furnace receives its approved ingredient and coal from a capacity-bounded feed belt.",
+                "Every furnace receives its approved ingredient and coal "
+                "from dedicated capacity-bounded belts.",
                 "Every product leaves on a separate collection belt.",
                 "Every smelting output buffer is registered for downstream stages.",
                 "Measured smelting production reaches the approved rates.",
@@ -4380,10 +8464,7 @@ class SmeltingCapabilityPlanner:
             expected_metrics=outputs,
             planner_version=self.id,
             input_endpoints=tuple(
-                {
-                    endpoint.id: endpoint
-                    for endpoint in used_inputs
-                }.values()
+                {endpoint.id: endpoint for endpoint in used_inputs}.values()
             ),
             input_allocations=allocations,
             work_packages=tuple(packages),
@@ -4455,9 +8536,7 @@ class SmeltingCapabilityPlanner:
                 f"no enabled smelting recipe produces {output_item}"
             )
         ingredients = [
-            ingredient
-            for ingredient in recipe.ingredients
-            if ingredient.type == "item"
+            ingredient for ingredient in recipe.ingredients if ingredient.type == "item"
         ]
         if len(ingredients) != 1 or len(recipe.ingredients) != 1:
             raise MissionStrategyRequired(
@@ -4477,9 +8556,7 @@ class SmeltingCapabilityPlanner:
                 if product.name == output_item
             )
             ingredient = next(
-                value
-                for value in recipe.ingredients
-                if value.name == input_item
+                value for value in recipe.ingredients if value.name == input_item
             )
             requirements[input_item] = (
                 requirements.get(input_item, 0.0)
@@ -4623,28 +8700,25 @@ class ResearchTriggerCapabilityPlanner:
             math.floor(float(bounds_data["right_bottom_x"])),
             math.floor(float(bounds_data["right_bottom_y"])),
         )
-        existing_pole_tiles = {
-            _position_tile(position) for position in power_poles
-        }
+        existing_pole_tiles = {_position_tile(position) for position in power_poles}
         resource_tiles = {
-            _position_tile(
-                Position.from_dict(value.get("position"))
-            )
+            _position_tile(Position.from_dict(value.get("position")))
             for values in context.get("resource_samples_by_name", {}).values()
             for value in values
         }
         blocked = (
-            _site_blocked_tiles(context)
-            | _site_water_tiles(context)
-            | resource_tiles
+            _site_blocked_tiles(context) | _site_water_tiles(context) | resource_tiles
         )
         blocked.difference_update(existing_pole_tiles)
 
-        selected: tuple[
-            Position,
-            Position,
-            tuple[Position, ...],
-        ] | None = None
+        selected: (
+            tuple[
+                Position,
+                Position,
+                tuple[Position, ...],
+            ]
+            | None
+        ) = None
         for well in sorted(
             wells,
             key=lambda value: (
@@ -4663,10 +8737,7 @@ class ResearchTriggerCapabilityPlanner:
                     and max(abs(offset_x), abs(offset_y)) >= 2
                 ),
                 key=lambda value: (
-                    min(
-                        _distance_squared(value, pole)
-                        for pole in power_poles
-                    ),
+                    min(_distance_squared(value, pole) for pole in power_poles),
                     _distance_squared(value, well),
                     value.y,
                     value.x,
@@ -4885,7 +8956,11 @@ class FluidChemistryCapabilityPlanner:
         }
         for recipe_name in sorted(required_recipes):
             recipe = self.catalog.recipes.get(recipe_name)
-            if recipe is None or not recipe.enabled or recipe_name not in capabilities.recipes:
+            if (
+                recipe is None
+                or not recipe.enabled
+                or recipe_name not in capabilities.recipes
+            ):
                 reasons.append(f"recipe {recipe_name} is not currently unlocked")
         for entity in (
             "pumpjack",
@@ -4898,8 +8973,7 @@ class FluidChemistryCapabilityPlanner:
             if entity not in capabilities.entities:
                 reasons.append(f"{entity} is not currently placeable")
         if not any(
-            entity in capabilities.entities
-            for entity in ("fast-inserter", "inserter")
+            entity in capabilities.entities for entity in ("fast-inserter", "inserter")
         ):
             reasons.append("no currently placeable solid-item inserter is available")
         if not MiningCapabilityPlanner._chest_name(capabilities):
@@ -4926,8 +9000,7 @@ class FluidChemistryCapabilityPlanner:
                 f"the conservative quote needs {sizing['pumpjack_count']}"
             )
         available_coal = sum(
-            endpoint.available_rate
-            for endpoint in self._endpoints("coal")
+            endpoint.available_rate for endpoint in self._endpoints("coal")
         )
         if available_coal + 1e-6 < sizing["item_inputs"].get("coal", 0):
             reasons.append(
@@ -4973,8 +9046,7 @@ class FluidChemistryCapabilityPlanner:
         deficient = {
             target.item: float(measured.get(target.item, 0))
             for target in targets
-            if float(measured.get(target.item, 0))
-            < target.minimum_rate_per_minute
+            if float(measured.get(target.item, 0)) < target.minimum_rate_per_minute
         }
         return {"ok": not deficient, "deficient": deficient}
 
@@ -4995,9 +9067,7 @@ class FluidChemistryCapabilityPlanner:
         chest_name = MiningCapabilityPlanner._chest_name(capabilities)
         pole_name = MiningCapabilityPlanner._pole_name(capabilities)
         inserter_name = (
-            "fast-inserter"
-            if "fast-inserter" in capabilities.entities
-            else "inserter"
+            "fast-inserter" if "fast-inserter" in capabilities.entities else "inserter"
         )
         if not chest_name or not pole_name:
             raise MissionStrategyRequired(
@@ -5025,8 +9095,7 @@ class FluidChemistryCapabilityPlanner:
                     )
                 )
         endpoint_tiles = {
-            _position_tile(endpoint.position)
-            for endpoint in self._endpoints()
+            _position_tile(endpoint.position) for endpoint in self._endpoints()
         }
         crude_points = [
             Position.from_dict(value.get("position"))
@@ -5035,10 +9104,7 @@ class FluidChemistryCapabilityPlanner:
                 [],
             )
         ]
-        resource_tiles = {
-            _position_tile(position)
-            for position in crude_points
-        }
+        resource_tiles = {_position_tile(position) for position in crude_points}
         preferred_points = [
             *crude_points,
             *(endpoint.position for endpoint in self._endpoints("coal")),
@@ -5049,20 +9115,15 @@ class FluidChemistryCapabilityPlanner:
         ]
         preferred_anchor = (
             Position(
-                sum(value.x for value in preferred_points)
-                / len(preferred_points),
-                sum(value.y for value in preferred_points)
-                / len(preferred_points),
+                sum(value.x for value in preferred_points) / len(preferred_points),
+                sum(value.y for value in preferred_points) / len(preferred_points),
             )
             if preferred_points
             else None
         )
         anchor = self._select_anchor(
             sizing,
-            blocked_world
-            | endpoint_tiles
-            | water_anchor_blocked
-            | resource_tiles,
+            blocked_world | endpoint_tiles | water_anchor_blocked | resource_tiles,
             preferred_anchor,
         )
         actions: list[PlanAction] = []
@@ -5076,9 +9137,7 @@ class FluidChemistryCapabilityPlanner:
             (tile[0], tile[1], axis)
             for value in context.get("blockers", [])
             if str(value.get("name", "")) == "underground-belt"
-            for tile in (
-                _position_tile(Position.from_dict(value.get("position"))),
-            )
+            for tile in (_position_tile(Position.from_dict(value.get("position"))),)
             for axis in (0, 1)
         }
         output_contracts: list[dict[str, Any]] = []
@@ -5091,6 +9150,7 @@ class FluidChemistryCapabilityPlanner:
             block_id: str,
             *,
             recipe: str = "",
+            defer_recipe: bool = False,
             depends_on: tuple[str, ...] = (),
             belt_to_ground_type: str = "",
         ) -> str:
@@ -5099,7 +9159,9 @@ class FluidChemistryCapabilityPlanner:
             if existing is not None:
                 if existing[0] != entity:
                     raise MissionStrategyRequired(
-                        f"fluid layout collision at {tile[0]},{tile[1]}"
+                        f"fluid layout collision at {tile[0]},{tile[1]}: "
+                        f"{existing[0]} from {existing[1]} conflicts with "
+                        f"{entity} for {role}"
                     )
                 if (
                     entity == "underground-belt"
@@ -5126,6 +9188,8 @@ class FluidChemistryCapabilityPlanner:
             }
             if recipe:
                 payload["recipe"] = recipe
+                if defer_recipe:
+                    payload["defer_recipe"] = True
             if belt_to_ground_type:
                 payload["belt_to_ground_type"] = belt_to_ground_type
             actions.append(
@@ -5153,10 +9217,7 @@ class FluidChemistryCapabilityPlanner:
                     "role": role,
                     "block_id": block_id,
                     **(
-                        {
-                            "belt_to_ground_type":
-                                belt_to_ground_type
-                        }
+                        {"belt_to_ground_type": belt_to_ground_type}
                         if belt_to_ground_type
                         else {}
                     ),
@@ -5250,6 +9311,7 @@ class FluidChemistryCapabilityPlanner:
                 "basic-oil-processing",
                 block_id,
                 recipe="basic-oil-processing",
+                defer_recipe=True,
             )
             reserve_footprint(position, 2)
             refinery_positions.append(position)
@@ -5279,6 +9341,7 @@ class FluidChemistryCapabilityPlanner:
 
         chemical_positions: dict[str, list[Position]] = {}
         chemical_actions: dict[str, list[str]] = {}
+        chemical_recipes: dict[str, str] = {}
         chemical_input_ports: dict[tuple[str, str], list[Position]] = {}
         chemical_input_directions: dict[tuple[str, str], list[int]] = {}
         chemical_index = 0
@@ -5288,6 +9351,7 @@ class FluidChemistryCapabilityPlanner:
                 raise MissionStrategyRequired(
                     f"no enabled deterministic recipe produces {output_item}"
                 )
+            chemical_recipes[output_item] = recipe.name
             machine_count = sizing["machine_counts"][output_item]
             chemical_positions[output_item] = []
             chemical_actions[output_item] = []
@@ -5305,6 +9369,7 @@ class FluidChemistryCapabilityPlanner:
                     f"recipe:{recipe.name}",
                     block_id,
                     recipe=recipe.name,
+                    defer_recipe=True,
                 )
                 reserve_footprint(position, 1)
                 chemical_positions[output_item].append(position)
@@ -5312,11 +9377,7 @@ class FluidChemistryCapabilityPlanner:
                 for ingredient in recipe.ingredients:
                     if ingredient.type != "fluid":
                         continue
-                    preference = (
-                        "south"
-                        if ingredient.name == "water"
-                        else "north"
-                    )
+                    preference = "south" if ingredient.name == "water" else "north"
                     port, port_direction = self._recipe_fluid_connection(
                         chemical_machine,
                         recipe,
@@ -5351,14 +9412,26 @@ class FluidChemistryCapabilityPlanner:
                     block_id,
                     depends_on=(output_inserter,),
                 )
+                egress_inserter_position = chest_position.offset(1, 0)
+                egress_belt_position = chest_position.offset(2, 0)
+                egress_tiles = {
+                    _position_tile(chest_position.offset(distance, 0))
+                    for distance in range(1, 7)
+                }
+                if egress_tiles & (
+                    blocked_world | water_blocked | occupied | belt_tiles
+                ):
+                    raise MissionStrategyRequired(
+                        f"fluid output {output_item} has no clear extraction "
+                        f"corridor at {chest_position.x},{chest_position.y}"
+                    )
+                occupied.update(egress_tiles)
                 endpoint_id = (
                     f"fc-mission-input-{self.mission.spec.id}-"
                     f"{self.stage.id}-{output_item}-{index + 1:02d}"
                 )
                 register_id = f"register-{output_item}-{index + 1:02d}"
-                per_machine_rate = (
-                    sizing["outputs"][output_item] / machine_count
-                )
+                per_machine_rate = sizing["outputs"][output_item] / machine_count
                 actions.append(
                     PlanAction(
                         register_id,
@@ -5372,11 +9445,17 @@ class FluidChemistryCapabilityPlanner:
                             "position": chest_position.to_dict(),
                             "owner_player": self.mission.spec.owner_player,
                             "block_id": block_id,
+                            "egress_direction": Direction.EAST,
+                            "egress_inserter_position": (
+                                egress_inserter_position.to_dict()
+                            ),
+                            "egress_belt_position": (
+                                egress_belt_position.to_dict()
+                            ),
                         },
                         depends_on=(output_inserter, output_chest),
                         idempotency_key=(
-                            f"{self.mission.spec.id}:{self.stage.id}:"
-                            f"{register_id}"
+                            f"{self.mission.spec.id}:{self.stage.id}:{register_id}"
                         ),
                     )
                 )
@@ -5386,6 +9465,11 @@ class FluidChemistryCapabilityPlanner:
                         "item": output_item,
                         "rate_per_minute": per_machine_rate,
                         "position": chest_position.to_dict(),
+                        "egress_direction": Direction.EAST,
+                        "egress_inserter_position": (
+                            egress_inserter_position.to_dict()
+                        ),
+                        "egress_belt_position": egress_belt_position.to_dict(),
                     }
                 )
 
@@ -5435,9 +9519,7 @@ class FluidChemistryCapabilityPlanner:
         offshore_spec = self.catalog.entities["offshore-pump"]
         water_destinations = [
             port
-            for (output_item, fluid), ports in sorted(
-                chemical_input_ports.items()
-            )
+            for (output_item, fluid), ports in sorted(chemical_input_ports.items())
             if fluid == "water"
             for port in ports
         ]
@@ -5453,10 +9535,7 @@ class FluidChemistryCapabilityPlanner:
                 "nearest",
             )
             return (
-                min(
-                    _distance_squared(port, target)
-                    for target in water_destinations
-                ),
+                min(_distance_squared(port, target) for target in water_destinations),
                 position.y,
                 position.x,
                 direction,
@@ -5475,14 +9554,12 @@ class FluidChemistryCapabilityPlanner:
             "extract:water",
             "water-intake",
         )
-        water_source_port, water_source_direction = (
-            self._entity_fluid_connection(
+        water_source_port, water_source_direction = self._entity_fluid_connection(
             offshore_spec,
             offshore_position,
             offshore_direction,
             "output",
             "nearest",
-            )
         )
 
         fluid_requests: list[FluidRouteRequest] = []
@@ -5539,9 +9616,7 @@ class FluidChemistryCapabilityPlanner:
 
         petroleum_targets = [
             port
-            for (output_item, fluid), ports in sorted(
-                chemical_input_ports.items()
-            )
+            for (output_item, fluid), ports in sorted(chemical_input_ports.items())
             if fluid == "petroleum-gas"
             for port in ports
         ]
@@ -5563,9 +9638,7 @@ class FluidChemistryCapabilityPlanner:
                 "petroleum-gas",
             )
             in chemical_input_directions
-            for direction in chemical_input_directions[
-                (output_item, "petroleum-gas")
-            ]
+            for direction in chemical_input_directions[(output_item, "petroleum-gas")]
         ]
         petroleum_target_centers = [
             position
@@ -5634,9 +9707,7 @@ class FluidChemistryCapabilityPlanner:
 
         water_targets = [
             port
-            for (output_item, fluid), ports in sorted(
-                chemical_input_ports.items()
-            )
+            for (output_item, fluid), ports in sorted(chemical_input_ports.items())
             if fluid == "water"
             for port in ports
         ]
@@ -5650,9 +9721,7 @@ class FluidChemistryCapabilityPlanner:
             direction
             for output_item in sorted(chemical_actions)
             if (output_item, "water") in chemical_input_directions
-            for direction in chemical_input_directions[
-                (output_item, "water")
-            ]
+            for direction in chemical_input_directions[(output_item, "water")]
         ]
         water_target_centers = [
             position
@@ -5786,10 +9855,7 @@ class FluidChemistryCapabilityPlanner:
                 for value in context.get("power_poles", [])
             ),
             key=lambda value: (
-                min(
-                    _distance_squared(value, target)
-                    for target, _ in power_targets
-                ),
+                min(_distance_squared(value, target) for target, _ in power_targets),
                 value.y,
                 value.x,
             ),
@@ -5809,31 +9875,28 @@ class FluidChemistryCapabilityPlanner:
         }
         pipe_candidates = []
         pipe_errors: list[str] = []
-        fluids = tuple(
-            sorted({request.fluid for request in fluid_requests})
-        )
+        fluids = tuple(sorted({request.fluid for request in fluid_requests}))
         for fluid_priority in ((), *permutations(fluids)):
             try:
-                candidate_actions, candidate_routes = (
-                    compile_fluid_pipe_routes(
-                        fluid_requests,
-                        blocked_tiles=(
-                            blocked_world
-                            | occupied
-                            | belt_tiles
-                            | (water_blocked - water_escape)
-                        ),
-                        underground_crossing_tiles=(
-                            belt_tiles
-                            if "pipe-to-ground" in capabilities.entities
-                            else ()
-                        ),
-                        owner_player=self.mission.spec.owner_player,
-                        idempotency_prefix=(
-                            f"{self.mission.spec.id}:{self.stage.id}"
-                        ),
-                        fluid_priority=fluid_priority,
-                    )
+                candidate_actions, candidate_routes = compile_fluid_pipe_routes(
+                    fluid_requests,
+                    blocked_tiles=(
+                        blocked_world
+                        | occupied
+                        | belt_tiles
+                        | (water_blocked - water_escape)
+                    ),
+                    underground_crossing_tiles=(
+                        (blocked_world | belt_tiles)
+                        if "pipe-to-ground" in capabilities.entities
+                        else ()
+                    ),
+                    owner_player=self.mission.spec.owner_player,
+                    idempotency_prefix=(f"{self.mission.spec.id}:{self.stage.id}"),
+                    fluid_priority=fluid_priority,
+                    compact_straight_runs=(
+                        "pipe-to-ground" in capabilities.entities
+                    ),
                 )
                 pipe_candidates.append(
                     (
@@ -5844,9 +9907,7 @@ class FluidChemistryCapabilityPlanner:
                     )
                 )
             except ValueError as exc:
-                pipe_errors.append(
-                    f"{','.join(fluid_priority)}: {exc}"
-                )
+                pipe_errors.append(f"{','.join(fluid_priority)}: {exc}")
         if not pipe_candidates:
             request_summary = [
                 (
@@ -5882,6 +9943,16 @@ class FluidChemistryCapabilityPlanner:
                     "block_id": str(action.payload.get("block_id", "")),
                 }
             )
+        fluid_output_contracts = _append_managed_fluid_outputs(
+            actions,
+            {
+                "crude-oil": 500.0,
+                "petroleum-gas": 500.0,
+                "water": 500.0,
+            },
+            self.mission,
+            self.stage,
+        )
 
         self._add_power_network(
             power_targets,
@@ -5892,6 +9963,63 @@ class FluidChemistryCapabilityPlanner:
             belt_tiles,
             add_build,
         )
+
+        infrastructure_ids = {action.id for action in actions}
+        dependency_ids = {
+            dependency
+            for action in actions
+            for dependency in action.depends_on
+        }
+        commissioning_dependencies = tuple(
+            sorted(infrastructure_ids - dependency_ids)
+        )
+        commissioning_specs = [
+            (
+                action_id,
+                position,
+                "oil-refinery",
+                "basic-oil-processing",
+                f"oil-refining-{index + 1:02d}",
+            )
+            for index, (action_id, position) in enumerate(
+                zip(refinery_actions, refinery_positions)
+            )
+        ]
+        commissioning_specs.extend(
+            (
+                chemical_actions[output_item][index],
+                position,
+                "chemical-plant",
+                chemical_recipes[output_item],
+                f"chemistry-{output_item}-{index + 1:02d}",
+            )
+            for output_item in sorted(chemical_positions)
+            for index, position in enumerate(chemical_positions[output_item])
+        )
+        for machine_action, position, entity, recipe, block_id in commissioning_specs:
+            action_id = f"commission-{machine_action}"
+            actions.append(
+                PlanAction(
+                    action_id,
+                    "set_recipe",
+                    f"Commission {entity} with {recipe}.",
+                    {
+                        "entity": entity,
+                        "position": position.to_dict(),
+                        "recipe": recipe,
+                        "owner_player": self.mission.spec.owner_player,
+                        "block_id": block_id,
+                    },
+                    depends_on=commissioning_dependencies,
+                    preconditions=(
+                        "approved_revision",
+                        "reserved_area",
+                    ),
+                    idempotency_key=(
+                        f"{self.mission.spec.id}:{self.stage.id}:{action_id}"
+                    ),
+                )
+            )
 
         packages = _make_work_packages(
             actions,
@@ -5925,13 +10053,13 @@ class FluidChemistryCapabilityPlanner:
             domain="fluid-chemistry-outputs",
             contracts={
                 "endpoints": output_contracts,
+                "fluid_endpoints": fluid_output_contracts,
                 "fluid_routes": fluid_contracts,
             },
         )
         power_kw = (
             sizing["refinery_count"] * refinery_machine.energy_usage_kw
-            + sum(sizing["machine_counts"].values())
-            * chemical_machine.energy_usage_kw
+            + sum(sizing["machine_counts"].values()) * chemical_machine.energy_usage_kw
             + sizing["pumpjack_count"] * 90
             + 30
         )
@@ -6001,8 +10129,7 @@ class FluidChemistryCapabilityPlanner:
             recipe = self._recipe_for_output(output_item)
             if recipe is None or not recipe.enabled:
                 raise MissionStrategyRequired(
-                    f"no enabled deterministic chemistry recipe produces "
-                    f"{output_item}"
+                    f"no enabled deterministic chemistry recipe produces {output_item}"
                 )
             products = [
                 product
@@ -6018,9 +10145,7 @@ class FluidChemistryCapabilityPlanner:
             machine = self._machine("chemical-plant")
             crafts_per_minute = output_rate / products[0].amount
             capacity = machine.crafting_speed * 60 / recipe.energy
-            machine_counts[output_item] = math.ceil(
-                crafts_per_minute / capacity
-            )
+            machine_counts[output_item] = math.ceil(crafts_per_minute / capacity)
             for ingredient in recipe.ingredients:
                 demand = crafts_per_minute * ingredient.amount
                 if ingredient.type == "fluid":
@@ -6063,13 +10188,9 @@ class FluidChemistryCapabilityPlanner:
         )
         refinery_count = math.ceil(petroleum_rate / petroleum_per_refinery)
         crude_rate = (
-            petroleum_rate
-            * crude_ingredients[0].amount
-            / petroleum_products[0].amount
+            petroleum_rate * crude_ingredients[0].amount / petroleum_products[0].amount
         )
-        pumpjack_count = math.ceil(
-            crude_rate / self.conservative_crude_per_pumpjack
-        )
+        pumpjack_count = math.ceil(crude_rate / self.conservative_crude_per_pumpjack)
         return {
             "outputs": outputs,
             "machine_counts": machine_counts,
@@ -6127,10 +10248,7 @@ class FluidChemistryCapabilityPlanner:
                     if str(value.get("force", "")) == self.mission.spec.force
                     and str(value.get("surface", ""))
                     in self.mission.envelope.approved_surfaces
-                    and (
-                        not item
-                        or str(value.get("item", "")) == item
-                    )
+                    and (not item or str(value.get("item", "")) == item)
                 ),
                 key=lambda endpoint: (
                     endpoint.item,
@@ -6236,16 +10354,8 @@ class FluidChemistryCapabilityPlanner:
         prefer: str,
         direction: int = Direction.NORTH,
     ) -> tuple[Position, int]:
-        values = (
-            recipe.ingredients
-            if production_type == "input"
-            else recipe.products
-        )
-        fluid_values = [
-            value
-            for value in values
-            if value.type == "fluid"
-        ]
+        values = recipe.ingredients if production_type == "input" else recipe.products
+        fluid_values = [value for value in values if value.type == "fluid"]
         matching = [
             (index, value)
             for index, value in enumerate(fluid_values)
@@ -6253,8 +10363,7 @@ class FluidChemistryCapabilityPlanner:
         ]
         if len(matching) != 1:
             raise MissionStrategyRequired(
-                f"recipe {recipe.name} has no unique {fluid} "
-                f"{production_type} port"
+                f"recipe {recipe.name} has no unique {fluid} {production_type} port"
             )
         ordinal, value = matching[0]
         boxes = sorted(
@@ -6457,11 +10566,7 @@ class FluidChemistryCapabilityPlanner:
         for sample in sorted(
             samples,
             key=lambda value: (
-                (
-                    _distance_squared(value, reference)
-                    if reference is not None
-                    else 0
-                ),
+                (_distance_squared(value, reference) if reference is not None else 0),
                 value.y,
                 value.x,
             ),
@@ -6550,9 +10655,7 @@ class FluidChemistryCapabilityPlanner:
                 ),
             )
             belt_direction = (
-                Direction.SOUTH
-                if upstream == north_end
-                else Direction.NORTH
+                Direction.SOUTH if upstream == north_end else Direction.NORTH
             )
             local_belt_actions: dict[tuple[int, int], str] = {}
             for y in range(minimum_y, maximum_y + 1):
@@ -6581,8 +10684,7 @@ class FluidChemistryCapabilityPlanner:
             if not route_sources:
                 continue
             allocated_rate_by_endpoint = {
-                allocation.endpoint_id:
-                allocation.allocated_rate_per_minute
+                allocation.endpoint_id: allocation.allocated_rate_per_minute
                 for allocation in input_allocations
                 if allocation.item == item
                 and allocation.allocated_rate_per_minute > 1e-6
@@ -6594,8 +10696,7 @@ class FluidChemistryCapabilityPlanner:
                     if endpoint.id in allocated_rate_by_endpoint
                 ]
                 supplied = sum(
-                    allocated_rate_by_endpoint[endpoint.id]
-                    for endpoint in selected
+                    allocated_rate_by_endpoint[endpoint.id] for endpoint in selected
                 )
             else:
                 selected = []
@@ -6646,9 +10747,7 @@ class FluidChemistryCapabilityPlanner:
                             endpoint.egress_inserter_position,
                             endpoint.egress_belt_position,
                             _direction_between(
-                                _position_tile(
-                                    endpoint.egress_inserter_position
-                                ),
+                                _position_tile(endpoint.egress_inserter_position),
                                 _position_tile(endpoint.position),
                             ),
                         ),
@@ -6692,9 +10791,12 @@ class FluidChemistryCapabilityPlanner:
                             value.x,
                         ),
                     ):
-                        route_blocked = (
-                            blocked_world | occupied | belt_tiles
-                        ) - {_position_tile(target)}
+                        route_blocked = (blocked_world | occupied | belt_tiles) - {
+                            _position_tile(target)
+                        }
+                        route_blocked.add(
+                            _position_tile(inserter_position)
+                        )
                         route_limit = _maximum_route_tiles(
                             start,
                             target,
@@ -6705,17 +10807,11 @@ class FluidChemistryCapabilityPlanner:
                             route_blocked,
                             route_limit,
                         )
-                        if (
-                            path
-                            and len(path) <= route_limit
-                        ):
+                        if path and len(path) <= route_limit:
                             selected_route = (
                                 inserter_position,
                                 direction,
-                                tuple(
-                                    BeltRouteStep(point)
-                                    for point in path
-                                ),
+                                tuple(BeltRouteStep(point) for point in path),
                             )
                             break
                         underground_entity = self.catalog.entities.get(
@@ -6725,20 +10821,26 @@ class FluidChemistryCapabilityPlanner:
                         if (
                             underground_entity is not None
                             and underground_entity.available
-                            and "underground-belt"
-                            in self.catalog.items
+                            and "underground-belt" in self.catalog.items
                         ):
-                            underground_route = (
-                                _bounded_path_with_underground(
-                                    start,
-                                    target,
-                                    route_blocked,
-                                    route_limit,
-                                    tunnel_occupancy=(
-                                        underground_tunnels or set()
-                                    ),
-                                )
+                            underground_route = _bounded_path_with_underground(
+                                start,
+                                target,
+                                route_blocked,
+                                route_limit,
+                                tunnel_occupancy=(underground_tunnels or set()),
                             )
+                        if underground_route is not None and any(
+                            _position_tile(step.position)
+                            in (blocked_world | occupied)
+                            or (
+                                _position_tile(step.position) in belt_tiles
+                                and _position_tile(step.position)
+                                != _position_tile(target)
+                            )
+                            for step in underground_route.steps
+                        ):
+                            underground_route = None
                         if underground_route is not None:
                             selected_route = (
                                 inserter_position,
@@ -6750,8 +10852,7 @@ class FluidChemistryCapabilityPlanner:
                         break
                 if selected_route is None:
                     raise MissionStrategyRequired(
-                        f"no crossing-free {item} route connects endpoint "
-                        f"{endpoint.id}"
+                        f"no crossing-free {item} route connects endpoint {endpoint.id}"
                     )
                 inserter_position, direction, route_steps = selected_route
                 previous = add_build(
@@ -6773,9 +10874,7 @@ class FluidChemistryCapabilityPlanner:
                         f"route:{item}",
                         f"route-{endpoint.id}",
                         depends_on=dependencies,
-                        belt_to_ground_type=(
-                            step.belt_to_ground_type
-                        ),
+                        belt_to_ground_type=(step.belt_to_ground_type),
                     ),
                     initial_dependency=previous,
                 )
@@ -6834,15 +10933,12 @@ class FluidChemistryCapabilityPlanner:
                     for offset_x in range(-radius, radius + 1)
                     for offset_y in range(-radius, radius + 1)
                     if max(abs(offset_x), abs(offset_y)) <= coverage
-                    and _position_tile(
-                        target.offset(offset_x, offset_y)
-                    )
+                    and _position_tile(target.offset(offset_x, offset_y))
                     not in forbidden
                 ),
                 key=lambda destination: (
                     min(
-                        _distance_squared(source, destination)
-                        for source, _ in network
+                        _distance_squared(source, destination) for source, _ in network
                     ),
                     _distance_squared(destination, target),
                     destination.y,
@@ -6872,8 +10968,7 @@ class FluidChemistryCapabilityPlanner:
                     break
             if selected is None:
                 raise MissionStrategyRequired(
-                    f"no routed electric-pole chain covers "
-                    f"{target.x:g},{target.y:g}"
+                    f"no routed electric-pole chain covers {target.x:g},{target.y:g}"
                 )
             pole_points, previous = selected
             for snapped in pole_points:
@@ -7012,7 +11107,7 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
             )
         machine_counts: dict[str, int] = {}
         item_inputs: Counter[str] = Counter()
-        acid_rate = 0.0
+        process_acid_rate = 0.0
         power_kw = 0.0
         for output_item, output_rate in sorted(outputs.items()):
             recipe = self.catalog.recipes.get(output_item)
@@ -7050,9 +11145,20 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
                             f"{output_item} requires unsupported fluid "
                             f"{ingredient.name}"
                         )
-                    acid_rate += demand
+                    process_acid_rate += demand
                 else:
                     item_inputs[ingredient.name] += demand
+
+        acid_output_rate = max(
+            0.0,
+            float(
+                (self.stage.verification.get("fluid_output_rates") or {}).get(
+                    "sulfuric-acid",
+                    0,
+                )
+            ),
+        )
+        acid_rate = process_acid_rate + acid_output_rate
 
         acid_recipe = self.catalog.recipes.get("sulfuric-acid")
         sulfur_recipe = self.catalog.recipes.get("sulfur")
@@ -7061,23 +11167,18 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
                 "sulfur and sulfuric-acid recipes are required"
             )
         acid_output = next(
-            value
-            for value in acid_recipe.products
-            if value.name == "sulfuric-acid"
+            value for value in acid_recipe.products if value.name == "sulfuric-acid"
         )
         acid_crafts = acid_rate / acid_output.amount
         acid_machine = self._machine("chemical-plant")
         acid_count = max(
             1,
             math.ceil(
-                acid_crafts
-                / (acid_machine.crafting_speed * 60 / acid_recipe.energy)
+                acid_crafts / (acid_machine.crafting_speed * 60 / acid_recipe.energy)
             ),
         )
         sulfur_demand = acid_crafts * next(
-            value.amount
-            for value in acid_recipe.ingredients
-            if value.name == "sulfur"
+            value.amount for value in acid_recipe.ingredients if value.name == "sulfur"
         )
         item_inputs["iron-plate"] += acid_crafts * next(
             value.amount
@@ -7100,28 +11201,17 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
             for value in sulfur_recipe.ingredients
             if value.name == "petroleum-gas"
         )
-        water_rate = (
-            sulfur_crafts
-            * next(
-                value.amount
-                for value in sulfur_recipe.ingredients
-                if value.name == "water"
-            )
-            + acid_crafts
-            * next(
-                value.amount
-                for value in acid_recipe.ingredients
-                if value.name == "water"
-            )
+        water_rate = sulfur_crafts * next(
+            value.amount for value in sulfur_recipe.ingredients if value.name == "water"
+        ) + acid_crafts * next(
+            value.amount for value in acid_recipe.ingredients if value.name == "water"
         )
         refinery_recipe = self.catalog.recipes.get("basic-oil-processing")
         refinery = self._machine("oil-refinery")
         if refinery_recipe is None:
             raise MissionStrategyRequired("basic-oil-processing is required")
         petroleum_output = next(
-            value
-            for value in refinery_recipe.products
-            if value.name == "petroleum-gas"
+            value for value in refinery_recipe.products if value.name == "petroleum-gas"
         )
         petroleum_capacity = (
             petroleum_output.amount
@@ -7152,6 +11242,8 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
             "petroleum_rate": petroleum_rate,
             "water_rate": water_rate,
             "acid_rate": acid_rate,
+            "process_acid_rate": process_acid_rate,
+            "acid_output_rate": acid_output_rate,
             "sulfur_rate": sulfur_demand,
             "item_inputs": dict(item_inputs),
             "estimated_power_kw": power_kw
@@ -7164,10 +11256,13 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
         return {
             str(item): float(rate)
             for item, rate in sorted(
-                (configured or {
-                    "processing-unit": 10.0,
-                    "battery": 4.0,
-                }).items()
+                (
+                    configured
+                    or {
+                        "processing-unit": 10.0,
+                        "battery": 4.0,
+                    }
+                ).items()
             )
             if float(rate) > 0
         }
@@ -7189,9 +11284,7 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
         chest_name = MiningCapabilityPlanner._chest_name(capabilities)
         pole_name = MiningCapabilityPlanner._pole_name(capabilities)
         inserter_name = (
-            "fast-inserter"
-            if "fast-inserter" in capabilities.entities
-            else "inserter"
+            "fast-inserter" if "fast-inserter" in capabilities.entities else "inserter"
         )
         if not chest_name or not pole_name:
             raise MissionStrategyRequired(
@@ -7234,9 +11327,7 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
                     / len(leased_endpoints)
                     + 64
                 ),
-                sum(
-                    endpoint.position.y for endpoint in leased_endpoints
-                )
+                sum(endpoint.position.y for endpoint in leased_endpoints)
                 / len(leased_endpoints),
             )
         anchor = self._component_anchor(
@@ -7472,9 +11563,7 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
                 )
                 block_id = f"{output_item}-{index + 1:02d}"
                 machine_direction = (
-                    Direction.WEST
-                    if output_item == "battery"
-                    else Direction.NORTH
+                    Direction.WEST if output_item == "battery" else Direction.NORTH
                 )
                 action_id = add_build(
                     machine.name,
@@ -7543,8 +11632,7 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
                         },
                         depends_on=(output_chest,),
                         idempotency_key=(
-                            f"{self.mission.spec.id}:{self.stage.id}:"
-                            f"{register_id}"
+                            f"{self.mission.spec.id}:{self.stage.id}:{register_id}"
                         ),
                     )
                 )
@@ -7600,13 +11688,9 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
                     == _position_tile(center)
                 )
                 inserter_x = center.x + (1 if long_handed else 0)
-                inserter_y = (
-                    center.y - 2 if side == "north" else center.y + 2
-                )
+                inserter_y = center.y - 2 if side == "north" else center.y + 2
                 add_build(
-                    "long-handed-inserter"
-                    if long_handed
-                    else inserter_name,
+                    "long-handed-inserter" if long_handed else inserter_name,
                     Position(inserter_x, inserter_y),
                     Direction.NORTH if side == "north" else Direction.SOUTH,
                     f"feed:{item}",
@@ -7717,12 +11801,8 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
                 int(value.get("direction", 0)),
             ),
         )
-        offshore_position = Position.from_dict(
-            offshore_placement.get("position")
-        )
-        offshore_direction = int(
-            offshore_placement.get("direction", Direction.NORTH)
-        )
+        offshore_position = Position.from_dict(offshore_placement.get("position"))
+        offshore_direction = int(offshore_placement.get("direction", Direction.NORTH))
         offshore_action = add_build(
             "offshore-pump",
             offshore_position,
@@ -7880,9 +11960,7 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
                         "position": position.to_dict(),
                         "direction": int(action.payload["direction"]),
                         "role": f"fluid:{action.payload['fluid']}",
-                        "block_id": str(
-                            action.payload.get("block_id", "")
-                        ),
+                        "block_id": str(action.payload.get("block_id", "")),
                     }
                 )
 
@@ -7900,9 +11978,7 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
         if local_fluid_collisions:
             raise MissionStrategyRequired(
                 "local ingredient belts overlap fluidbox clearance at "
-                + ", ".join(
-                    f"{x},{y}" for x, y in local_fluid_collisions
-                )
+                + ", ".join(f"{x},{y}" for x, y in local_fluid_collisions)
             )
         fluid_escape_tiles = set(fluid_leg_tiles)
         for request in fluid_requests:
@@ -7962,14 +12038,10 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
                         | (water_tiles - water_escape)
                     ),
                     underground_crossing_tiles=(
-                        belt_tiles
-                        if "pipe-to-ground" in capabilities.entities
-                        else ()
+                        belt_tiles if "pipe-to-ground" in capabilities.entities else ()
                     ),
                     owner_player=self.mission.spec.owner_player,
-                    idempotency_prefix=(
-                        f"{self.mission.spec.id}:{self.stage.id}"
-                    ),
+                    idempotency_prefix=(f"{self.mission.spec.id}:{self.stage.id}"),
                     fluid_priority=priority,
                 )
                 pipe_candidates.append(
@@ -7992,6 +12064,12 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
             key=lambda value: (value[0], value[1]),
         )
         append_pipe_actions(pipe_actions)
+        fluid_output_contracts = _append_managed_fluid_outputs(
+            actions,
+            {"sulfuric-acid": sizing["acid_output_rate"]},
+            self.mission,
+            self.stage,
+        )
 
         power_targets = [
             *((position, 2.0) for position in refinery_positions),
@@ -8011,9 +12089,7 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
                 )
                 for action in actions
                 if action.type == "build"
-                and str(action.payload.get("entity", "")).endswith(
-                    "inserter"
-                )
+                and str(action.payload.get("entity", "")).endswith("inserter")
             ),
         ]
         power_anchor = min(
@@ -8022,10 +12098,7 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
                 for value in context.get("power_poles", [])
             ),
             key=lambda value: (
-                min(
-                    _distance_squared(value, target)
-                    for target, _ in power_targets
-                ),
+                min(_distance_squared(value, target) for target, _ in power_targets),
                 value.y,
                 value.x,
             ),
@@ -8058,13 +12131,12 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
             domain="sulfuric-electronics-outputs",
             contracts={
                 "endpoints": output_contracts,
+                "fluid_endpoints": fluid_output_contracts,
                 "fluid_routes": [
                     {
                         "id": request.id,
                         "fluid": request.fluid,
-                        "action_ids": list(
-                            route_action_ids.get(request.id, ())
-                        ),
+                        "action_ids": list(route_action_ids.get(request.id, ())),
                     }
                     for request in sorted(
                         fluid_requests,
@@ -8108,7 +12180,7 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
             anchor=anchor,
             expected_metrics={
                 **sizing["outputs"],
-                "sulfuric-acid": sizing["acid_rate"],
+                "sulfuric-acid": sizing["acid_output_rate"],
                 "estimated_power_kw": sizing["estimated_power_kw"],
             },
             planner_version=self.id,
@@ -8201,8 +12273,7 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
             selected = [
                 endpoint_by_id[allocation.endpoint_id]
                 for allocation in allocations
-                if allocation.item == item
-                and allocation.allocated_rate_per_minute > 0
+                if allocation.item == item and allocation.allocated_rate_per_minute > 0
             ]
             allocated = sum(
                 allocation.allocated_rate_per_minute
@@ -8242,8 +12313,7 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
             simulated_occupied = set(occupied)
             simulated_belts = set(belt_tiles)
             network_targets = {
-                item: list(item_targets)
-                for item, (_, item_targets) in groups.items()
+                item: list(item_targets) for item, (_, item_targets) in groups.items()
             }
             records: list[
                 tuple[
@@ -8282,19 +12352,10 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
                             start_offset.x,
                             start_offset.y,
                         )
-                        if (
-                            _position_tile(inserter_position)
-                            in (
-                                blocked_world
-                                | simulated_occupied
-                                | simulated_belts
-                            )
-                            or _position_tile(start)
-                            in (
-                                blocked_world
-                                | simulated_occupied
-                                | simulated_belts
-                            )
+                        if _position_tile(inserter_position) in (
+                            blocked_world | simulated_occupied | simulated_belts
+                        ) or _position_tile(start) in (
+                            blocked_world | simulated_occupied | simulated_belts
                         ):
                             continue
                         goals = {
@@ -8304,22 +12365,14 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
                         path = _bounded_path_to_any(
                             start,
                             goals,
-                            (
-                                blocked_world
-                                | simulated_occupied
-                                | simulated_belts
-                            ),
+                            (blocked_world | simulated_occupied | simulated_belts),
                             1024,
                         )
                         if path:
                             merge_target = path[-1]
-                        if (
-                            not path
-                            or len(path)
-                            > _maximum_route_tiles(
-                                start,
-                                merge_target,
-                            )
+                        if not path or len(path) > _maximum_route_tiles(
+                            start,
+                            merge_target,
                         ):
                             continue
                         route_options.append(
@@ -8335,8 +12388,7 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
                         )
                     if not route_options:
                         failures.append(
-                            f"{','.join(item_order)} stopped at "
-                            f"{endpoint.id}"
+                            f"{','.join(item_order)} stopped at {endpoint.id}"
                         )
                         failed = True
                         break
@@ -8349,9 +12401,7 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
                         direction,
                         path,
                     ) = min(route_options)
-                    simulated_occupied.add(
-                        _position_tile(inserter_position)
-                    )
+                    simulated_occupied.add(_position_tile(inserter_position))
                     added = [
                         Position(
                             math.floor(point.x) + 0.5,
@@ -8461,8 +12511,7 @@ class WaterFedAssemblyCapabilityPlanner(SulfuricElectronicsCapabilityPlanner):
             if entity not in capabilities.entities:
                 reasons.append(f"{entity} is not currently placeable")
         if not any(
-            name in capabilities.entities
-            for name in ("fast-inserter", "inserter")
+            name in capabilities.entities for name in ("fast-inserter", "inserter")
         ):
             reasons.append("no currently placeable inserter is available")
         if (
@@ -8479,9 +12528,7 @@ class WaterFedAssemblyCapabilityPlanner(SulfuricElectronicsCapabilityPlanner):
             )
             and "long-handed-inserter" not in capabilities.entities
         ):
-            reasons.append(
-                "two-solid water-fed recipes require long-handed-inserters"
-            )
+            reasons.append("two-solid water-fed recipes require long-handed-inserters")
         if not MiningCapabilityPlanner._chest_name(capabilities):
             reasons.append("no currently placeable output chest is available")
         if not MiningCapabilityPlanner._pole_name(capabilities):
@@ -8524,8 +12571,7 @@ class WaterFedAssemblyCapabilityPlanner(SulfuricElectronicsCapabilityPlanner):
             str(item): float(rate)
             for item, rate in sorted(
                 (
-                    self.stage.verification.get("output_rates")
-                    or {"concrete": 60.0}
+                    self.stage.verification.get("output_rates") or {"concrete": 60.0}
                 ).items()
             )
             if float(rate) > 0
@@ -8534,9 +12580,7 @@ class WaterFedAssemblyCapabilityPlanner(SulfuricElectronicsCapabilityPlanner):
     def _water_sizing(self) -> dict[str, Any]:
         outputs = self._output_rates()
         if not outputs:
-            raise MissionStrategyRequired(
-                "water-fed assembly has no requested outputs"
-            )
+            raise MissionStrategyRequired("water-fed assembly has no requested outputs")
         recipes: dict[str, Any] = {}
         item_inputs: Counter[str] = Counter()
         water_rate = 0.0
@@ -8556,16 +12600,8 @@ class WaterFedAssemblyCapabilityPlanner(SulfuricElectronicsCapabilityPlanner):
                 and value.type == "item"
                 and value.probability == 1
             ]
-            fluids = [
-                value
-                for value in recipe.ingredients
-                if value.type == "fluid"
-            ]
-            solids = [
-                value
-                for value in recipe.ingredients
-                if value.type == "item"
-            ]
+            fluids = [value for value in recipe.ingredients if value.type == "fluid"]
+            solids = [value for value in recipe.ingredients if value.type == "item"]
             if (
                 len(products) != 1
                 or products[0].amount <= 0
@@ -8589,10 +12625,7 @@ class WaterFedAssemblyCapabilityPlanner(SulfuricElectronicsCapabilityPlanner):
             crafts = output_rate / products[0].amount
             count = max(
                 1,
-                math.ceil(
-                    crafts
-                    / (machine.crafting_speed * 60 / recipe.energy)
-                ),
+                math.ceil(crafts / (machine.crafting_speed * 60 / recipe.energy)),
             )
             machine_counts[output_item] = count
             power_kw += count * machine.energy_usage_kw
@@ -8631,9 +12664,7 @@ class WaterFedAssemblyCapabilityPlanner(SulfuricElectronicsCapabilityPlanner):
         chest_name = MiningCapabilityPlanner._chest_name(capabilities)
         pole_name = MiningCapabilityPlanner._pole_name(capabilities)
         inserter_name = (
-            "fast-inserter"
-            if "fast-inserter" in capabilities.entities
-            else "inserter"
+            "fast-inserter" if "fast-inserter" in capabilities.entities else "inserter"
         )
         if not chest_name or not pole_name:
             raise MissionStrategyRequired(
@@ -8648,9 +12679,7 @@ class WaterFedAssemblyCapabilityPlanner(SulfuricElectronicsCapabilityPlanner):
             "rocket-silo",
         }
         for value in context.get("blockers", []):
-            tile_x, tile_y = _position_tile(
-                Position.from_dict(value.get("position"))
-            )
+            tile_x, tile_y = _position_tile(Position.from_dict(value.get("position")))
             radius = 2 if str(value.get("type", "")) in wide_types else 0
             blocked_world.update(
                 (x, y)
@@ -8784,8 +12813,7 @@ class WaterFedAssemblyCapabilityPlanner(SulfuricElectronicsCapabilityPlanner):
         output_index = 0
         for output_item, recipe in sizing["recipes"].items():
             per_machine_rate = (
-                sizing["outputs"][output_item]
-                / sizing["machine_counts"][output_item]
+                sizing["outputs"][output_item] / sizing["machine_counts"][output_item]
             )
             for index in range(sizing["machine_counts"][output_item]):
                 position = anchor.offset(16 + output_index * 8, 0)
@@ -8839,8 +12867,7 @@ class WaterFedAssemblyCapabilityPlanner(SulfuricElectronicsCapabilityPlanner):
                         },
                         depends_on=(chest_action,),
                         idempotency_key=(
-                            f"{self.mission.spec.id}:{self.stage.id}:"
-                            f"{register_id}"
+                            f"{self.mission.spec.id}:{self.stage.id}:{register_id}"
                         ),
                     )
                 )
@@ -8857,10 +12884,7 @@ class WaterFedAssemblyCapabilityPlanner(SulfuricElectronicsCapabilityPlanner):
             item: [] for item in sizing["item_inputs"]
         }
         for item_index, item in enumerate(sorted(sizing["item_inputs"])):
-            centers = [
-                position
-                for _, position, _ in machine_positions
-            ]
+            centers = [position for _, position, _ in machine_positions]
             belt_y = math.floor(centers[0].y) - (3 + item_index)
             minimum_x = min(math.floor(value.x) for value in centers) - 12
             maximum_x = max(math.floor(value.x) for value in centers) + 3
@@ -8884,11 +12908,7 @@ class WaterFedAssemblyCapabilityPlanner(SulfuricElectronicsCapabilityPlanner):
                     continue
                 x = math.floor(position.x) + (-1 if item_index == 0 else 1)
                 add_build(
-                    (
-                        inserter_name
-                        if item_index == 0
-                        else "long-handed-inserter"
-                    ),
+                    (inserter_name if item_index == 0 else "long-handed-inserter"),
                     Position(x + 0.5, math.floor(position.y) - 1.5),
                     Direction.NORTH,
                     f"feed:{item}",
@@ -8916,8 +12936,7 @@ class WaterFedAssemblyCapabilityPlanner(SulfuricElectronicsCapabilityPlanner):
                 tuple(
                     port.offset(distance, 0)
                     for distance in range(1, 15)
-                    if _position_tile(port.offset(distance, 0))
-                    not in belt_tiles
+                    if _position_tile(port.offset(distance, 0)) not in belt_tiles
                 ),
             )
         used_inputs = self._route_registered_items(
@@ -9026,9 +13045,7 @@ class WaterFedAssemblyCapabilityPlanner(SulfuricElectronicsCapabilityPlanner):
                 {
                     "name": entity,
                     "position": position.to_dict(),
-                    "direction": int(
-                        action.payload.get("direction", Direction.NORTH)
-                    ),
+                    "direction": int(action.payload.get("direction", Direction.NORTH)),
                     "role": "water-route",
                     "block_id": str(action.payload.get("block_id", "")),
                 }
@@ -9052,10 +13069,7 @@ class WaterFedAssemblyCapabilityPlanner(SulfuricElectronicsCapabilityPlanner):
                 for value in context.get("power_poles", [])
             ),
             key=lambda value: (
-                min(
-                    _distance_squared(value, target)
-                    for target, _ in power_targets
-                ),
+                min(_distance_squared(value, target) for target, _ in power_targets),
                 value.y,
                 value.x,
             ),
@@ -9086,9 +13100,7 @@ class WaterFedAssemblyCapabilityPlanner(SulfuricElectronicsCapabilityPlanner):
                     {
                         "id": request.id,
                         "fluid": request.fluid,
-                        "action_ids": list(
-                            route_action_ids.get(request.id, ())
-                        ),
+                        "action_ids": list(route_action_ids.get(request.id, ())),
                     }
                     for request in fluid_requests
                 ],
@@ -9170,11 +13182,11 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
         capabilities: CapabilitySnapshot,
     ) -> tuple[bool, tuple[str, ...]]:
         domain = str(sketch.strategy_preferences.get("domain", ""))
-        reasons: list[str] = []
         if domain != "advanced-oil-components":
-            reasons.append(
-                f"domain {domain or 'unspecified'} is not advanced oil components"
+            return False, (
+                f"domain {domain or 'unspecified'} is not advanced oil components",
             )
+        reasons: list[str] = []
         if sketch.surfaces != ("nauvis",):
             reasons.append("the advanced-oil compiler supports Nauvis only")
         for recipe_name in self._recipe_names:
@@ -9230,10 +13242,38 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
         )
         if len(crude_samples) < 2:
             reasons.append("advanced oil requires two surveyed crude-oil wells")
-        requirements = {
-            "engine-unit": 20.0,
-            "electronic-circuit": 40.0,
-        }
+        engine_rate = self._requested_outputs().get(
+            "electric-engine-unit",
+            12.0,
+        )
+        engine_recipe = self.catalog.recipes.get("electric-engine-unit")
+        engine_product = (
+            next(
+                (
+                    product
+                    for product in engine_recipe.products
+                    if product.name == "electric-engine-unit"
+                    and product.type == "item"
+                    and product.amount > 0
+                ),
+                None,
+            )
+            if engine_recipe is not None
+            else None
+        )
+        requirements = (
+            {
+                ingredient.name: (
+                    engine_rate
+                    * ingredient.amount
+                    / engine_product.amount
+                )
+                for ingredient in engine_recipe.ingredients
+                if ingredient.type == "item"
+            }
+            if engine_recipe is not None and engine_product is not None
+            else {}
+        )
         try:
             ProceduralPlanner._allocate_inputs(self._endpoints(), requirements)
         except MissingInputError as exc:
@@ -9274,9 +13314,7 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
         cached = self._compiled.get(sketch.id)
         if cached is not None:
             return cached
-        recipes = {
-            name: self.catalog.recipes[name] for name in self._recipe_names
-        }
+        recipes = {name: self.catalog.recipes[name] for name in self._recipe_names}
         refinery_machine = self._machine("oil-refinery")
         chemical_machine = self._machine("chemical-plant")
         engine_recipe = recipes["electric-engine-unit"]
@@ -9291,7 +13329,8 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
             and product.type == "item"
             and product.probability == 1
         )
-        balanced_engine_rate = 20.0
+        requested_outputs = self._requested_outputs()
+        balanced_engine_rate = requested_outputs["electric-engine-unit"]
         engine_capacity = (
             engine_product.amount
             * engine_machine.crafting_speed
@@ -9304,9 +13343,7 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
         )
         item_requirements = {
             ingredient.name: (
-                balanced_engine_rate
-                * ingredient.amount
-                / engine_product.amount
+                balanced_engine_rate * ingredient.amount / engine_product.amount
             )
             for ingredient in engine_recipe.ingredients
             if ingredient.type == "item"
@@ -9319,9 +13356,7 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
         chest_name = MiningCapabilityPlanner._chest_name(capabilities)
         pole_name = MiningCapabilityPlanner._pole_name(capabilities)
         inserter_name = (
-            "fast-inserter"
-            if "fast-inserter" in capabilities.entities
-            else "inserter"
+            "fast-inserter" if "fast-inserter" in capabilities.entities else "inserter"
         )
         if not chest_name or not pole_name:
             raise MissionStrategyRequired(
@@ -9341,9 +13376,7 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
             "rocket-silo",
         }
         for value in context.get("blockers", []):
-            tile_x, tile_y = _position_tile(
-                Position.from_dict(value.get("position"))
-            )
+            tile_x, tile_y = _position_tile(Position.from_dict(value.get("position")))
             radius = 2 if str(value.get("type", "")) in wide_types else 0
             blocked_world.update(
                 (x, y)
@@ -9425,8 +13458,7 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
                 return existing[1]
             if tile in blocked_world or tile in occupied:
                 raise MissionStrategyRequired(
-                    f"existing structure blocks advanced oil at "
-                    f"{tile[0]},{tile[1]}"
+                    f"existing structure blocks advanced oil at {tile[0]},{tile[1]}"
                 )
             action_id = f"build-{len(actions):04d}-{entity}"
             entity_spec = self.catalog.entities.get(entity)
@@ -9559,28 +13591,24 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
             )
             reserve_footprint(position, 1)
             process_actions[block_id] = machine_action
-            process_ports[(block_id, input_fluid)] = (
-                self._recipe_fluid_connection(
-                    chemical_machine,
-                    recipe,
-                    input_fluid,
-                    position,
-                    production_type="input",
-                    prefer="west",
-                )
+            process_ports[(block_id, input_fluid)] = self._recipe_fluid_connection(
+                chemical_machine,
+                recipe,
+                input_fluid,
+                position,
+                production_type="input",
+                prefer="west",
             )
             for product in recipe.products:
                 if product.type != "fluid":
                     continue
-                process_ports[(block_id, product.name)] = (
-                    self._recipe_fluid_connection(
-                        chemical_machine,
-                        recipe,
-                        product.name,
-                        position,
-                        production_type="output",
-                        prefer="east",
-                    )
+                process_ports[(block_id, product.name)] = self._recipe_fluid_connection(
+                    chemical_machine,
+                    recipe,
+                    product.name,
+                    position,
+                    production_type="output",
+                    prefer="east",
                 )
             if any(
                 product.name == "solid-fuel" and product.type == "item"
@@ -9603,9 +13631,7 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
                     block_id,
                     depends_on=(output_inserter,),
                 )
-                solid_output_actions.append(
-                    (block_id, chest_position, chest_action)
-                )
+                solid_output_actions.append((block_id, chest_position, chest_action))
 
         engine_positions: list[tuple[Position, str]] = []
         for index in range(engine_count):
@@ -9643,7 +13669,7 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
                 f"electric-engine-unit-{index + 1:02d}"
             )
             register_id = f"register-electric-engine-unit-{index + 1:02d}"
-            declared_rate = 12.0 / engine_count
+            declared_rate = balanced_engine_rate / engine_count
             actions.append(
                 PlanAction(
                     register_id,
@@ -9682,7 +13708,10 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
                 f"solid-fuel-{index:02d}"
             )
             register_id = f"register-solid-fuel-{index:02d}"
-            declared_rate = 60.0 / len(solid_output_actions)
+            declared_rate = (
+                requested_outputs["solid-fuel"]
+                / len(solid_output_actions)
+            )
             actions.append(
                 PlanAction(
                     register_id,
@@ -9737,11 +13766,7 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
                 offset = -1 if item_index == 0 else 1
                 x = math.floor(position.x) + offset
                 add_build(
-                    (
-                        inserter_name
-                        if item_index == 0
-                        else "long-handed-inserter"
-                    ),
+                    (inserter_name if item_index == 0 else "long-handed-inserter"),
                     Position(x + 0.5, math.floor(position.y) - 1.5),
                     Direction.NORTH,
                     f"feed:{item}",
@@ -9802,12 +13827,8 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
             context.get("offshore_pump_placements", []),
             key=offshore_score,
         )
-        offshore_position = Position.from_dict(
-            offshore_placement.get("position")
-        )
-        offshore_direction = int(
-            offshore_placement.get("direction", Direction.NORTH)
-        )
+        offshore_position = Position.from_dict(offshore_placement.get("position"))
+        offshore_direction = int(offshore_placement.get("direction", Direction.NORTH))
         offshore_action = add_build(
             "offshore-pump",
             offshore_position,
@@ -9887,7 +13908,7 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
                         source,
                         source_direction,
                     ),
-                    target_clearance=fanout_clearance(
+                    target_clearance=_fanout_clearance(
                         target,
                         target_direction,
                         3,
@@ -9925,7 +13946,7 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
                         lubricant_source,
                         lubricant_direction,
                     ),
-                    target_clearance=fanout_clearance(
+                    target_clearance=_fanout_clearance(
                         target,
                         target_direction,
                         -3,
@@ -10009,9 +14030,7 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
                     ),
                     underground_crossing_tiles=belt_tiles,
                     owner_player=self.mission.spec.owner_player,
-                    idempotency_prefix=(
-                        f"{self.mission.spec.id}:{self.stage.id}"
-                    ),
+                    idempotency_prefix=(f"{self.mission.spec.id}:{self.stage.id}"),
                     action_id_prefix="advanced-pipe",
                     fluid_priority=priority,
                 )
@@ -10027,8 +14046,7 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
                 pipe_errors.append(f"{','.join(priority)}: {exc}")
         if not pipe_candidates:
             raise MissionStrategyRequired(
-                "advanced-oil fluid routing failed: "
-                + " | ".join(pipe_errors)
+                "advanced-oil fluid routing failed: " + " | ".join(pipe_errors)
             )
         _, _, pipe_actions, route_action_ids = min(
             pipe_candidates,
@@ -10040,9 +14058,7 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
             entity_name = str(action.payload["entity"])
             occupied.add(_position_tile(position))
             entity_spec = self.catalog.entities.get(entity_name)
-            required[
-                entity_spec.item if entity_spec is not None else entity_name
-            ] += 1
+            required[entity_spec.item if entity_spec is not None else entity_name] += 1
             previews.append(
                 {
                     "name": entity_name,
@@ -10052,13 +14068,44 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
                     "block_id": str(action.payload.get("block_id", "")),
                 }
             )
+        fluid_output_contracts = _append_managed_fluid_outputs(
+            actions,
+            {
+                **{
+                    product.name: (
+                        product.amount
+                        * refinery_machine.crafting_speed
+                        * 60
+                        / recipes["advanced-oil-processing"].energy
+                    )
+                    for product in recipes[
+                        "advanced-oil-processing"
+                    ].products
+                    if product.type == "fluid"
+                    and product.name
+                    in {
+                        "heavy-oil",
+                        "light-oil",
+                        "petroleum-gas",
+                    }
+                },
+                "lubricant": (
+                    balanced_engine_rate
+                    * next(
+                        ingredient.amount
+                        for ingredient in engine_recipe.ingredients
+                        if ingredient.name == "lubricant"
+                    )
+                    / engine_product.amount
+                ),
+            },
+            self.mission,
+            self.stage,
+        )
 
         power_targets = [
             (refinery_position, 2.0),
-            *(
-                (position, 1.0)
-                for _, _, position, _ in process_specs
-            ),
+            *((position, 1.0) for _, _, position, _ in process_specs),
             *((position, 1.0) for position, _ in engine_positions),
             *((position, 1.0) for position in pumpjack_positions),
             (offshore_position, 0.5),
@@ -10075,10 +14122,7 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
                 for value in context.get("power_poles", [])
             ),
             key=lambda value: (
-                min(
-                    _distance_squared(value, target)
-                    for target, _ in power_targets
-                ),
+                min(_distance_squared(value, target) for target, _ in power_targets),
                 value.y,
                 value.x,
             ),
@@ -10093,18 +14137,7 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
             add_build,
         )
 
-        outputs = {
-            str(item): float(rate)
-            for item, rate in sorted(
-                (
-                    self.stage.verification.get("output_rates")
-                    or {
-                        "electric-engine-unit": 12.0,
-                        "solid-fuel": 60.0,
-                    }
-                ).items()
-            )
-        }
+        outputs = requested_outputs
         targets = tuple(
             VerificationTarget(item, rate, rate * 0.9, "final")
             for item, rate in outputs.items()
@@ -10117,13 +14150,12 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
             domain="advanced-oil-components-outputs",
             contracts={
                 "endpoints": output_contracts,
+                "fluid_endpoints": fluid_output_contracts,
                 "fluid_routes": [
                     {
                         "id": request.id,
                         "fluid": request.fluid,
-                        "action_ids": list(
-                            route_action_ids.get(request.id, ())
-                        ),
+                        "action_ids": list(route_action_ids.get(request.id, ())),
                     }
                     for request in sorted(
                         fluid_requests,
@@ -10197,6 +14229,23 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
         self._compiled[sketch.id] = plan
         return plan
 
+    def _requested_outputs(self) -> dict[str, float]:
+        configured = self.stage.verification.get("output_rates") or {
+            "electric-engine-unit": 12.0,
+            "solid-fuel": 60.0,
+        }
+        outputs = {
+            str(item): float(rate)
+            for item, rate in sorted(configured.items())
+            if float(rate) > 0
+        }
+        for required in ("electric-engine-unit", "solid-fuel"):
+            if required not in outputs:
+                raise MissionStrategyRequired(
+                    f"advanced oil stage requires an output rate for {required}"
+                )
+        return outputs
+
 
 class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
     id = "nauvis-rocket-propellant-v1"
@@ -10216,9 +14265,7 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
         domain = str(sketch.strategy_preferences.get("domain", ""))
         reasons: list[str] = []
         if domain != "rocket-propellant":
-            reasons.append(
-                f"domain {domain or 'unspecified'} is not rocket propellant"
-            )
+            reasons.append(f"domain {domain or 'unspecified'} is not rocket propellant")
         if sketch.surfaces != ("nauvis",):
             reasons.append("the rocket-propellant compiler supports Nauvis only")
         for recipe_name in self._propellant_recipes:
@@ -10307,8 +14354,7 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
         if cached is not None:
             return cached
         recipes = {
-            name: self.catalog.recipes[name]
-            for name in self._propellant_recipes
+            name: self.catalog.recipes[name] for name in self._propellant_recipes
         }
         refinery_machine = self._machine("oil-refinery")
         chemical_machine = self._machine("chemical-plant")
@@ -10325,10 +14371,9 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
             and product.probability == 1
         )
         target_rate = float(
-            (
-                self.stage.verification.get("output_rates")
-                or {"rocket-fuel": 10.0}
-            ).get("rocket-fuel", 10.0)
+            (self.stage.verification.get("output_rates") or {"rocket-fuel": 10.0}).get(
+                "rocket-fuel", 10.0
+            )
         )
         rocket_capacity = (
             rocket_product.amount
@@ -10341,9 +14386,7 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
         chest_name = MiningCapabilityPlanner._chest_name(capabilities)
         pole_name = MiningCapabilityPlanner._pole_name(capabilities)
         inserter_name = (
-            "fast-inserter"
-            if "fast-inserter" in capabilities.entities
-            else "inserter"
+            "fast-inserter" if "fast-inserter" in capabilities.entities else "inserter"
         )
         if not chest_name or not pole_name:
             raise MissionStrategyRequired(
@@ -10363,9 +14406,7 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
             "rocket-silo",
         }
         for value in context.get("blockers", []):
-            tile_x, tile_y = _position_tile(
-                Position.from_dict(value.get("position"))
-            )
+            tile_x, tile_y = _position_tile(Position.from_dict(value.get("position")))
             radius = 2 if str(value.get("type", "")) in wide_types else 0
             blocked_world.update(
                 (x, y)
@@ -10547,11 +14588,7 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
                 recipes[recipe_name],
                 Position(
                     anchor.x + 72,
-                    (
-                        refinery_ports[fluid][refinery_index][0].y
-                        + lateral_offset
-                        - 1
-                    ),
+                    (refinery_ports[fluid][refinery_index][0].y + lateral_offset - 1),
                 ),
                 fluid,
             )
@@ -10666,9 +14703,7 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
                 }
             )
 
-        vertical_x = max(
-            math.floor(spec[2].x) + 3 for spec in process_specs
-        )
+        vertical_x = max(math.floor(spec[2].x) + 3 for spec in process_specs)
         first_y = min(math.floor(spec[2].y) for spec in process_specs)
         belt_y = math.floor(rocket_positions[0][0].y) - 3
         last_x = max(math.floor(position.x) for position, _ in rocket_positions)
@@ -10793,12 +14828,8 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
             context.get("offshore_pump_placements", []),
             key=offshore_score,
         )
-        offshore_position = Position.from_dict(
-            offshore_placement.get("position")
-        )
-        offshore_direction = int(
-            offshore_placement.get("direction", Direction.NORTH)
-        )
+        offshore_position = Position.from_dict(offshore_placement.get("position"))
+        offshore_direction = int(offshore_placement.get("direction", Direction.NORTH))
         offshore_action = add_build(
             "offshore-pump",
             offshore_position,
@@ -10814,50 +14845,13 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
             "nearest",
         )
 
-        def fanout_clearance(
-            port: Position,
-            direction: int,
-            lateral_offset: int,
-            forward_distance: int = 2,
-        ) -> tuple[Position, ...]:
-            offset_x, offset_y = {
-                Direction.NORTH: (0, -1),
-                Direction.EAST: (1, 0),
-                Direction.SOUTH: (0, 1),
-                Direction.WEST: (-1, 0),
-            }[int(direction)]
-            lateral_x, lateral_y = (
-                (0, 1 if lateral_offset > 0 else -1)
-                if offset_x
-                else (1 if lateral_offset > 0 else -1, 0)
-            )
-            positions = [
-                port.offset(
-                    offset_x * distance,
-                    offset_y * distance,
-                )
-                for distance in range(1, forward_distance + 1)
-            ]
-            for distance in range(1, abs(lateral_offset) + 1):
-                positions.append(
-                    port.offset(
-                        offset_x * forward_distance
-                        + lateral_x * distance,
-                        offset_y * forward_distance
-                        + lateral_y * distance,
-                    )
-                )
-            return tuple(positions)
-
         fluid_requests: list[FluidRouteRequest] = []
         for index, ((source, source_direction), action_id) in enumerate(
             zip(pumpjack_ports, pumpjack_actions),
             start=1,
         ):
             refinery_index = (index - 1) % len(refinery_positions)
-            target, target_direction = refinery_ports["crude-oil"][
-                refinery_index
-            ]
+            target, target_direction = refinery_ports["crude-oil"][refinery_index]
             fluid_requests.append(
                 FluidRouteRequest(
                     id=f"propellant-crude-{index:02d}",
@@ -10871,7 +14865,7 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
                         source,
                         source_direction,
                     ),
-                    target_clearance=fanout_clearance(
+                    target_clearance=_fanout_clearance(
                         target,
                         target_direction,
                         3,
@@ -10895,7 +14889,7 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
                         water_source[0],
                         water_source[1],
                     ),
-                    target_clearance=fanout_clearance(
+                    target_clearance=_fanout_clearance(
                         target,
                         target_direction,
                         -3,
@@ -10924,7 +14918,7 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
                         source_dependency=source_action,
                         target_dependency=process_actions[block_id],
                         block_id=f"propellant-{fluid}",
-                        source_clearance=fanout_clearance(
+                        source_clearance=_fanout_clearance(
                             source,
                             source_direction,
                             {
@@ -10943,10 +14937,7 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
         first_light_source = refinery_ports["light-oil"][0][0]
         first_light_target = process_ports[light_block_id][0]
         light_branch = Position(
-            math.floor(
-                (first_light_source.x + first_light_target.x) / 2
-            )
-            + 0.5,
+            math.floor((first_light_source.x + first_light_target.x) / 2) + 0.5,
             first_light_source.y,
         )
         for index, (position, machine_action) in enumerate(
@@ -11005,10 +14996,7 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
             ),
         )
         base_pipe_blocked = (
-            blocked_world
-            | occupied
-            | belt_tiles
-            | (water_tiles - water_escape)
+            blocked_world | occupied | belt_tiles | (water_tiles - water_escape)
         )
         pipe_actions: tuple[PlanAction, ...] = ()
         route_action_ids: dict[str, tuple[str, ...]] = {}
@@ -11021,46 +15009,37 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
             failure = ""
             for fluid in priority:
                 network_requests = tuple(
-                    request
-                    for request in fluid_requests
-                    if request.fluid == fluid
+                    request for request in fluid_requests if request.fluid == fluid
                 )
                 retry_blocked: set[tuple[int, int]] = set()
                 network_actions: tuple[PlanAction, ...] = ()
                 network_route_ids: dict[str, tuple[str, ...]] = {}
                 for _ in range(6):
                     try:
-                        network_actions, network_route_ids = (
-                            compile_fluid_pipe_routes(
-                                network_requests,
-                                blocked_tiles=(
-                                    base_pipe_blocked
-                                    | set(pipe_fluid_by_tile)
-                                    | retry_blocked
-                                ),
-                                underground_crossing_tiles=(
-                                    belt_tiles
-                                    | {
-                                        tile
-                                        for tile, action
-                                        in pipe_action_by_tile.items()
-                                        if str(
-                                            action.payload.get("entity", "")
-                                        )
-                                        == "pipe"
-                                    }
-                                ),
-                                owner_player=self.mission.spec.owner_player,
-                                idempotency_prefix=(
-                                    f"{self.mission.spec.id}:{self.stage.id}"
-                                ),
-                                action_id_prefix=(
-                                    "propellant-"
-                                    f"{fluid.replace('-', '_')}-pipe"
-                                ),
-                                fluid_priority=(fluid,),
-                                compact_straight_runs=True,
-                            )
+                        network_actions, network_route_ids = compile_fluid_pipe_routes(
+                            network_requests,
+                            blocked_tiles=(
+                                base_pipe_blocked
+                                | set(pipe_fluid_by_tile)
+                                | retry_blocked
+                            ),
+                            underground_crossing_tiles=(
+                                belt_tiles
+                                | {
+                                    tile
+                                    for tile, action in pipe_action_by_tile.items()
+                                    if str(action.payload.get("entity", "")) == "pipe"
+                                }
+                            ),
+                            owner_player=self.mission.spec.owner_player,
+                            idempotency_prefix=(
+                                f"{self.mission.spec.id}:{self.stage.id}"
+                            ),
+                            action_id_prefix=(
+                                f"propellant-{fluid.replace('-', '_')}-pipe"
+                            ),
+                            fluid_priority=(fluid,),
+                            compact_straight_runs=True,
                         )
                     except ValueError as exc:
                         failure = f"{fluid}: {exc}"
@@ -11077,9 +15056,7 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
                         tile: tuple[int, int],
                         other_tile: tuple[int, int],
                     ) -> bool:
-                        if str(action.payload.get("entity", "")) != (
-                            "pipe-to-ground"
-                        ):
+                        if str(action.payload.get("entity", "")) != ("pipe-to-ground"):
                             return False
                         offset_x, offset_y = {
                             Direction.NORTH: (0, -1),
@@ -11103,9 +15080,7 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
                     conflict = next(
                         (
                             (tile, other_tile, other_fluid)
-                            for tile, action in sorted(
-                                network_action_by_tile.items()
-                            )
+                            for tile, action in sorted(network_action_by_tile.items())
                             for other_tile, other_fluid in sorted(
                                 pipe_fluid_by_tile.items()
                             )
@@ -11152,10 +15127,7 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
                 candidate_actions.extend(network_actions)
                 candidate_route_ids.update(network_route_ids)
                 network_tiles = set(network_action_by_tile)
-                pipe_fluid_by_tile.update(
-                    (tile, fluid)
-                    for tile in network_tiles
-                )
+                pipe_fluid_by_tile.update((tile, fluid) for tile in network_tiles)
                 pipe_action_by_tile.update(network_action_by_tile)
             if failure:
                 pipe_errors.append(f"{','.join(priority)}: {failure}")
@@ -11174,9 +15146,7 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
             entity_name = str(action.payload["entity"])
             occupied.add(_position_tile(position))
             entity_spec = self.catalog.entities.get(entity_name)
-            required[
-                entity_spec.item if entity_spec is not None else entity_name
-            ] += 1
+            required[entity_spec.item if entity_spec is not None else entity_name] += 1
             previews.append(
                 {
                     "name": entity_name,
@@ -11189,10 +15159,7 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
 
         power_targets = [
             *((position, 2.0) for position in refinery_positions),
-            *(
-                (position, 1.0)
-                for _, _, position, _ in process_specs
-            ),
+            *((position, 1.0) for _, _, position, _ in process_specs),
             *((position, 1.0) for position, _ in rocket_positions),
             *((position, 1.0) for position in pumpjack_positions),
             (offshore_position, 0.5),
@@ -11209,10 +15176,7 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
                 for value in context.get("power_poles", [])
             ),
             key=lambda value: (
-                min(
-                    _distance_squared(value, target)
-                    for target, _ in power_targets
-                ),
+                min(_distance_squared(value, target) for target, _ in power_targets),
                 value.y,
                 value.x,
             ),
@@ -11245,9 +15209,7 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
                     {
                         "id": request.id,
                         "fluid": request.fluid,
-                        "action_ids": list(
-                            route_action_ids.get(request.id, ())
-                        ),
+                        "action_ids": list(route_action_ids.get(request.id, ())),
                     }
                     for request in sorted(
                         fluid_requests,
@@ -11320,9 +15282,7 @@ class RocketPropellantCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
         return plan
 
 
-class RocketConstructionCapabilityPlanner(
-    AdvancedOilComponentsCapabilityPlanner
-):
+class RocketConstructionCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner):
     id = "nauvis-rocket-construction-v1"
 
     def supports(
@@ -11337,9 +15297,7 @@ class RocketConstructionCapabilityPlanner(
                 f"domain {domain or 'unspecified'} is not rocket construction"
             )
         if sketch.surfaces != ("nauvis",):
-            reasons.append(
-                "the rocket-construction compiler supports Nauvis only"
-            )
+            reasons.append("the rocket-construction compiler supports Nauvis only")
         try:
             recipe, machine, requirements, _ = self._sizing()
             ProceduralPlanner._allocate_inputs(
@@ -11354,33 +15312,21 @@ class RocketConstructionCapabilityPlanner(
             reasons.append(str(exc))
             return False, tuple(dict.fromkeys(reasons))
         if recipe.name not in capabilities.recipes:
-            reasons.append(
-                f"recipe {recipe.name} is not currently unlocked"
-            )
+            reasons.append(f"recipe {recipe.name} is not currently unlocked")
         if machine.name not in capabilities.entities:
-            reasons.append(
-                f"{machine.name} is not currently placeable"
-            )
+            reasons.append(f"{machine.name} is not currently placeable")
         for entity in ("transport-belt", "fast-inserter"):
             if entity not in capabilities.entities:
                 reasons.append(f"{entity} is not currently placeable")
         if not MiningCapabilityPlanner._pole_name(capabilities):
-            reasons.append(
-                "no currently placeable electric pole is available"
-            )
+            reasons.append("no currently placeable electric pole is available")
         silo_item = self.catalog.items.get(machine.item)
         if silo_item is None or not silo_item.available:
-            reasons.append(
-                f"placement item {machine.item} is not currently available"
-            )
+            reasons.append(f"placement item {machine.item} is not currently available")
         if not self._silo_endpoints(machine.item):
-            reasons.append(
-                "no registered rocket-silo construction item is available"
-            )
+            reasons.append("no registered rocket-silo construction item is available")
         if not (self.snapshot.site_context or {}).get("power_poles"):
-            reasons.append(
-                "rocket construction has no existing power anchor"
-            )
+            reasons.append("rocket construction has no existing power anchor")
         return not reasons, tuple(dict.fromkeys(reasons))
 
     def quote(
@@ -11411,9 +15357,7 @@ class RocketConstructionCapabilityPlanner(
 
     def _silo_endpoints(self, item: str) -> tuple[InputEndpoint, ...]:
         return tuple(
-            endpoint
-            for endpoint in self._endpoints(item)
-            if endpoint.unit_number > 0
+            endpoint for endpoint in self._endpoints(item) if endpoint.unit_number > 0
         )
 
     def _sizing(self) -> tuple[Any, Any, dict[str, float], float]:
@@ -11433,8 +15377,7 @@ class RocketConstructionCapabilityPlanner(
         ingredients = [
             ingredient
             for ingredient in recipe.ingredients
-            if ingredient.type == "item"
-            and ingredient.amount > 0
+            if ingredient.type == "item" and ingredient.amount > 0
         ]
         if (
             len(products) != 1
@@ -11466,9 +15409,7 @@ class RocketConstructionCapabilityPlanner(
                 "rocket construction requires a positive part rate"
             )
         requirements = {
-            ingredient.name: (
-                part_rate * ingredient.amount / products[0].amount
-            )
+            ingredient.name: (part_rate * ingredient.amount / products[0].amount)
             for ingredient in ingredients
         }
         return recipe, machine, requirements, part_rate
@@ -11507,9 +15448,7 @@ class RocketConstructionCapabilityPlanner(
             "rocket-silo",
         }
         for value in context.get("blockers", []):
-            tile_x, tile_y = _position_tile(
-                Position.from_dict(value.get("position"))
-            )
+            tile_x, tile_y = _position_tile(Position.from_dict(value.get("position")))
             radius = (
                 4
                 if str(value.get("type", "")) == "rocket-silo"
@@ -11527,9 +15466,7 @@ class RocketConstructionCapabilityPlanner(
             for value in context.get("power_poles", [])
         )
         endpoints = self._endpoints()
-        endpoint_tiles = {
-            _position_tile(endpoint.position) for endpoint in endpoints
-        }
+        endpoint_tiles = {_position_tile(endpoint.position) for endpoint in endpoints}
         used_allocations = tuple(
             allocation
             for allocation in allocations
@@ -11537,18 +15474,15 @@ class RocketConstructionCapabilityPlanner(
         )
         endpoint_by_id = {endpoint.id: endpoint for endpoint in endpoints}
         ingredient_endpoints = [
-            endpoint_by_id[allocation.endpoint_id]
-            for allocation in used_allocations
+            endpoint_by_id[allocation.endpoint_id] for allocation in used_allocations
         ]
         preferred_points = [
             silo_endpoint.position,
             *(endpoint.position for endpoint in ingredient_endpoints),
         ]
         preferred = Position(
-            sum(position.x for position in preferred_points)
-            / len(preferred_points),
-            sum(position.y for position in preferred_points)
-            / len(preferred_points),
+            sum(position.x for position in preferred_points) / len(preferred_points),
+            sum(position.y for position in preferred_points) / len(preferred_points),
         )
         anchor = self._component_anchor(
             blocked_world | endpoint_tiles,
@@ -11584,8 +15518,7 @@ class RocketConstructionCapabilityPlanner(
             if existing is not None:
                 if existing[0] != entity:
                     raise MissionStrategyRequired(
-                        f"rocket-construction collision at "
-                        f"{tile[0]},{tile[1]}"
+                        f"rocket-construction collision at {tile[0]},{tile[1]}"
                     )
                 return existing[1]
             if tile in blocked_world or tile in occupied:
@@ -11664,30 +15597,21 @@ class RocketConstructionCapabilityPlanner(
         port_templates = (
             (
                 "north",
-                tuple(
-                    silo_position.offset(0, -12 + offset)
-                    for offset in range(7)
-                ),
+                tuple(silo_position.offset(0, -12 + offset) for offset in range(7)),
                 silo_position.offset(0, -5),
                 Direction.NORTH,
                 Direction.SOUTH,
             ),
             (
                 "west",
-                tuple(
-                    silo_position.offset(-12 + offset, 0)
-                    for offset in range(7)
-                ),
+                tuple(silo_position.offset(-12 + offset, 0) for offset in range(7)),
                 silo_position.offset(-5, 0),
                 Direction.WEST,
                 Direction.EAST,
             ),
             (
                 "south",
-                tuple(
-                    silo_position.offset(0, 12 - offset)
-                    for offset in range(7)
-                ),
+                tuple(silo_position.offset(0, 12 - offset) for offset in range(7)),
                 silo_position.offset(0, 5),
                 Direction.SOUTH,
                 Direction.NORTH,
@@ -11760,8 +15684,7 @@ class RocketConstructionCapabilityPlanner(
             Direction.WEST: (1, 0),
         }
         allocation_by_endpoint = {
-            allocation.endpoint_id: allocation
-            for allocation in used_allocations
+            allocation.endpoint_id: allocation for allocation in used_allocations
         }
         material_flows: list[MaterialFlow] = []
         for endpoint in used_inputs:
@@ -11778,8 +15701,7 @@ class RocketConstructionCapabilityPlanner(
                     action
                     for action in actions
                     if action.type == "build"
-                    and action.payload.get("block_id")
-                    == f"source-{endpoint.id}"
+                    and action.payload.get("block_id") == f"source-{endpoint.id}"
                 ),
                 None,
             )
@@ -11811,9 +15733,7 @@ class RocketConstructionCapabilityPlanner(
                     source_tile[1] + offset[1],
                 )
             target_tile = _position_tile(
-                Position.from_dict(
-                    port_by_item[endpoint.item]["position"]
-                )
+                Position.from_dict(port_by_item[endpoint.item]["position"])
             )
             visited: set[tuple[int, int]] = set()
             while current_tile not in visited:
@@ -11826,9 +15746,7 @@ class RocketConstructionCapabilityPlanner(
                 if current_tile == target_tile:
                     break
                 belt_action = action_by_id[belt_action_id]
-                offset = direction_offsets[
-                    int(belt_action.payload["direction"])
-                ]
+                offset = direction_offsets[int(belt_action.payload["direction"])]
                 current_tile = (
                     current_tile[0] + offset[0],
                     current_tile[1] + offset[1],
@@ -11842,14 +15760,9 @@ class RocketConstructionCapabilityPlanner(
             allocation = allocation_by_endpoint[endpoint.id]
             material_flows.append(
                 MaterialFlow(
-                    id=(
-                        f"flow-{len(material_flows) + 1:03d}-"
-                        f"{endpoint.item}"
-                    ),
+                    id=(f"flow-{len(material_flows) + 1:03d}-{endpoint.item}"),
                     item=endpoint.item,
-                    rate_per_minute=(
-                        allocation.allocated_rate_per_minute
-                    ),
+                    rate_per_minute=(allocation.allocated_rate_per_minute),
                     source_endpoint_id=endpoint.id,
                     target_block_id="rocket-parts",
                     ingredient_port_id=port_by_item[endpoint.item]["id"],
@@ -11866,9 +15779,7 @@ class RocketConstructionCapabilityPlanner(
                 )
                 for action in actions
                 if action.type == "build"
-                and str(action.payload.get("entity", "")).endswith(
-                    "inserter"
-                )
+                and str(action.payload.get("entity", "")).endswith("inserter")
             ),
         ]
         power_anchor = min(
@@ -11922,9 +15833,7 @@ class RocketConstructionCapabilityPlanner(
                 batches.append((silo_action,))
                 if after:
                     batches.append(after)
-            isolated_packages.append(
-                replace(package, supply_batches=tuple(batches))
-            )
+            isolated_packages.append(replace(package, supply_batches=tuple(batches)))
         packages = isolated_packages
 
         required_parts = machine.rocket_parts_required or 100
@@ -11966,9 +15875,7 @@ class RocketConstructionCapabilityPlanner(
             anchor=silo_position,
             input_rates=dict(requirements),
             output_rates={"rocket-part": part_rate},
-            port_assignments=tuple(
-                port_by_item[item] for item in ordered_ingredients
-            ),
+            port_assignments=tuple(port_by_item[item] for item in ordered_ingredients),
             action_ids=tuple(local_action_ids),
             bounding_box={
                 "left_top_x": silo_position.x - 6,
@@ -12018,11 +15925,7 @@ class RocketConstructionCapabilityPlanner(
                 "estimated_power_kw": machine.energy_usage_kw,
             },
             planner_version=self.id,
-            input_endpoints=tuple(
-                dict.fromkeys(
-                    (silo_endpoint, *used_inputs)
-                )
-            ),
+            input_endpoints=tuple(dict.fromkeys((silo_endpoint, *used_inputs))),
             work_packages=tuple(packages),
             verification=verification,
             revision_schema=3,
@@ -12073,7 +15976,10 @@ class ScienceLabCapabilityPlanner:
         for entity in ("lab", "transport-belt", "inserter"):
             if entity not in capabilities.entities:
                 reasons.append(f"{entity} is not currently placeable")
-        if len(science_items) >= 2 and "long-handed-inserter" not in capabilities.entities:
+        if (
+            len(science_items) >= 2
+            and "long-handed-inserter" not in capabilities.entities
+        ):
             reasons.append("multi-pack lab cells require long-handed-inserters")
         if not MiningCapabilityPlanner._pole_name(capabilities):
             reasons.append("no currently placeable electric pole is available")
@@ -12163,32 +16069,40 @@ class ScienceLabCapabilityPlanner:
         top = math.floor(float(bounds["left_top_y"])) + 1
         right = math.ceil(float(bounds["right_bottom_x"])) - 1
         bottom = math.ceil(float(bounds["right_bottom_y"])) - 1
-        blocked_world: set[tuple[int, int]] = set()
-        wide_types = {
-            "assembling-machine",
-            "furnace",
-            "lab",
-            "mining-drill",
-            "boiler",
-            "generator",
-            "rocket-silo",
-        }
-        for value in context.get("blockers", []):
-            position = Position.from_dict(value.get("position"))
-            tile_x, tile_y = _position_tile(position)
-            padding = 2 if str(value.get("type", "")) in wide_types else 0
-            blocked_world.update(
-                (x, y)
-                for x in range(tile_x - padding, tile_x + padding + 1)
-                for y in range(tile_y - padding, tile_y + padding + 1)
+        survey_center_value = context.get("center")
+        survey_radius = float(context.get("radius", 0) or 0)
+        if isinstance(survey_center_value, dict) and survey_radius > 0:
+            survey_center = Position.from_dict(survey_center_value)
+            left = max(left, math.floor(survey_center.x - survey_radius) + 1)
+            top = max(top, math.floor(survey_center.y - survey_radius) + 1)
+            right = min(
+                right,
+                math.ceil(survey_center.x + survey_radius) - 1,
             )
+            bottom = min(
+                bottom,
+                math.ceil(survey_center.y + survey_radius) - 1,
+            )
+        if right - left < 64 or bottom - top < 32:
+            raise MissionStrategyRequired(
+                "the surveyed site is too small for the research lab bank"
+            )
+        blocked_world = _site_blocked_tiles(context)
+        blocked_world.update(_site_water_tiles(context))
+        blocked_world.update(
+            _position_tile(Position.from_dict(value.get("position")))
+            for values in context.get(
+                "resource_samples_by_name",
+                {},
+            ).values()
+            for value in values
+        )
         existing_pole_positions = [
             Position.from_dict(value.get("position"))
             for value in context.get("power_poles", [])
         ]
         existing_pole_tiles = {
-            _position_tile(position)
-            for position in existing_pole_positions
+            _position_tile(position) for position in existing_pole_positions
         }
         blocked_world.update(existing_pole_tiles)
         blocked_world.update((x, top - 1) for x in range(left - 1, right + 2))
@@ -12200,26 +16114,48 @@ class ScienceLabCapabilityPlanner:
         spacing = 4
         row_width = (lab_count - 1) * spacing
         preferred_x = max(endpoint.position.x for endpoint in endpoints) + 40
+        preferred_y = sum(endpoint.position.y for endpoint in endpoints) / len(
+            endpoints
+        )
         center_x = (left + right) / 2
         center_y = (top + bottom) / 2
 
         def clamp_x(value: float) -> float:
             return min(right - row_width - 10, max(left + 12, value))
 
+        def clamp_y(value: float) -> float:
+            return min(bottom - 8, max(top + 8, value))
+
+        candidate_y_values = tuple(
+            dict.fromkeys(
+                clamp_y(value)
+                for value in (
+                    preferred_y,
+                    preferred_y - 72,
+                    preferred_y + 72,
+                    center_y,
+                    center_y - 72,
+                    center_y + 72,
+                    top + 48,
+                    bottom - 48,
+                )
+            )
+        )
+        candidate_x_values = tuple(
+            dict.fromkeys(
+                clamp_x(value)
+                for value in (
+                    preferred_x,
+                    min(endpoint.position.x for endpoint in endpoints) - row_width - 40,
+                    center_x - row_width / 2,
+                    left + 32,
+                    right - row_width - 32,
+                )
+            )
+        )
         anchor = None
-        for candidate_y in (
-            center_y,
-            center_y - 72,
-            center_y + 72,
-            top + 48,
-            bottom - 48,
-        ):
-            for candidate_x in (
-                clamp_x(preferred_x),
-                clamp_x(center_x - row_width / 2),
-                clamp_x(left + 32),
-                clamp_x(right - row_width - 32),
-            ):
+        for candidate_y in candidate_y_values:
+            for candidate_x in candidate_x_values:
                 normalized = Position(
                     math.floor(candidate_x) + 0.5,
                     math.floor(candidate_y) + 0.5,
@@ -12256,9 +16192,7 @@ class ScienceLabCapabilityPlanner:
             (tile[0], tile[1], axis)
             for value in context.get("blockers", [])
             if str(value.get("name", "")) == "underground-belt"
-            for tile in (
-                _position_tile(Position.from_dict(value.get("position"))),
-            )
+            for tile in (_position_tile(Position.from_dict(value.get("position"))),)
             for axis in (0, 1)
         }
 
@@ -12271,6 +16205,8 @@ class ScienceLabCapabilityPlanner:
             *,
             depends_on: tuple[str, ...] = (),
             belt_to_ground_type: str = "",
+            filter_item: str = "",
+            material_item: str = "",
         ) -> str:
             tile = _position_tile(position)
             existing = entity_at.get(tile)
@@ -12285,8 +16221,7 @@ class ScienceLabCapabilityPlanner:
                     != belt_to_ground_type
                 ):
                     raise MissionStrategyRequired(
-                        f"lab underground endpoint collision at "
-                        f"{tile[0]},{tile[1]}"
+                        f"lab underground endpoint collision at {tile[0]},{tile[1]}"
                     )
                 return existing[1]
             if (
@@ -12314,6 +16249,10 @@ class ScienceLabCapabilityPlanner:
             }
             if belt_to_ground_type:
                 payload["belt_to_ground_type"] = belt_to_ground_type
+            if filter_item:
+                payload["filter_item"] = filter_item
+            if material_item:
+                payload["material_item"] = material_item
             actions.append(
                 PlanAction(
                     action_id,
@@ -12355,9 +16294,7 @@ class ScienceLabCapabilityPlanner:
                 occupied.add(tile)
             return action_id
 
-        centers = [
-            anchor.offset(index * spacing, 0) for index in range(lab_count)
-        ]
+        centers = [anchor.offset(index * spacing, 0) for index in range(lab_count)]
         lab_actions: list[str] = []
         for index, center in enumerate(centers, start=1):
             lab_action = add_build(
@@ -12383,7 +16320,9 @@ class ScienceLabCapabilityPlanner:
             (4, 2, 1, "long-handed-inserter", Direction.SOUTH),
         )
         for item, port in zip(science_items[:4], horizontal_ports):
-            belt_y_offset, inserter_y_offset, inserter_x_offset, inserter, direction = port
+            belt_y_offset, inserter_y_offset, inserter_x_offset, inserter, direction = (
+                port
+            )
             belt_y = math.floor(anchor.y) + belt_y_offset + 0.5
             positions = [
                 Position(x + 0.5, belt_y)
@@ -12392,14 +16331,24 @@ class ScienceLabCapabilityPlanner:
                     math.floor(centers[-1].x) + 4,
                 )
             ]
+            source_center_x = sum(
+                endpoint.position.x for endpoint in endpoint_groups[item]
+            ) / len(endpoint_groups[item])
+            belt_direction = (
+                Direction.WEST
+                if source_center_x
+                >= (positions[0].x + positions[-1].x) / 2
+                else Direction.EAST
+            )
             belt_actions: dict[tuple[int, int], str] = {}
             for position in positions:
                 belt_actions[_position_tile(position)] = add_build(
                     "transport-belt",
                     position,
-                    Direction.EAST,
+                    belt_direction,
                     f"science-belt:{item}",
                     f"science-port-{item}",
+                    material_item=item,
                 )
             for lab_index, center in enumerate(centers):
                 inserter_position = Position(
@@ -12421,7 +16370,11 @@ class ScienceLabCapabilityPlanner:
                         belt_actions[_position_tile(pickup_belt)],
                     ),
                 )
-            port_networks[item] = positions
+            port_networks[item] = [
+                positions[-1]
+                if belt_direction == Direction.WEST
+                else positions[0]
+            ]
 
         if len(science_items) == 5:
             item = science_items[4]
@@ -12433,14 +16386,24 @@ class ScienceLabCapabilityPlanner:
                     math.floor(anchor.y) + 1,
                 )
             ]
+            source_center_y = sum(
+                endpoint.position.y for endpoint in endpoint_groups[item]
+            ) / len(endpoint_groups[item])
+            belt_direction = (
+                Direction.NORTH
+                if source_center_y
+                >= (positions[0].y + positions[-1].y) / 2
+                else Direction.SOUTH
+            )
             belt_actions = {}
             for position in positions:
                 belt_actions[_position_tile(position)] = add_build(
                     "transport-belt",
                     position,
-                    Direction.SOUTH,
+                    belt_direction,
                     f"science-belt:{item}",
                     f"science-port-{item}",
+                    material_item=item,
                 )
             hub_inserter = anchor.offset(-2, 0)
             add_build(
@@ -12463,7 +16426,11 @@ class ScienceLabCapabilityPlanner:
                     f"science-lab-chain-{index + 1:02d}",
                     depends_on=(lab_actions[index], lab_actions[index + 1]),
                 )
-            port_networks[item] = positions
+            port_networks[item] = [
+                positions[-1]
+                if belt_direction == Direction.NORTH
+                else positions[0]
+            ]
 
         pole_spec = self.catalog.entities.get(pole_name)
         wire_distance = max(
@@ -12475,9 +16442,7 @@ class ScienceLabCapabilityPlanner:
             pole_spec.supply_area_distance if pole_spec else 2.5,
         )
         local_poles = [
-            center.offset(0, y_offset)
-            for center in centers
-            for y_offset in (-2, 2)
+            center.offset(0, y_offset) for center in centers for y_offset in (-2, 2)
         ]
         reserved_local_poles = {_position_tile(position) for position in local_poles}
         pole_positions = list(existing_pole_positions)
@@ -12493,9 +16458,7 @@ class ScienceLabCapabilityPlanner:
                 Direction.NORTH,
                 role,
                 "science-lab-power",
-                depends_on=(
-                    (previous_pole_action,) if previous_pole_action else ()
-                ),
+                depends_on=((previous_pole_action,) if previous_pole_action else ()),
             )
             previous_pole_action = action
             if _position_tile(position) not in {
@@ -12590,14 +16553,10 @@ class ScienceLabCapabilityPlanner:
                             (0, -1),
                         )
                         for distance in (1, 2)
-                        for dx, dy in (
-                            (axis_x * distance, axis_y * distance),
-                        )
+                        for dx, dy in ((axis_x * distance, axis_y * distance),)
                     }
             all_endpoint_escapes = {
-                tile
-                for tiles in endpoint_escape_tiles.values()
-                for tile in tiles
+                tile for tiles in endpoint_escape_tiles.values() for tile in tiles
             }
             for endpoint in item_endpoints:
                 selected_route = None
@@ -12684,28 +16643,22 @@ class ScienceLabCapabilityPlanner:
                             route_limit,
                         )
                         route_steps = (
-                            tuple(
-                                BeltRouteStep(position)
-                                for position in path
-                            )
+                            tuple(BeltRouteStep(position) for position in path)
                             if path
                             else ()
                         )
                         if (
                             not route_steps
                             and "underground-belt" in capabilities.entities
-                            and self.catalog.entities.get(
-                                "underground-belt"
-                            ) is not None
+                            and self.catalog.entities.get("underground-belt")
+                            is not None
                         ):
-                            underground_route = (
-                                _bounded_path_with_underground(
-                                    start,
-                                    merge_target,
-                                    route_blocked,
-                                    route_limit,
-                                    tunnel_occupancy=underground_tunnels,
-                                )
+                            underground_route = _bounded_path_with_underground(
+                                start,
+                                merge_target,
+                                route_blocked,
+                                route_limit,
+                                tunnel_occupancy=underground_tunnels,
                             )
                             route_steps = (
                                 underground_route.steps
@@ -12726,15 +16679,14 @@ class ScienceLabCapabilityPlanner:
                         f"no crossing-free lab route connects endpoint {endpoint.id}"
                     )
                 inserter_position, direction, route_steps = selected_route
-                underground_tunnels.update(
-                    _underground_tunnel_occupancy(route_steps)
-                )
+                underground_tunnels.update(_underground_tunnel_occupancy(route_steps))
                 source_action = add_build(
                     "inserter",
                     inserter_position,
                     direction,
                     f"science-source:{item}",
                     f"science-source-{endpoint.id}",
+                    filter_item=item,
                 )
                 source_inserters.append((inserter_position, endpoint.id))
                 previous = source_action
@@ -12760,9 +16712,8 @@ class ScienceLabCapabilityPlanner:
                         f"science-route:{item}",
                         f"science-route-{endpoint.id}",
                         depends_on=(previous,),
-                        belt_to_ground_type=(
-                            route_step.belt_to_ground_type
-                        ),
+                        belt_to_ground_type=(route_step.belt_to_ground_type),
+                        material_item=item,
                     )
                     if route_step.entity == "transport-belt":
                         added_points.append(normalized)
@@ -12850,7 +16801,7 @@ class ScienceLabCapabilityPlanner:
             0,
             warmup_ticks=0,
             window_ticks=0,
-            deadline_ticks=0,
+            deadline_ticks=21600,
             domain="science-labs",
             contracts={
                 "endpoints": contracts,
@@ -12958,10 +16909,74 @@ class MissionEngine:
             technologies,
             catalog,
         )
-        response = self.bridge.stage_mission(mission)
+        campaign_profile: CatalogProfile | None = None
+        linked_military: MissionState | None = None
+        templates: tuple[ModuleTemplate, ...] = ()
+        if mission.envelope.envelope_schema >= 2:
+            campaign_profile = (
+                LegacyCatalog.load()
+                .bind_runtime(
+                    catalog,
+                    technologies,
+                )
+                .profile
+            )
+            templates = default_module_templates()
+            linked_military = self.blueprint_compiler.compile_linked_military(
+                mission,
+                capabilities,
+                technologies,
+                catalog,
+            )
+        response = self._stage_mission(
+            mission,
+            catalog_profile=campaign_profile,
+            module_templates=templates,
+        )
         canonical = MissionState.from_dict(
             dict(response.get("mission") or mission.to_dict())
         )
+        if linked_military is not None:
+            self._stage_mission(
+                linked_military,
+                catalog_profile=campaign_profile,
+                module_templates=templates,
+            )
+            self._remember(
+                linked_military,
+                (
+                    "Linked military catalog mission is waiting for its own "
+                    "explicit approval."
+                ),
+            )
+        if self.state_store and campaign_profile is not None:
+            self.state_store.save_catalog_profile(campaign_profile)
+            self.state_store.save_architecture_quotes(
+                canonical.spec.id,
+                capabilities.fingerprint,
+                canonical.architecture_quotes,
+            )
+            self.state_store.save_catalog_planning(
+                canonical.spec.id,
+                campaign_profile.manifest_hash,
+                {
+                    "selected_architecture": (canonical.spec.architecture.value),
+                    "linked_military_mission_id": (
+                        canonical.spec.linked_military_mission_id
+                    ),
+                    "catalog_target_count": len(
+                        canonical.catalog_ledger.targets
+                        if canonical.catalog_ledger is not None
+                        else ()
+                    ),
+                    "finite_research_count": len(
+                        canonical.spec.constraints.get(
+                            "allowed_technologies",
+                            [],
+                        )
+                    ),
+                },
+            )
         self._remember(
             canonical,
             "Mission is waiting for its owner to approve the bounded envelope.",
@@ -12972,6 +16987,12 @@ class MissionEngine:
                 f"{len(canonical.stages)} stages on "
                 f"{', '.join(canonical.envelope.approved_surfaces)} and remains "
                 "bounded by the displayed materials, power, area, and risk."
+                + (
+                    " Its military catalog is a linked, separately approvable "
+                    f"mission: {canonical.spec.linked_military_mission_id}."
+                    if canonical.spec.linked_military_mission_id
+                    else ""
+                )
             ),
             canonical.spec.owner_player,
             f"mission:{canonical.spec.id}:staged",
@@ -12984,7 +17005,101 @@ class MissionEngine:
         mission_id = str(event.payload.get("mission_id", ""))
         if not mission_id:
             return
+        if event.type == "mission_architecture_requested":
+            architecture = str(event.payload.get("architecture", "auto"))
+            self.revise_architecture(mission_id, architecture)
+            return
         self.advance_mission(mission_id, reconsider=True)
+
+    def revise_architecture(
+        self,
+        mission_id: str,
+        requested: FactoryArchitecture | str,
+    ) -> MissionState:
+        requested_architecture = (
+            requested
+            if isinstance(requested, FactoryArchitecture)
+            else FactoryArchitecture(str(requested))
+        )
+        missions = {mission.spec.id: mission for mission in self.bridge.missions()}
+        mission = missions.get(mission_id)
+        if mission is None:
+            raise MissionEngineError(f"mission not found: {mission_id}")
+        if mission.envelope.envelope_schema < 2:
+            raise MissionEngineError(
+                "architecture revisions require a schema-2 campaign"
+            )
+        if mission.grant is not None:
+            raise MissionEngineError(
+                "an approved architecture is immutable; cancel the grant first"
+            )
+        selected = self._select_architecture_quote(
+            mission.architecture_quotes,
+            requested_architecture,
+        )
+        related_ids = {mission_id}
+        if mission.spec.linked_military_mission_id:
+            related_ids.add(mission.spec.linked_military_mission_id)
+        parent = str(mission.spec.constraints.get("parent_mission_id", ""))
+        if parent:
+            related_ids.add(parent)
+        profile = self._campaign_profile(mission)
+        canonical: MissionState | None = None
+        for related_id in sorted(related_ids):
+            related = missions.get(related_id)
+            if related is None or related.grant is not None:
+                continue
+            constraints = {
+                **related.spec.constraints,
+                "requested_architecture": requested_architecture.value,
+            }
+            revised = replace(
+                related,
+                spec=replace(
+                    related.spec,
+                    architecture=selected,
+                    constraints=constraints,
+                ),
+                envelope=replace(
+                    related.envelope,
+                    architecture=selected,
+                ),
+                module_instances=(),
+                revision=related.revision + 1,
+                status=MissionStatus.DRAFTED,
+                blocker="",
+            )
+            response = self._stage_mission(
+                revised,
+                catalog_profile=profile,
+                module_templates=default_module_templates(),
+            )
+            staged = MissionState.from_dict(
+                dict(response.get("mission") or revised.to_dict())
+            )
+            if related_id == mission_id:
+                canonical = staged
+            if self.state_store:
+                self.state_store.save_architecture_quotes(
+                    staged.spec.id,
+                    staged.capability_fingerprint,
+                    staged.architecture_quotes,
+                )
+        if canonical is None:
+            raise MissionEngineError("no unapproved campaign mission could be revised")
+        self._say(
+            (
+                f"Mission {canonical.spec.id} now uses "
+                f"{canonical.spec.architecture.value}; its envelope hash changed "
+                "and requires approval."
+            ),
+            canonical.spec.owner_player,
+            (
+                f"mission:{canonical.spec.id}:architecture:"
+                f"{canonical.revision}:{canonical.spec.architecture.value}"
+            ),
+        )
+        return canonical
 
     def continue_active_missions(self) -> list[MissionState]:
         changed: list[MissionState] = []
@@ -13025,11 +17140,7 @@ class MissionEngine:
         reconsider: bool,
     ) -> MissionState:
         stage = next(
-            (
-                value
-                for value in mission.stages
-                if value.id == mission.current_stage_id
-            ),
+            (value for value in mission.stages if value.id == mission.current_stage_id),
             None,
         )
         if stage is None:
@@ -13058,7 +17169,12 @@ class MissionEngine:
                 technologies,
                 reconsider=reconsider,
             )
-        except (MissionEngineError, ResearchPlanError, MissingInputError, ValueError) as exc:
+        except (
+            MissionEngineError,
+            ResearchPlanError,
+            MissingInputError,
+            ValueError,
+        ) as exc:
             failed = replace(mission, blocker=str(exc))
             self._say(
                 (
@@ -13083,11 +17199,25 @@ class MissionEngine:
         *,
         reconsider: bool = False,
     ) -> MissionState:
-        sketch = self.strategist.plan_sketch(
+        sketch = (
+            self._catalog_plan_sketch(
+                mission,
+                stage,
+                capabilities,
+                technologies,
+            )
+            if stage.kind == "catalog"
+            else self.strategist.plan_sketch(
+                mission,
+                stage,
+                capabilities,
+                technologies,
+            )
+        )
+        sketch = self._prefer_existing_supply_stock(
             mission,
             stage,
-            capabilities,
-            technologies,
+            sketch,
         )
         repair = getattr(self.strategist, "repair_plan_sketch", None)
         maximum_repairs = 3
@@ -13121,6 +17251,242 @@ class MissionEngine:
             "topology repair stopped without a compilable proposal"
         )
 
+    def _prefer_existing_supply_stock(
+        self,
+        mission: MissionState,
+        stage: MissionStage,
+        sketch: PlanSketch,
+    ) -> PlanSketch:
+        verification = stage.verification
+        if not (
+            verification.get("register_supply")
+            and verification.get("batch_production")
+        ):
+            return sketch
+        target_item = str(verification.get("target_item", ""))
+        if not target_item:
+            return sketch
+        minimum_count = max(
+            1,
+            int(
+                verification.get(
+                    "minimum_supply_count",
+                    math.ceil(
+                        float(
+                            verification.get(
+                                "target_rate_per_minute",
+                                0,
+                            )
+                        )
+                    ),
+                )
+            ),
+        )
+        snapshot_reader = getattr(self.bridge, "snapshot", None)
+        if not callable(snapshot_reader):
+            return sketch
+        snapshot = snapshot_reader()
+        approved_surfaces = set(mission.envelope.approved_surfaces)
+        stocked = sum(
+            int((chest.get("inventory") or {}).get(target_item, 0))
+            for chest in snapshot.supply_chests.get(
+                mission.spec.force,
+                [],
+            )
+            if str(chest.get("surface", "")) in approved_surfaces
+        )
+        if stocked < minimum_count:
+            return sketch
+        return replace(
+            sketch,
+            id=f"{sketch.id}:stocked:{target_item}:{minimum_count}",
+            blocks=(),
+            logistics_modes=("managed-chest",),
+            strategy_preferences={
+                **sketch.strategy_preferences,
+                "domain": "supply-stock",
+                "target_item": target_item,
+                "minimum_count": minimum_count,
+                "observed_count": stocked,
+            },
+            acceptance_metrics={target_item: float(minimum_count)},
+            sketch_schema=max(2, sketch.sketch_schema),
+        )
+
+    def _catalog_plan_sketch(
+        self,
+        mission: MissionState,
+        stage: MissionStage,
+        capabilities: CapabilitySnapshot,
+        technologies: tuple[TechnologySpec, ...],
+    ) -> PlanSketch:
+        if mission.catalog_ledger is None:
+            raise MissionStrategyRequired(
+                "catalog stage has no authoritative stock ledger"
+            )
+        catalog_payload = self.bridge.prototype_catalog(mission.spec.force)
+        legacy = LegacyCatalog.load().bind_runtime(
+            catalog_payload,
+            technologies,
+        )
+        batches = legacy.pending_batches(
+            mission.catalog_ledger,
+            limit=100,
+        )
+        if not batches:
+            raise MissionStrategyRequired(
+                "catalog ledger has no pending deterministic batch"
+            )
+        enabled_recipes = {
+            str(recipe.get("name", ""))
+            for recipe in catalog_payload.get("recipes", [])
+            if recipe.get("enabled", False)
+        }
+        batch = next(
+            (value for value in batches if value.recipe in enabled_recipes),
+            None,
+        )
+        if batch is None:
+            names = ", ".join(value.recipe for value in batches[:5])
+            raise MissionStrategyRequired(
+                "catalog batches are waiting on currently locked recipes: " + names
+            )
+        if batch.mechanic_family not in {
+            "fixed-recipe",
+            "fluid-recipe",
+            "catalyst",
+            "centrifuging",
+            "smelting",
+        }:
+            raise MissionStrategyRequired(
+                f"catalog target {batch.item} requires the unimplemented "
+                f"{batch.mechanic_family} capability family"
+            )
+        recipe_payload = next(
+            (
+                recipe
+                for recipe in catalog_payload.get("recipes", [])
+                if str(recipe.get("name", "")) == batch.recipe
+            ),
+            None,
+        )
+        if recipe_payload is None:
+            raise MissionStrategyRequired(
+                f"catalog recipe {batch.recipe} is missing from the live catalog"
+            )
+        product_names = tuple(
+            sorted(
+                {
+                    str(product.get("name", ""))
+                    for product in recipe_payload.get("products", [])
+                    if str(product.get("type", "item")) == "item"
+                    and str(product.get("name", ""))
+                    and float(product.get("probability", 1) or 0) > 0
+                }
+            )
+        )
+        production_item = batch.item
+        if production_item not in product_names:
+            if len(product_names) != 1 or not batch.behavior_check:
+                raise MissionStrategyRequired(
+                    f"catalog recipe {batch.recipe} does not produce "
+                    f"{batch.item}: {', '.join(product_names) or 'no item output'}"
+                )
+            production_item = product_names[0]
+        desired_rate = self._catalog_desired_rate(
+            batch.amount,
+            recipe_payload,
+        )
+        source_snapshot = self._catalog_source_snapshot(mission)
+        target_rate, window_ticks = self._catalog_batch_throughput(
+            PrototypeCatalog.from_dict(catalog_payload),
+            production_item,
+            desired_rate,
+            batch.amount,
+            source_snapshot.input_endpoints,
+            source_snapshot.fluid_endpoints,
+        )
+        zone_id = str(mission.envelope.expansion_zones[0].get("id", ""))
+        planner_domain = (
+            "smelting"
+            if batch.mechanic_family == "smelting"
+            else GenericProductionCompiler.id
+        )
+        block = TopologyBlock(
+            id=f"{stage.id}-{production_item}",
+            capability=planner_domain,
+            objective=(f"Manufacture {batch.amount} {batch.item} into managed stock."),
+            recipe=batch.recipe,
+            target_item=production_item,
+            target_rate_per_minute=target_rate,
+            zone_id=zone_id,
+            outputs=(
+                {
+                    "material_kind": "item",
+                    "material_name": production_item,
+                    "rate_per_minute": target_rate,
+                },
+            ),
+            strategy_preferences={
+                "buffer_kind": "managed-chest",
+                "batch_amount": batch.amount,
+            },
+        )
+        return PlanSketch(
+            id=(
+                f"{mission.spec.id}-{stage.id}-{batch.item}-{capabilities.fingerprint}"
+            ),
+            mission_id=mission.spec.id,
+            stage_id=stage.id,
+            objective=block.objective,
+            surfaces=mission.envelope.approved_surfaces,
+            zones=({"id": zone_id},),
+            blocks=(block.to_dict(),),
+            logistics_modes=(
+                "belt",
+                "underground-belt",
+                "pipe",
+                "underground-pipe",
+                "managed-chest",
+            ),
+            strategy_preferences={
+                "domain": planner_domain,
+                "target_item": production_item,
+                "target_rate_per_minute": target_rate,
+                "catalog_target_ids": (batch.catalog_id,),
+                "catalog_item": production_item,
+                "catalog_recipe": batch.recipe,
+                "catalog_amount": batch.amount,
+                "catalog_behavior_check": batch.behavior_check,
+                "catalog_behavior_item": batch.item,
+                "catalog_mechanic_family": batch.mechanic_family,
+                "batch_production": True,
+                "catalog_window_ticks": window_ticks,
+            },
+            acceptance_metrics={production_item: target_rate * 0.9},
+            capability_fingerprint=capabilities.fingerprint,
+            sketch_schema=2,
+        )
+
+    @staticmethod
+    def _catalog_desired_rate(
+        batch_amount: int,
+        recipe_payload: dict[str, Any],
+    ) -> float:
+        desired_rate = max(1.0, math.ceil(batch_amount / 2))
+        solid_ingredients = tuple(
+            ingredient
+            for ingredient in recipe_payload.get("ingredients", [])
+            if str(ingredient.get("type", "item")) == "item"
+        )
+        if len(solid_ingredients) > 5:
+            radial_cell_limit = min(
+                120.0 / float(ingredient.get("amount", 1) or 1)
+                for ingredient in solid_ingredients
+            )
+            desired_rate = min(desired_rate, radial_cell_limit)
+        return desired_rate
+
     def _compile_construction_once(
         self,
         mission: MissionState,
@@ -13148,29 +17514,72 @@ class MissionEngine:
                         if value.id == stage.strategy_id and value.supported
                     ),
                     next(
-                        (
-                            value
-                            for value in previous_candidates
-                            if value.supported
-                        ),
+                        (value for value in previous_candidates if value.supported),
                         None,
                     ),
                 )
         if self.state_store:
             self.state_store.save_plan_sketch(sketch)
-        snapshot = self._planning_snapshot(mission)
         catalog_payload = self.bridge.prototype_catalog(mission.spec.force)
         catalog = PrototypeCatalog.from_dict(catalog_payload)
+        planner_stage = stage
+        if stage.kind == "catalog":
+            target_item = str(
+                sketch.strategy_preferences.get("catalog_item", "")
+            )
+            target_rate = float(
+                sketch.strategy_preferences.get(
+                    "target_rate_per_minute",
+                    0,
+                )
+            )
+            planner_stage = replace(
+                stage,
+                verification={
+                    **stage.verification,
+                    "batch_production": True,
+                    **(
+                        {"output_rates": {target_item: target_rate}}
+                        if str(
+                            sketch.strategy_preferences.get(
+                                "catalog_mechanic_family",
+                                "",
+                            )
+                        )
+                        == "smelting"
+                        and target_item
+                        and target_rate > 0
+                        else {}
+                    ),
+                },
+            )
+        snapshot = self._planning_snapshot(
+            mission,
+            sketch=sketch,
+            catalog=catalog,
+        )
+        if stage.kind == "catalog":
+            target_item = str(
+                sketch.strategy_preferences.get("catalog_item", "")
+            )
+            snapshot = replace(
+                snapshot,
+                input_endpoints=[
+                    value
+                    for value in snapshot.input_endpoints
+                    if str(value.get("item", "")) != target_item
+                ],
+            )
         adapter = SolidAssemblyCapabilityPlanner(
             mission,
-            stage,
+            planner_stage,
             snapshot,
             catalog,
             self.planner,
         )
         generic_adapter = GenericProductionCapabilityPlanner(
             mission,
-            stage,
+            planner_stage,
             snapshot,
             catalog,
             self.planner,
@@ -13178,76 +17587,89 @@ class MissionEngine:
         )
         registry = PlannerRegistry(
             (
-                ObservationCapabilityPlanner(mission, stage, snapshot),
-                MiningCapabilityPlanner(
+                ObservationCapabilityPlanner(mission, planner_stage, snapshot),
+                FishGatheringCapabilityPlanner(
                     mission,
-                    stage,
+                    planner_stage,
                     snapshot,
                     catalog,
                 ),
+                MiningCapabilityPlanner(
+                    mission,
+                    planner_stage,
+                    snapshot,
+                    catalog,
+                ),
+                UraniumProcessingCapabilityPlanner(
+                    mission,
+                    planner_stage,
+                    snapshot,
+                    catalog,
+                    self.planner,
+                ),
                 ResearchTriggerCapabilityPlanner(
                     mission,
-                    stage,
+                    planner_stage,
                     snapshot,
                     catalog,
                 ),
                 SmeltingCapabilityPlanner(
                     mission,
-                    stage,
+                    planner_stage,
                     snapshot,
                     catalog,
                 ),
                 FluidChemistryCapabilityPlanner(
                     mission,
-                    stage,
+                    planner_stage,
                     snapshot,
                     catalog,
                 ),
                 SulfuricElectronicsCapabilityPlanner(
                     mission,
-                    stage,
+                    planner_stage,
                     snapshot,
                     catalog,
                 ),
                 WaterFedAssemblyCapabilityPlanner(
                     mission,
-                    stage,
+                    planner_stage,
                     snapshot,
                     catalog,
                 ),
                 AdvancedOilComponentsCapabilityPlanner(
                     mission,
-                    stage,
+                    planner_stage,
                     snapshot,
                     catalog,
                 ),
                 RocketPropellantCapabilityPlanner(
                     mission,
-                    stage,
+                    planner_stage,
                     snapshot,
                     catalog,
                 ),
                 RocketConstructionCapabilityPlanner(
                     mission,
-                    stage,
+                    planner_stage,
                     snapshot,
                     catalog,
                 ),
                 ScienceLabCapabilityPlanner(
                     mission,
-                    stage,
+                    planner_stage,
                     snapshot,
                     catalog,
                 ),
                 RocketLaunchCapabilityPlanner(
                     mission,
-                    stage,
+                    planner_stage,
                     snapshot,
                     catalog,
                 ),
                 RailOutpostCapabilityPlanner(
                     mission,
-                    stage,
+                    planner_stage,
                     snapshot,
                     catalog,
                 ),
@@ -13275,8 +17697,7 @@ class MissionEngine:
                 candidate
                 for candidate in candidates
                 if not any(
-                    reason.startswith(domain_prefix)
-                    and " is not " in reason
+                    reason.startswith(domain_prefix) and " is not " in reason
                     for reason in candidate.reasons
                 )
             )
@@ -13322,12 +17743,203 @@ class MissionEngine:
             mission.envelope,
             mission,
         )
+        plan = _bind_explicit_power_connections(
+            plan,
+            catalog,
+            snapshot.site_context or {},
+        )
+        catalog_window_ticks = int(
+            sketch.strategy_preferences.get("catalog_window_ticks", 0)
+        )
+        if catalog_window_ticks > 0 and plan.verification is not None:
+            warmup_ticks = max(0, int(plan.verification.warmup_ticks))
+            plan = replace(
+                plan,
+                verification=replace(
+                    plan.verification,
+                    window_ticks=catalog_window_ticks,
+                    deadline_ticks=max(
+                        int(plan.verification.deadline_ticks),
+                        warmup_ticks + catalog_window_ticks + 7200,
+                    ),
+                ),
+            )
+        catalog_target_ids = tuple(
+            str(value)
+            for value in sketch.strategy_preferences.get(
+                "catalog_target_ids",
+                (),
+            )
+        )
+        if catalog_target_ids:
+            namespace = "-".join(
+                value.replace("_", "-").replace(" ", "-")
+                for value in catalog_target_ids
+            )
+            plan = replace(
+                plan,
+                plan_id=f"{plan.plan_id}-{namespace}",
+                actions=tuple(
+                    replace(
+                        action,
+                        idempotency_key=(
+                            f"{mission.spec.id}:{stage.id}:catalog:"
+                            f"{namespace}:{action.id}"
+                        ),
+                    )
+                    for action in plan.actions
+                ),
+            )
+        mission_quote = {
+            **plan.mission_quote,
+            "strategy_id": selected.id,
+            "capability_fingerprint": capabilities.fingerprint,
+        }
+        if mission.envelope.envelope_schema >= 2:
+            zone = next(
+                (
+                    value
+                    for value in mission.envelope.expansion_zones
+                    if str(value.get("id", ""))
+                    == str((sketch.zones or ({},))[0].get("id", ""))
+                ),
+                mission.envelope.expansion_zones[0],
+            )
+            module_instances = FactoryArchitecturePlanner().place_modules(
+                mission.spec.id,
+                stage.id,
+                mission.spec.architecture,
+                sketch.blocks,
+                zone,
+                slot_offset=len(mission.module_instances),
+            )
+            mission_quote.update(
+                {
+                    "architecture": mission.spec.architecture.value,
+                    "catalog_profile_hash": (mission.spec.catalog_profile_hash),
+                    "stock_targets_hash": (mission.envelope.stock_targets_hash),
+                    "module_instances": [
+                        instance.to_dict() for instance in module_instances
+                    ],
+                }
+            )
+            catalog_targets = catalog_target_ids
+            if catalog_targets:
+                catalog_item = str(
+                    sketch.strategy_preferences.get("catalog_item", "")
+                )
+                mission_quote["catalog_targets"] = list(catalog_targets)
+                mission_quote["catalog_item"] = catalog_item
+                mission_quote["catalog_amount"] = int(
+                    sketch.strategy_preferences.get("catalog_amount", 0)
+                )
+                final_action_ids = {
+                    action_id
+                    for block in plan.production_blocks
+                    if block.recipe == catalog_item
+                    for action_id in block.action_ids
+                }
+                mission_quote["catalog_output_buffers"] = [
+                    {
+                        "entity": str(action.payload.get("entity", "")),
+                        "position": dict(action.payload.get("position") or {}),
+                    }
+                    for action in plan.actions
+                    if action.type == "build"
+                    and action.payload.get("position")
+                    and (
+                        action.id in final_action_ids
+                        or str(action.payload.get("block_id", "")).startswith(
+                            f"smelting-{catalog_item}-buffer-"
+                        )
+                    )
+                    and (
+                        catalog.entities.get(
+                            str(action.payload.get("entity", ""))
+                        )
+                        is not None
+                    )
+                    and catalog.entities[
+                        str(action.payload.get("entity", ""))
+                    ].type
+                    in {
+                        "container",
+                        "logistic-container",
+                        "linked-container",
+                    }
+                ]
+                if not mission_quote["catalog_output_buffers"]:
+                    raise MissionStrategyRequired(
+                        f"catalog target {catalog_item} has no managed output buffer"
+                    )
+                behavior_check = str(
+                    sketch.strategy_preferences.get(
+                        "catalog_behavior_check",
+                        "",
+                    )
+                )
+                if behavior_check:
+                    mission_quote["catalog_behavior_check"] = behavior_check
+                    mission_quote["catalog_behavior_item"] = str(
+                        sketch.strategy_preferences.get(
+                            "catalog_behavior_item",
+                            catalog_item,
+                        )
+                    )
+            if str(stage.verification.get("domain", "")) == "rail-deliveries":
+                rail_network = self._rail_network_for_plan(
+                    mission,
+                    stage,
+                    snapshot,
+                    plan,
+                    catalog_payload,
+                )
+                mission_quote["rail_network"] = rail_network.to_dict()
+        plan = replace(
+            plan,
+            mission_quote=mission_quote,
+        )
+        try:
+            blueprint_ir = PlanBlueprintCompiler().compile(
+                plan,
+                catalog,
+                capability_fingerprint=capabilities.fingerprint,
+                available_entities=(
+                    *capabilities.entities,
+                    *capabilities.machines,
+                ),
+                available_recipes=capabilities.recipes,
+            )
+        except BlueprintIRError as exc:
+            raise TopologyValidationError(
+                (
+                    ValidationIssue(
+                        "blueprint_ir_validation_failed",
+                        str(exc),
+                        repair_options=(
+                            "choose_another_zone",
+                            "revise_logistics",
+                            "reduce_rate",
+                        ),
+                    ),
+                )
+            ) from exc
+        ir_bounds = blueprint_ir.bounds
         plan = replace(
             plan,
             mission_quote={
                 **plan.mission_quote,
-                "strategy_id": selected.id,
-                "capability_fingerprint": capabilities.fingerprint,
+                "blueprint_ir": {
+                    "schema": blueprint_ir.ir_schema,
+                    "fingerprint": blueprint_ir.fingerprint,
+                    "entity_count": len(blueprint_ir.entities),
+                    "tile_count": len(blueprint_ir.tiles),
+                    "bounds": (
+                        ir_bounds.to_dict() if ir_bounds is not None else None
+                    ),
+                    "backend": "native",
+                    "factorio_authoritative": True,
+                },
             },
         )
         validation = self.bridge.validate_plan(plan)
@@ -13363,6 +17975,216 @@ class MissionEngine:
             f"mission:{mission.spec.id}:{stage.id}:compiled:{plan.revision_hash}",
         )
         return self._canonical_mission(mission.spec.id)
+
+    def _catalog_source_snapshot(
+        self,
+        mission: MissionState,
+    ) -> WorldSnapshot:
+        snapshot_reader = getattr(self.bridge, "snapshot", None)
+        snapshot = (
+            snapshot_reader()
+            if callable(snapshot_reader)
+            else WorldSnapshot(
+                tick=0,
+                players=[],
+                surfaces=list(mission.envelope.approved_surfaces),
+            )
+        )
+        surface = mission.envelope.approved_surfaces[0]
+        inputs_reader = getattr(self.bridge, "inputs", None)
+        fluid_inputs_reader = getattr(self.bridge, "fluid_inputs", None)
+        item_endpoints = (
+            [
+                {
+                    **value.to_dict(),
+                    "allocated_rate_per_minute": (
+                        value.allocated_rate_per_minute
+                    ),
+                    "available_rate_per_minute": (
+                        value.available_rate_per_minute
+                    ),
+                    "egress_available": value.egress_available,
+                }
+                for value in inputs_reader(
+                    mission.spec.force,
+                    surface,
+                    mission.spec.owner_player,
+                )
+            ]
+            if callable(inputs_reader)
+            else snapshot.input_endpoints
+        )
+        fluid_endpoints = (
+            [
+                {
+                    **value.to_dict(),
+                    "allocated_rate_per_minute": (
+                        value.allocated_rate_per_minute
+                    ),
+                    "available_rate_per_minute": (
+                        value.available_rate_per_minute
+                    ),
+                }
+                for value in fluid_inputs_reader(
+                    mission.spec.force,
+                    surface,
+                    mission.spec.owner_player,
+                )
+            ]
+            if callable(fluid_inputs_reader)
+            else snapshot.fluid_endpoints
+        )
+        return replace(
+            snapshot,
+            input_endpoints=item_endpoints,
+            fluid_endpoints=fluid_endpoints,
+        )
+
+    @staticmethod
+    def _catalog_batch_throughput(
+        catalog: PrototypeCatalog,
+        target_item: str,
+        desired_rate: float,
+        batch_amount: int,
+        item_endpoints: Iterable[dict[str, Any] | InputEndpoint],
+        fluid_endpoints: Iterable[dict[str, Any] | FluidEndpoint],
+    ) -> tuple[float, int]:
+        items = tuple(
+            value
+            if isinstance(value, InputEndpoint)
+            else InputEndpoint.from_dict(value)
+            for value in item_endpoints
+        )
+        fluids = tuple(
+            value
+            if isinstance(value, FluidEndpoint)
+            else FluidEndpoint.from_dict(value)
+            for value in fluid_endpoints
+        )
+        item_terminals = {
+            endpoint.item
+            for endpoint in items
+            if endpoint.item != target_item
+        }
+        fluid_terminals = {
+            endpoint.fluid for endpoint in fluids
+        }
+        try:
+            graph = GenericProductionCompiler(catalog, None).graph(
+                target_item,
+                1.0,
+                "nauvis",
+                item_terminals=item_terminals,
+                fluid_terminals=fluid_terminals,
+            )
+        except ValueError as exc:
+            raise MissionStrategyRequired(str(exc)) from exc
+        limits = [float(desired_rate)]
+        missing: list[str] = []
+        for item, per_output_rate in graph.item_requirements.items():
+            available = sum(
+                endpoint.available_rate
+                for endpoint in items
+                if endpoint.item == item
+            )
+            if available <= 0:
+                missing.append(f"item {item}")
+            elif per_output_rate > 0:
+                limits.append(available / per_output_rate)
+        for fluid, per_output_rate in graph.fluid_requirements.items():
+            available = sum(
+                endpoint.available_rate
+                for endpoint in fluids
+                if endpoint.fluid == fluid
+            )
+            if available <= 0:
+                missing.append(f"fluid {fluid}")
+            elif per_output_rate > 0:
+                limits.append(available / per_output_rate)
+        if missing:
+            raise MissionStrategyRequired(
+                "catalog batch has no available registered source for "
+                + ", ".join(sorted(missing))
+            )
+        target_rate = min(limits)
+        if target_rate <= 1e-6:
+            raise MissionStrategyRequired(
+                f"catalog batch throughput for {target_item} is zero"
+            )
+        minimum_rate = target_rate * 0.9
+        production_ticks = math.ceil(
+            max(1, int(batch_amount))
+            / minimum_rate
+            * 3600
+            * 1.05
+        )
+        return round(target_rate, 6), max(7200, production_ticks)
+
+    @staticmethod
+    def _rail_network_for_plan(
+        mission: MissionState,
+        stage: MissionStage,
+        snapshot: WorldSnapshot,
+        plan: PlanRevision,
+        catalog: dict[str, Any],
+    ):
+        stack_sizes = {
+            str(value.get("name", "")): max(
+                1,
+                int(value.get("stack_size", 1)),
+            )
+            for value in catalog.get("items", [])
+            if value.get("name")
+        }
+        patches = {
+            str(value.get("name", "")): dict(value)
+            for value in (snapshot.site_context or {}).get(
+                "resource_patches",
+                [],
+            )
+            if value.get("name")
+        }
+        requests: list[RailServiceRequest] = []
+        for item, rate in sorted(
+            (stage.verification.get("output_rates") or {}).items()
+        ):
+            patch = patches.get(str(item), {})
+            patch_position = Position.from_dict(
+                patch.get("position") or patch.get("center")
+            )
+            route_distance = max(
+                257.0,
+                math.hypot(
+                    patch_position.x - plan.anchor.x,
+                    patch_position.y - plan.anchor.y,
+                ),
+            )
+            round_trip_minutes = max(
+                1.0,
+                route_distance * 2 / 600.0 + 0.5,
+            )
+            requests.append(
+                RailServiceRequest(
+                    id=(f"{mission.spec.id}:{stage.id}:{str(item)}-service"),
+                    material_kind=("fluid" if str(item) == "crude-oil" else "item"),
+                    material_name=str(item),
+                    source_id=f"resource:{item}",
+                    target_id=f"factory:{item}",
+                    target_rate_per_minute=float(rate),
+                    route_distance_tiles=route_distance,
+                    round_trip_minutes=round_trip_minutes,
+                    stack_size=stack_sizes.get(str(item), 1),
+                    force_rail=True,
+                )
+            )
+        return RailNetworkPlanner().build_network(
+            network_id=f"{mission.spec.id}:{stage.id}:network",
+            mission_id=mission.spec.id,
+            force=mission.spec.force,
+            surface=plan.goal.surface,
+            architecture=mission.spec.architecture,
+            requests=requests,
+        )
 
     def _save_planning_failure(
         self,
@@ -13405,12 +18227,8 @@ class MissionEngine:
                                 "position": player.position.to_dict(),
                                 "inventory": dict(player.inventory),
                                 "pollution": player.pollution,
-                                "nearby_entities": dict(
-                                    player.nearby_entities
-                                ),
-                                "nearby_enemies": dict(
-                                    player.nearby_enemies
-                                ),
+                                "nearby_entities": dict(player.nearby_entities),
+                                "nearby_enemies": dict(player.nearby_enemies),
                             }
                             for player in snapshot.players
                         ],
@@ -13427,12 +18245,8 @@ class MissionEngine:
                         "logistics": dict(snapshot.logistics),
                         "machine_status": dict(snapshot.machine_status),
                         "platforms": list(snapshot.platforms),
-                        "input_endpoints": list(
-                            snapshot.input_endpoints
-                        ),
-                        "fluid_endpoints": list(
-                            snapshot.fluid_endpoints
-                        ),
+                        "input_endpoints": list(snapshot.input_endpoints),
+                        "fluid_endpoints": list(snapshot.fluid_endpoints),
                         "site_context": dict(snapshot.site_context),
                     },
                     "reasons": list(reasons),
@@ -13440,7 +18254,13 @@ class MissionEngine:
             )
         )
 
-    def _planning_snapshot(self, mission: MissionState) -> WorldSnapshot:
+    def _planning_snapshot(
+        self,
+        mission: MissionState,
+        *,
+        sketch: PlanSketch | None = None,
+        catalog: PrototypeCatalog | None = None,
+    ) -> WorldSnapshot:
         snapshot = self.bridge.snapshot()
         surface = mission.envelope.approved_surfaces[0]
         player = next(
@@ -13451,12 +18271,14 @@ class MissionEngine:
             ),
             None,
         )
-        survey_center = (
-            player.position
-            if player is not None
-            else Position(0, 0)
-        )
+        survey_center = player.position if player is not None else Position(0, 0)
         survey_radius = 256
+        explicit_center = mission.spec.constraints.get(
+            "planning_center",
+        )
+        has_explicit_center = isinstance(explicit_center, dict)
+        if has_explicit_center:
+            survey_center = Position.from_dict(explicit_center)
         zone = next(
             (
                 value
@@ -13465,8 +18287,10 @@ class MissionEngine:
             ),
             None,
         )
-        if zone is not None:
+        zone_bounds: dict[str, Any] = {}
+        if zone is not None and not has_explicit_center:
             bounds = dict(zone.get("area") or zone)
+            zone_bounds = bounds
             try:
                 left = float(bounds["left_top_x"])
                 top = float(bounds["left_top_y"])
@@ -13487,6 +18311,8 @@ class MissionEngine:
                 )
             except (KeyError, TypeError, ValueError):
                 pass
+        elif zone is not None:
+            zone_bounds = dict(zone.get("area") or zone)
         inputs_reader = getattr(self.bridge, "inputs", None)
         fluid_inputs_reader = getattr(self.bridge, "fluid_inputs", None)
         site_reader = getattr(self.bridge, "site_context", None)
@@ -13494,12 +18320,9 @@ class MissionEngine:
             [
                 {
                     **value.to_dict(),
-                    "allocated_rate_per_minute": (
-                        value.allocated_rate_per_minute
-                    ),
-                    "available_rate_per_minute": (
-                        value.available_rate_per_minute
-                    ),
+                    "allocated_rate_per_minute": (value.allocated_rate_per_minute),
+                    "available_rate_per_minute": (value.available_rate_per_minute),
+                    "egress_available": value.egress_available,
                 }
                 for value in inputs_reader(
                     mission.spec.force,
@@ -13514,12 +18337,8 @@ class MissionEngine:
             [
                 {
                     **value.to_dict(),
-                    "allocated_rate_per_minute": (
-                        value.allocated_rate_per_minute
-                    ),
-                    "available_rate_per_minute": (
-                        value.available_rate_per_minute
-                    ),
+                    "allocated_rate_per_minute": (value.allocated_rate_per_minute),
+                    "available_rate_per_minute": (value.available_rate_per_minute),
                 }
                 for value in fluid_inputs_reader(
                     mission.spec.force,
@@ -13530,6 +18349,173 @@ class MissionEngine:
             if callable(fluid_inputs_reader)
             else snapshot.fluid_endpoints
         )
+        if sketch is not None and catalog is not None:
+            sketch_domain = str(
+                sketch.strategy_preferences.get("domain", "")
+            )
+            if (
+                mission.spec.constraints.get("mission_kind")
+                == "legacy_catalog_campaign"
+                and sketch_domain
+                in {
+                    "resource-discovery",
+                    "mining",
+                    "rail-deliveries",
+                    "smelting",
+                }
+            ):
+                # Resource, rail, and smelting layouts can extend beyond the
+                # outermost sampled entity. Survey their routing margin as well.
+                survey_radius = max(survey_radius, 384)
+            target = str(
+                sketch.strategy_preferences.get("target_item", "")
+            )
+            target_rate = float(
+                sketch.strategy_preferences.get(
+                    "target_rate_per_minute",
+                    sketch.acceptance_metrics.get(target, 60),
+                )
+            )
+            terminals = {
+                str(value.get("item", ""))
+                for value in endpoints
+                if value.get("item")
+            }
+            requirements_builder = getattr(
+                self.planner,
+                "_external_requirements",
+                None,
+            )
+            try:
+                requirements = (
+                    requirements_builder(
+                        catalog,
+                        target,
+                        target_rate,
+                        terminal_items=terminals,
+                    )
+                    if target and callable(requirements_builder)
+                    else {}
+                )
+            except ValueError:
+                requirements = {}
+            if (
+                str(sketch.strategy_preferences.get("domain", ""))
+                == "science-labs"
+            ):
+                requirements = {
+                    str(item): 1.0
+                    for item in sketch.strategy_preferences.get(
+                        "science_items",
+                        (),
+                    )
+                    if str(item)
+                }
+            relevant_sources = [
+                Position.from_dict(value.get("position"))
+                for value in endpoints
+                if str(value.get("item", "")) in requirements
+                and (
+                    sketch_domain == "science-labs"
+                    or float(
+                        value.get("available_rate_per_minute", -1)
+                    )
+                    != 0
+                )
+            ]
+            if relevant_sources:
+                if (
+                    mission.spec.constraints.get("mission_kind")
+                    == "legacy_catalog_campaign"
+                ):
+                    survey_radius = max(survey_radius, 384)
+                minimum_source_x = min(
+                    value.x for value in relevant_sources
+                )
+                maximum_source_x = max(
+                    value.x for value in relevant_sources
+                )
+                source_span = maximum_source_x - minimum_source_x
+                required_radius = math.ceil(
+                    ((source_span + 304) / 2) / 32
+                ) * 32
+                survey_radius = min(
+                    384,
+                    max(survey_radius, required_radius),
+                )
+                minimum_source_y = min(
+                    value.y for value in relevant_sources
+                )
+                maximum_source_y = max(
+                    value.y for value in relevant_sources
+                )
+                if survey_radius > 256:
+                    source_center_x = (
+                        minimum_source_x + survey_radius - 32
+                    )
+                    source_y = (
+                        maximum_source_y - survey_radius + 32
+                    )
+                else:
+                    source_center_x = (
+                        minimum_source_x
+                        + maximum_source_x
+                        + 144
+                    ) / 2
+                    source_y = (
+                        minimum_source_y + maximum_source_y
+                    ) / 2
+                survey_center = Position(
+                    math.floor(source_center_x / 32) * 32,
+                    math.floor((source_y + 16) / 32) * 32,
+                )
+                try:
+                    left = float(zone_bounds["left_top_x"])
+                    top = float(zone_bounds["left_top_y"])
+                    right = float(zone_bounds["right_bottom_x"])
+                    bottom = float(zone_bounds["right_bottom_y"])
+                    survey_center = Position(
+                        min(
+                            right - survey_radius,
+                            max(left + survey_radius, survey_center.x),
+                        ),
+                        min(
+                            bottom - survey_radius,
+                            max(top + survey_radius, survey_center.y),
+                        ),
+                    )
+                except (KeyError, TypeError, ValueError):
+                    pass
+            if (
+                mission.spec.constraints.get("mission_kind")
+                == "legacy_catalog_campaign"
+                and sketch_domain == "rail-deliveries"
+                and has_explicit_center
+            ):
+                # The campaign's early mining stages consume the local survey
+                # window. Shift the rail survey north while retaining the depot
+                # and unloading district inside the same bounded snapshot.
+                survey_center = Position(
+                    survey_center.x,
+                    survey_center.y - min(256, survey_radius),
+                )
+                try:
+                    left = float(zone_bounds["left_top_x"])
+                    top = float(zone_bounds["left_top_y"])
+                    right = float(zone_bounds["right_bottom_x"])
+                    bottom = float(zone_bounds["right_bottom_y"])
+                    survey_center = Position(
+                        min(
+                            right - survey_radius,
+                            max(left + survey_radius, survey_center.x),
+                        ),
+                        min(
+                            bottom - survey_radius,
+                            max(top + survey_radius, survey_center.y),
+                        ),
+                    )
+                except (KeyError, TypeError, ValueError):
+                    pass
         context = (
             site_reader(
                 surface,
@@ -13546,6 +18532,73 @@ class MissionEngine:
             fluid_endpoints=fluid_endpoints,
             site_context=context,
         )
+
+    def _stage_mission(
+        self,
+        mission: MissionState,
+        *,
+        catalog_profile: CatalogProfile | None = None,
+        module_templates: tuple[ModuleTemplate, ...] = (),
+    ) -> dict[str, Any]:
+        try:
+            return self.bridge.stage_mission(
+                mission,
+                catalog_profile=catalog_profile,
+                module_templates=module_templates,
+            )
+        except TypeError:
+            # Compatibility for protocol-v1 test doubles and older adapters.
+            return self.bridge.stage_mission(mission)
+
+    def _campaign_profile(self, mission: MissionState) -> CatalogProfile:
+        if self.state_store is not None:
+            profile = self.state_store.load_catalog_profile(
+                mission.spec.catalog_profile,
+                mission.spec.catalog_profile_hash,
+            )
+            if profile is not None:
+                return profile
+        reader = getattr(self.bridge, "catalog_profile", None)
+        if callable(reader):
+            return reader(
+                mission_id=mission.spec.id,
+                profile_hash=mission.spec.catalog_profile_hash,
+            )
+        raise MissionEngineError(
+            "the campaign catalog profile is unavailable for revision"
+        )
+
+    @staticmethod
+    def _select_architecture_quote(
+        quotes: Iterable[ArchitectureQuote],
+        requested: FactoryArchitecture,
+    ) -> FactoryArchitecture:
+        feasible = tuple(quote for quote in quotes if quote.feasible)
+        if requested != FactoryArchitecture.AUTO:
+            if not any(quote.architecture == requested for quote in feasible):
+                raise MissionEngineError(
+                    f"{requested.value} is not feasible for this campaign"
+                )
+            return requested
+        if not feasible:
+            raise MissionEngineError(
+                "no quoted architecture is feasible for this campaign"
+            )
+        tie_break = {
+            FactoryArchitecture.HYBRID_RAIL: 0,
+            FactoryArchitecture.RAIL_CITY_BLOCK: 1,
+            FactoryArchitecture.MAIN_BUS: 2,
+        }
+        return min(
+            feasible,
+            key=lambda quote: (
+                quote.transport_cost,
+                quote.footprint_tiles,
+                quote.material_cost,
+                -quote.expansion_headroom,
+                tie_break[quote.architecture],
+            ),
+        ).architecture
 
     def _canonical_mission(self, mission_id: str) -> MissionState:
         for mission in self.bridge.missions():
@@ -13726,18 +18779,61 @@ def _site_blocked_tiles(
             continue
         minimum_x = math.floor(float(left_top.get("x", position.x))) - padding
         minimum_y = math.floor(float(left_top.get("y", position.y))) - padding
-        maximum_x = (
-            math.ceil(float(right_bottom.get("x", position.x))) - 1 + padding
-        )
-        maximum_y = (
-            math.ceil(float(right_bottom.get("y", position.y))) - 1 + padding
-        )
+        maximum_x = math.ceil(float(right_bottom.get("x", position.x))) - 1 + padding
+        maximum_y = math.ceil(float(right_bottom.get("y", position.y))) - 1 + padding
         blocked.update(
             (x, y)
             for x in range(minimum_x, maximum_x + 1)
             for y in range(minimum_y, maximum_y + 1)
         )
     return blocked
+
+
+def _site_transport_discharge_tiles(
+    context: dict[str, Any],
+) -> set[tuple[int, int]]:
+    discharge_tiles: set[tuple[int, int]] = set()
+    direction_vectors = {
+        Direction.NORTH: (0, -1),
+        Direction.EAST: (1, 0),
+        Direction.SOUTH: (0, 1),
+        Direction.WEST: (-1, 0),
+    }
+    transport_types = {
+        "linked-belt",
+        "loader",
+        "loader-1x1",
+        "splitter",
+        "transport-belt",
+        "underground-belt",
+    }
+    for value in context.get("blockers", []):
+        if str(value.get("type", "")) not in transport_types:
+            continue
+        occupied = _site_blocked_tiles({"blockers": [value]})
+        direction_value = value.get("direction")
+        try:
+            direction = int(direction_value)
+        except (TypeError, ValueError):
+            direction = -1
+        vector = direction_vectors.get(direction)
+        if vector is None:
+            discharge_tiles.update(
+                neighbor
+                for tile_x, tile_y in occupied
+                for neighbor in (
+                    (tile_x + 1, tile_y),
+                    (tile_x - 1, tile_y),
+                    (tile_x, tile_y + 1),
+                    (tile_x, tile_y - 1),
+                )
+            )
+            continue
+        discharge_tiles.update(
+            (tile_x + vector[0], tile_y + vector[1])
+            for tile_x, tile_y in occupied
+        )
+    return discharge_tiles
 
 
 def _site_water_tiles(context: dict[str, Any]) -> set[tuple[int, int]]:
@@ -13768,8 +18864,325 @@ def _site_water_tiles(context: dict[str, Any]) -> set[tuple[int, int]]:
     }
 
 
+def _resource_patch_blockers(
+    context: dict[str, Any],
+    *,
+    connected_margin: int = 3,
+    untouched_margin: int = 16,
+) -> list[dict[str, Any]]:
+    blockers: list[dict[str, Any]] = []
+    endpoints_by_item: dict[str, list[Position]] = {}
+    for endpoint in context.get("input_endpoints", []):
+        item = str(endpoint.get("item", ""))
+        position = endpoint.get("position")
+        if not item or not position:
+            continue
+        endpoints_by_item.setdefault(item, []).append(Position.from_dict(position))
+
+    for patch in context.get("resource_patch_clusters", []):
+        bounds = patch.get("bounding_box") or {}
+        try:
+            raw_minimum_x = float(bounds["left_top_x"])
+            raw_minimum_y = float(bounds["left_top_y"])
+            raw_maximum_x = float(bounds["right_bottom_x"])
+            raw_maximum_y = float(bounds["right_bottom_y"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        connected = any(
+            max(
+                max(
+                    raw_minimum_x - endpoint.x,
+                    0,
+                    endpoint.x - raw_maximum_x,
+                ),
+                max(
+                    raw_minimum_y - endpoint.y,
+                    0,
+                    endpoint.y - raw_maximum_y,
+                ),
+            )
+            <= 24
+            for endpoint in endpoints_by_item.get(str(patch.get("name", "")), ())
+        )
+        margin = connected_margin if connected else untouched_margin
+        minimum_x = math.floor(raw_minimum_x) - margin
+        minimum_y = math.floor(raw_minimum_y) - margin
+        maximum_x = math.floor(raw_maximum_x) + margin
+        maximum_y = math.floor(raw_maximum_y) + margin
+        blockers.append(
+            {
+                "name": str(patch.get("name", "resource")),
+                "type": "resource",
+                "position": {
+                    "x": (minimum_x + maximum_x + 1) / 2,
+                    "y": (minimum_y + maximum_y + 1) / 2,
+                },
+                "bounding_box": {
+                    "left_top": {
+                        "x": minimum_x,
+                        "y": minimum_y,
+                    },
+                    "right_bottom": {
+                        "x": maximum_x + 1,
+                        "y": maximum_y + 1,
+                    },
+                },
+            }
+        )
+    return blockers
+
+
+def _fanout_clearance(
+    port: Position,
+    direction: int,
+    lateral_offset: int,
+    forward_distance: int = 2,
+) -> tuple[Position, ...]:
+    offset_x, offset_y = {
+        Direction.NORTH: (0, -1),
+        Direction.EAST: (1, 0),
+        Direction.SOUTH: (0, 1),
+        Direction.WEST: (-1, 0),
+    }[int(direction)]
+    lateral_x, lateral_y = (
+        (0, 1 if lateral_offset > 0 else -1)
+        if offset_x
+        else (1 if lateral_offset > 0 else -1, 0)
+    )
+    positions = [
+        port.offset(
+            offset_x * distance,
+            offset_y * distance,
+        )
+        for distance in range(1, forward_distance + 1)
+    ]
+    positions.extend(
+        port.offset(
+            offset_x * forward_distance + lateral_x * distance,
+            offset_y * forward_distance + lateral_y * distance,
+        )
+        for distance in range(1, abs(lateral_offset) + 1)
+    )
+    return tuple(positions)
+
+
 def _position_tile(position: Position) -> tuple[int, int]:
     return math.floor(position.x), math.floor(position.y)
+
+
+def _belt_route_suffix_ticks(
+    route_steps: Iterable[BeltRouteStep],
+    catalog: PrototypeCatalog,
+) -> tuple[int, ...]:
+    steps = tuple(route_steps)
+    if not steps:
+        return ()
+    default_speed = 0.03125
+    transport_belt = catalog.entities.get("transport-belt")
+    if transport_belt is not None and transport_belt.belt_speed > 0:
+        default_speed = transport_belt.belt_speed
+
+    def speed(step: BeltRouteStep) -> float:
+        entity = catalog.entities.get(step.entity)
+        if entity is not None and entity.belt_speed > 0:
+            return entity.belt_speed
+        return default_speed
+
+    speeds = tuple(speed(step) for step in steps)
+    suffix = [0] * len(steps)
+    suffix[-1] = math.ceil(1 / speeds[-1])
+    for index in range(len(steps) - 2, -1, -1):
+        left = steps[index].position
+        right = steps[index + 1].position
+        distance_tiles = max(
+            abs(right.x - left.x),
+            abs(right.y - left.y),
+        )
+        suffix[index] = suffix[index + 1] + math.ceil(
+            distance_tiles / min(speeds[index], speeds[index + 1])
+        )
+    return tuple(suffix)
+
+
+def _bounded_outside_corridor_path(
+    start: Position,
+    goal: Position,
+    blocked: set[tuple[int, int]],
+    max_length: int,
+) -> list[Position]:
+    start_tile = _position_tile(start)
+    goal_tile = _position_tile(goal)
+    left = min(start_tile[0], goal_tile[0])
+    right = max(start_tile[0], goal_tile[0])
+    top = min(start_tile[1], goal_tile[1])
+    bottom = max(start_tile[1], goal_tile[1])
+    candidates: list[list[Position]] = []
+    for offset in (12, 20, 28, 40, 56):
+        waypoint_pairs = (
+            (
+                Position(left - offset, start_tile[1]),
+                Position(left - offset, goal_tile[1]),
+            ),
+            (
+                Position(right + offset, start_tile[1]),
+                Position(right + offset, goal_tile[1]),
+            ),
+            (
+                Position(start_tile[0], top - offset),
+                Position(goal_tile[0], top - offset),
+            ),
+            (
+                Position(start_tile[0], bottom + offset),
+                Position(goal_tile[0], bottom + offset),
+            ),
+        )
+        for first_goal, second_goal in waypoint_pairs:
+            if (
+                _position_tile(first_goal) in blocked
+                or _position_tile(second_goal) in blocked
+            ):
+                continue
+            first = _bounded_path(start, first_goal, blocked, max_length)
+            if not first:
+                continue
+            first_tiles = {
+                _position_tile(position) for position in first[:-1]
+            }
+            second = _bounded_path(
+                first_goal,
+                second_goal,
+                blocked | first_tiles,
+                max_length,
+            )
+            if not second:
+                continue
+            second_tiles = {
+                _position_tile(position) for position in second[:-1]
+            }
+            third = _bounded_path(
+                second_goal,
+                goal,
+                blocked | first_tiles | second_tiles,
+                max_length,
+            )
+            if not third:
+                continue
+            path = first + second[1:] + third[1:]
+            if len(path) <= max_length:
+                candidates.append(path)
+    if not candidates:
+        return []
+    return min(
+        candidates,
+        key=lambda path: (
+            len(path),
+            tuple(
+                (
+                    _position_tile(position)[1],
+                    _position_tile(position)[0],
+                )
+                for position in path
+            ),
+        ),
+    )
+
+
+def _bind_explicit_power_connections(
+    plan: PlanRevision,
+    catalog: PrototypeCatalog,
+    site_context: dict[str, Any],
+) -> PlanRevision:
+    pole_actions = {
+        action.id: action
+        for action in plan.actions
+        if action.type == "build"
+        and (
+            entity := catalog.entities.get(
+                str(action.payload.get("entity", ""))
+            )
+        )
+        is not None
+        and entity.type == "electric-pole"
+    }
+    if not pole_actions:
+        return plan
+
+    producer_network_ids = {
+        int(value.get("electric_network_id", 0) or 0)
+        for value in site_context.get("power_producers", [])
+        if int(value.get("electric_network_id", 0) or 0) > 0
+    }
+    existing_poles = [
+        (
+            Position.from_dict(value.get("position")),
+            str(value.get("name", "")),
+            int(value.get("copper_connection_count", 0) or 0),
+        )
+        for value in site_context.get("power_poles", [])
+        if not producer_network_ids
+        or int(value.get("electric_network_id", 0) or 0)
+        in producer_network_ids
+    ]
+    enriched_by_id: dict[str, PlanAction] = {}
+    enriched: list[PlanAction] = []
+    for action in plan.actions:
+        pole_action = pole_actions.get(action.id)
+        if pole_action is None:
+            enriched.append(action)
+            enriched_by_id[action.id] = action
+            continue
+        payload = dict(action.payload)
+        position = Position.from_dict(payload.get("position"))
+        pole_spec = catalog.entities.get(str(payload.get("entity", "")))
+        wire_distance = max(
+            1.0,
+            float(pole_spec.max_wire_distance if pole_spec else 0),
+        )
+        parent_position: Position | None = None
+        parent_entity = ""
+        parent_action_id = ""
+        for dependency_id in action.depends_on:
+            dependency = enriched_by_id.get(dependency_id)
+            if dependency is None or dependency.id not in pole_actions:
+                continue
+            candidate = Position.from_dict(dependency.payload.get("position"))
+            if _distance_squared(candidate, position) <= wire_distance**2 + 1e-6:
+                parent_position = candidate
+                parent_entity = str(dependency.payload.get("entity", ""))
+                parent_action_id = dependency.id
+                break
+        if parent_position is None:
+            candidates = [
+                (candidate, entity_name, connection_count)
+                for candidate, entity_name, connection_count in existing_poles
+                if _distance_squared(candidate, position)
+                <= wire_distance**2 + 1e-6
+            ]
+            if candidates:
+                parent_position, parent_entity, _ = min(
+                    candidates,
+                    key=lambda value: (
+                        value[2] >= 5,
+                        value[2],
+                        _distance_squared(value[0], position),
+                        value[0].y,
+                        value[0].x,
+                        value[1],
+                    ),
+                )
+        if parent_position is not None:
+            payload.update(
+                {
+                    "power_parent_position": parent_position.to_dict(),
+                    "power_parent_entity": parent_entity,
+                }
+            )
+            if parent_action_id:
+                payload["power_parent_action_id"] = parent_action_id
+        updated = replace(action, payload=payload)
+        enriched.append(updated)
+        enriched_by_id[action.id] = updated
+    return replace(plan, actions=tuple(enriched))
 
 
 def _distance_squared(left: Position, right: Position) -> float:
@@ -13779,11 +19192,10 @@ def _distance_squared(left: Position, right: Position) -> float:
 def _position_in_zone(position: Position, zone: dict[str, Any]) -> bool:
     bounds = dict(zone.get("area") or zone)
     try:
-        return (
-            float(bounds["left_top_x"]) <= position.x
-            <= float(bounds["right_bottom_x"])
-            and float(bounds["left_top_y"]) <= position.y
-            <= float(bounds["right_bottom_y"])
+        return float(bounds["left_top_x"]) <= position.x <= float(
+            bounds["right_bottom_x"]
+        ) and float(bounds["left_top_y"]) <= position.y <= float(
+            bounds["right_bottom_y"]
         )
     except (KeyError, TypeError, ValueError):
         return False
@@ -13813,9 +19225,7 @@ def _wire_chain_points(
         if math.sqrt(_distance_squared(current, destination)) <= wire_distance:
             result.append(destination)
             return tuple(result)
-        current_distance = math.sqrt(
-            _distance_squared(current, destination)
-        )
+        current_distance = math.sqrt(_distance_squared(current, destination))
         candidates = []
         current_tile = _position_tile(current)
         for offset_x in range(-jump, jump + 1):
@@ -13826,23 +19236,16 @@ def _wire_chain_points(
                     current_tile[0] + offset_x,
                     current_tile[1] + offset_y,
                 )
-                if (
-                    candidate_tile in forbidden
-                    or candidate_tile in visited
-                ):
+                if candidate_tile in forbidden or candidate_tile in visited:
                     continue
                 candidate = Position(
                     candidate_tile[0] + 0.5,
                     candidate_tile[1] + 0.5,
                 )
-                hop_distance = math.sqrt(
-                    _distance_squared(current, candidate)
-                )
+                hop_distance = math.sqrt(_distance_squared(current, candidate))
                 if hop_distance > wire_distance:
                     continue
-                remaining = math.sqrt(
-                    _distance_squared(candidate, destination)
-                )
+                remaining = math.sqrt(_distance_squared(candidate, destination))
                 if remaining >= current_distance - 0.25:
                     continue
                 candidates.append(

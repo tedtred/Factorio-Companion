@@ -54,6 +54,20 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn('task.status ~= "active" and task.status ~= "working"', CONTROL)
         self.assertIn("worker is missing", CONTROL)
         self.assertIn("companion supply chests", CONTROL)
+        self.assertIn(
+            'return false, entity_name .. " has the wrong direction"',
+            CONTROL,
+        )
+        self.assertIn("mission_api.apply_approved_inserter_filter", CONTROL)
+        self.assertIn('entity.inserter_filter_mode = "whitelist"', CONTROL)
+        self.assertIn("entity.set_filter(1, filter_item)", CONTROL)
+        self.assertIn("entity.use_filters = true", CONTROL)
+        self.assertIn("has an inactive or incorrect item filter", CONTROL)
+        self.assertIn("carries off-contract", CONTROL)
+        self.assertIn("expected_item", CONTROL)
+        self.assertIn("contaminated_items", CONTROL)
+        self.assertIn("science_delivery_started_tick", CONTROL)
+        self.assertIn("science delivery deadline:", CONTROL)
 
     def test_crafting_is_time_gated(self):
         self.assertIn("record.crafting", CONTROL)
@@ -110,6 +124,250 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("mission_api.finish_worker_movement", supply_trip)
         self.assertIn("source_positions[first].x + source_positions[second].x", CONTROL)
 
+    def test_worker_keeps_walking_while_a_physical_path_is_pending(self):
+        request_start = CONTROL.index("local function request_worker_path")
+        request_end = CONTROL.index(
+            "local function worker_retry_destination",
+            request_start,
+        )
+        request_path = CONTROL[request_start:request_end]
+        self.assertIn("surface.request_path", request_path)
+        self.assertIn('record.path_status = "pending"', request_path)
+        self.assertIn("walking = true", request_path)
+        self.assertIn(
+            "direction_toward(entity.position, destination)",
+            request_path,
+        )
+
+        pending_start = CONTROL.index(
+            'if record.path_status == "pending" then',
+        )
+        pending_end = CONTROL.index(
+            'elseif record.path_status == "ready"',
+            pending_start,
+        )
+        pending_path = CONTROL[pending_start:pending_end]
+        self.assertIn("walking = true", pending_path)
+        self.assertIn(
+            "direction_toward(entity.position, destination)",
+            pending_path,
+        )
+        self.assertIn(
+            "300 * math.max(1, tonumber(game.speed) or 1)",
+            pending_path,
+        )
+        self.assertIn('"path request timed out twice"', pending_path)
+
+    def test_worker_approaches_from_its_current_side_first(self):
+        start = CONTROL.index(
+            "mission_api.worker_approach_positions = function"
+        )
+        end = CONTROL.index(
+            "mission_api.worker_blocks_build_site = function",
+            start,
+        )
+        approaches = CONTROL[start:end]
+        sorter = approaches[approaches.index("table.sort(candidates") :]
+        self.assertLess(
+            sorter.index("distance(worker.position, left)"),
+            sorter.index("distance(reference, left)"),
+        )
+        self.assertIn(
+            "minimum_separation = math.max(2, outer_radius / 2)",
+            approaches,
+        )
+        self.assertIn("if #result >= 12 then", approaches)
+
+    def test_distinct_worker_approaches_do_not_spend_the_repath_retry(self):
+        start = CONTROL.index("local function set_worker_destination")
+        end = CONTROL.index(
+            "mission_api.finish_worker_movement = function",
+            start,
+        )
+        destination = CONTROL[start:end]
+        alternate = destination.index(
+            "if record.path_uses_approach_alternates then"
+        )
+        repath = destination.index(
+            "if (record.repath_count or 0) < 1 then"
+        )
+        self.assertLess(alternate, repath)
+        self.assertIn(
+            "return request_worker_path(record, entity, alternate)",
+            destination,
+        )
+
+    def test_fixture_can_retry_only_a_stale_worker_path(self):
+        self.assertIn('action == "repair_stale_worker_path"', CONTROL)
+        self.assertIn(
+            'error = "task is not blocked by a stale worker path"',
+            CONTROL,
+        )
+        self.assertIn('record.path_status = "complete"', CONTROL)
+
+    def test_fixture_can_relocate_only_a_sealed_diagnostic_worker(self):
+        self.assertIn(
+            'action == "repair_sealed_worker_access"',
+            CONTROL,
+        )
+        self.assertIn(
+            'error = "task is not blocked by sealed worker access"',
+            CONTROL,
+        )
+        self.assertIn("blocked_worker.teleport(approach, surface)", CONTROL)
+        self.assertIn(
+            'task.progress_note = "fixture relocated worker across obsolete sealed infrastructure"',
+            CONTROL,
+        )
+
+    def test_fixture_can_migrate_only_legacy_sealed_input_endpoints(self):
+        self.assertIn(
+            'action == "repair_sealed_input_endpoints"',
+            CONTROL,
+        )
+        self.assertIn(
+            "sealed-input repair refuses an endpoint with an egress contract",
+            CONTROL,
+        )
+        self.assertIn(
+            "replacement chest could not preserve all endpoint items",
+            CONTROL,
+        )
+        self.assertIn(
+            "record.endpoint.unit_number = replacement.unit_number",
+            CONTROL,
+        )
+
+    def test_fixture_expansion_can_preserve_authoritative_inputs(self):
+        self.assertIn("if spec.preserve_inputs ~= true then", CONTROL)
+        self.assertIn(
+            "preserved_inputs = spec.preserve_inputs == true",
+            CONTROL,
+        )
+
+    def test_input_availability_includes_the_physical_egress_contract(self):
+        self.assertIn("summary.egress_available = egress_available", CONTROL)
+        self.assertIn(
+            "egress_available and math.max(0, capacity - allocated) or 0",
+            CONTROL,
+        )
+
+    def test_build_can_defer_recipe_until_commissioning(self):
+        self.assertIn("action.defer_recipe ~= true", CONTROL)
+        self.assertIn('elseif action_type == "set_recipe" then', CONTROL)
+
+    def test_fixture_can_drain_only_a_stale_intermediate_flow(self):
+        self.assertIn(
+            'action == "repair_stale_intermediate_flow"',
+            CONTROL,
+        )
+        self.assertIn(
+            "state.fixture_intermediate_flow_repairs",
+            CONTROL,
+        )
+        self.assertIn(
+            "mission_api.tick_fixture_intermediate_flow_repairs",
+            CONTROL,
+        )
+        tick_start = CONTROL.index(
+            "mission_api.tick_fixture_intermediate_flow_repairs = function"
+        )
+        tick_end = CONTROL.index(
+            "mission_api.tick_fixture_rail_feeder_repairs = function",
+            tick_start,
+        )
+        self.assertIn(
+            "mission_api.test_helper_enabled()",
+            CONTROL[tick_start:tick_end],
+        )
+
+    def test_worker_reaches_the_safe_tile_before_stopping_on_belts(self):
+        movement_start = CONTROL.index("local function tick_worker_movement")
+        movement_end = CONTROL.index(
+            "local function handle_path_request_finished",
+            movement_start,
+        )
+        movement = CONTROL[movement_start:movement_end]
+        self.assertIn(
+            "math.max(\n"
+            "            0.2,\n"
+            "            running_speed * speed_multiplier * 1.1\n"
+            "          )",
+            movement,
+        )
+
+    def test_worker_revalidates_cached_positions_during_concurrent_builds(self):
+        stable_start = CONTROL.index(
+            "mission_api.worker_position_is_stable = function"
+        )
+        stable_end = CONTROL.index(
+            "mission_api.worker_stand_position = function",
+            stable_start,
+        )
+        stable_position = CONTROL[stable_start:stable_end]
+        self.assertIn("radius = 1", stable_position)
+        package_start = CONTROL.index("local function bridge_work_package_step")
+        package_end = CONTROL.index("local function bridge_secret", package_start)
+        package_step = CONTROL[package_start:package_end]
+        self.assertGreaterEqual(
+            package_step.count(
+                "not mission_api.worker_position_is_stable("
+            ),
+            2,
+        )
+        self.assertIn("record.approach_action_key == approach_key", package_step)
+        self.assertIn("record.stand_action_key == stand_key", package_step)
+
+    def test_belt_builds_may_use_walkable_belt_approaches(self):
+        stable_start = CONTROL.index(
+            "mission_api.worker_position_is_stable = function"
+        )
+        stable_end = CONTROL.index(
+            "mission_api.worker_stand_position = function",
+            stable_start,
+        )
+        stable_position = CONTROL[stable_start:stable_end]
+        self.assertIn("if allow_belts == true then", stable_position)
+
+        package_start = CONTROL.index("local function bridge_work_package_step")
+        package_end = CONTROL.index("local function bridge_secret", package_start)
+        package_step = CONTROL[package_start:package_end]
+        self.assertIn("local allow_belt_approach =", package_step)
+        self.assertIn(
+            "worker_origin(task, surface),\n"
+            "        allow_belt_approach",
+            package_step,
+        )
+
+    def test_worker_standoff_stays_outside_the_build_footprint(self):
+        start = CONTROL.index("mission_api.worker_stand_position = function")
+        end = CONTROL.index(
+            "mission_api.worker_approach_positions = function",
+            start,
+        )
+        standoff = CONTROL[start:end]
+        self.assertIn("offset_distance >= stand_distance", standoff)
+        self.assertIn(
+            "distance(fallback, build_position) >= stand_distance",
+            standoff,
+        )
+        package_start = CONTROL.index("local function bridge_work_package_step")
+        package_end = CONTROL.index("local function bridge_secret", package_start)
+        package_step = CONTROL[package_start:package_end]
+        self.assertIn(
+            "distance(worker.position, stand_position) > 0.5",
+            package_step,
+        )
+
+    def test_plan_validation_ignores_movable_workers_but_not_obstructions(self):
+        start = CONTROL.index("local function can_place_entity_ghost")
+        end = CONTROL.index("clear_plan_preview = function", start)
+        validation = CONTROL[start:end]
+        self.assertIn(
+            "build_check_type = defines.build_check_type.manual_ghost",
+            validation,
+        )
+
     def test_richer_observations_and_catalog_are_exposed(self):
         self.assertIn('action == "observe"', CONTROL)
         self.assertIn('action == "catalog"', CONTROL)
@@ -121,6 +379,10 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("#positions > 64", CONTROL)
         self.assertIn("water_rows = water_rows", CONTROL)
         self.assertIn("water_coverage_complete", CONTROL)
+        self.assertIn("prototype.get_supply_area_distance()", CONTROL)
+        self.assertIn("prototype.get_max_wire_distance()", CONTROL)
+        self.assertIn("prototype.get_inserter_rotation_speed()", CONTROL)
+        self.assertIn("prototype.get_inserter_extension_speed()", CONTROL)
 
     def test_fluid_routes_are_authoritatively_verified(self):
         self.assertIn('"fluid-chemistry-outputs"', CONTROL)
@@ -159,6 +421,8 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn('domain == "rocket-launch"', CONTROL)
         self.assertIn("force.rockets_launched", CONTROL)
         self.assertIn('register_rocket_event("on_rocket_launched"', CONTROL)
+        self.assertIn("ledger.observed_force_rockets_launched", CONTROL)
+        self.assertIn("ledger.final_launch_tick = game.tick", CONTROL)
 
     def test_rocket_construction_tracks_authoritative_parts_and_blockers(self):
         self.assertIn('domain == "rocket-construction"', CONTROL)
@@ -169,6 +433,19 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("silo is starved for ingredients", CONTROL)
         self.assertIn("depleted endpoints=", CONTROL)
 
+    def test_verification_counts_no_fuel_as_starvation(self):
+        self.assertIn(
+            "entity.status == defines.entity_status.no_fuel or",
+            CONTROL,
+        )
+
+    def test_fixture_material_diagnostics_include_filterable_belts(self):
+        self.assertIn("local belts = {}", CONTROL)
+        self.assertIn("spec.belt_block_id == nil", CONTROL)
+        self.assertIn('entity.type == "underground-belt" and', CONTROL)
+        self.assertIn("entity.belt_to_ground_type or nil", CONTROL)
+        self.assertIn("belts = belts", CONTROL)
+
     def test_rail_services_are_identity_bound_and_delivery_verified(self):
         self.assertIn("mission_api.worker_fuel_train", CONTROL)
         self.assertIn("mission_api.worker_configure_train", CONTROL)
@@ -177,16 +454,151 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn('action == "rail_services"', CONTROL)
         self.assertIn("state.rail_services", CONTROL)
         self.assertIn("state.rail_deliveries", CONTROL)
+        self.assertIn(
+            "previous_train = mission_api.train_by_id(",
+            CONTROL,
+        )
+        self.assertIn(
+            'action == "repair_stale_rail_service_binding"',
+            CONTROL,
+        )
+        self.assertIn(
+            'task.progress_note = "fixture cleared rolled-back rail service bindings"',
+            CONTROL,
+        )
         self.assertIn("on_train_changed_state", CONTROL)
         self.assertIn("approved rail schedule changed", CONTROL)
         self.assertIn("service.expected_cargo_wagons", CONTROL)
         self.assertIn("approved rail service composition changed", CONTROL)
         self.assertIn("verified two deliveries per rail service", CONTROL)
+        self.assertIn('loading_wait_condition ~= "item_count"', CONTROL)
+        self.assertIn("mission_api.make_rail_wait_condition", CONTROL)
+        self.assertIn('comparator = ">="', CONTROL)
+        self.assertIn(
+            '(signal_type == "" or signal_type == "item")',
+            CONTROL,
+        )
+        self.assertIn("service.loading_item_count", CONTROL)
+        self.assertIn("mission_api.rail_wait_condition_matches", CONTROL)
+        self.assertIn('action == "repair_rail_wait_conditions"', CONTROL)
+        self.assertIn(
+            'local loading_wait_condition = "item_count"',
+            CONTROL,
+        )
+        self.assertIn(
+            "(tonumber(service.target_rate_per_minute) or 0) * 2",
+            CONTROL,
+        )
+        self.assertIn(
+            "mission_api.tick_fixture_rail_feeder_repairs",
+            CONTROL,
+        )
 
-    def test_schema_six_missions_endpoints_and_package_execution_are_present(self):
-        self.assertIn("local SCHEMA_VERSION = 6", CONTROL)
-        self.assertIn("local MAX_SITE_CONTEXT_ENTITIES = 20000", CONTROL)
-        self.assertIn("local MAX_PLAN_GHOSTS = 5000", CONTROL)
+    def test_power_poles_use_approved_explicit_copper_connections(self):
+        self.assertIn("copper_connection_count = copper_connection_count", CONTROL)
+        self.assertIn("mission_api.connect_approved_power_parent", CONTROL)
+        self.assertIn("payload.power_parent_position", CONTROL)
+        self.assertIn("payload.power_parent_action_id", CONTROL)
+        self.assertIn("child_connector.disconnect_from", CONTROL)
+        self.assertIn("child_connector.connect_to", CONTROL)
+        self.assertIn(
+            "is missing its approved electric-pole connection",
+            CONTROL,
+        )
+        self.assertIn('action == "repair_stale_power_networks"', CONTROL)
+        self.assertIn('action == "repair_stale_output_buffers"', CONTROL)
+        self.assertIn(
+            'action == "retry_stale_verification_window"',
+            CONTROL,
+        )
+        self.assertIn('action == "repair_stale_batch_supplies"', CONTROL)
+        self.assertIn('action == "repair_inactive_flow_filters"', CONTROL)
+        self.assertIn("fixture flow-filter repair requires a blocked task", CONTROL)
+        self.assertIn('action == "rollback_started_fixture_stage"', CONTROL)
+        self.assertIn("reset.rolled_back_actions = committed_count", CONTROL)
+        self.assertIn("state.rail_services[service_id] = nil", CONTROL)
+        self.assertIn("state.rail_deliveries[service_id] = nil", CONTROL)
+        self.assertIn("rollback_destroy_priority", CONTROL)
+        self.assertIn(
+            'tostring(planned.type or "") == "fuel_train"',
+            CONTROL,
+        )
+        self.assertIn(
+            "refund_counts[item] = (refund_counts[item] or 0) + count",
+            CONTROL,
+        )
+        self.assertIn("rail_carriages_by_service", CONTROL)
+        self.assertIn(
+            "mission_api.train_by_id(\n          surface,\n          force,\n"
+            "          service.train_id",
+            CONTROL,
+        )
+        self.assertIn('action == "remove_orphan_fixture_rails"', CONTROL)
+        self.assertIn(
+            "fixture orphan-rail cleanup refuses occupied track",
+            CONTROL,
+        )
+        self.assertIn(
+            'action == "rewind_unproductive_fixture_research"',
+            CONTROL,
+        )
+        self.assertIn(
+            "fixture research rewind refuses productive research",
+            CONTROL,
+        )
+        self.assertIn("force.research_queue = {}", CONTROL)
+        self.assertIn('action == "clear_fixture_research_cache"', CONTROL)
+        self.assertIn(
+            "fixture research cache cleanup refuses a live research queue",
+            CONTROL,
+        )
+        self.assertIn('action == "expand_fixture_material_budget"', CONTROL)
+        self.assertIn(
+            "fixture budget expansion requires a canonical envelope hash",
+            CONTROL,
+        )
+        self.assertIn('action == "clear_fixture_plan_cache"', CONTROL)
+        self.assertIn("state.idempotency[plan_cache_key] = nil", CONTROL)
+        self.assertIn('action == "reset_unstarted_blocked_stage"', CONTROL)
+        self.assertIn("state.idempotency[reset_plan_cache_key] = nil", CONTROL)
+        self.assertIn("response.burst_committed = committed_actions", CONTROL)
+        self.assertIn('domain ~= "supply-stock"', CONTROL)
+        self.assertIn('if domain == "supply-stock" then', CONTROL)
+
+    def test_schema_eight_campaigns_world_state_and_package_execution_are_present(self):
+        self.assertIn("local SCHEMA_VERSION = 8", CONTROL)
+        self.assertIn("state.catalog_profiles", CONTROL)
+        self.assertIn("state.catalog_ledgers", CONTROL)
+        self.assertIn("state.architecture_quotes", CONTROL)
+        self.assertIn("state.module_templates", CONTROL)
+        self.assertIn("state.module_instances", CONTROL)
+        self.assertIn("state.rail_networks", CONTROL)
+        self.assertIn("mission_api.record_catalog_batch", CONTROL)
+        self.assertIn("mission_api.record_prestock_catalog", CONTROL)
+        self.assertIn("mission_api.stock_in_managed_buffers", CONTROL)
+        self.assertIn('domain == "uranium-processing-stock"', CONTROL)
+        self.assertIn("verification.uranium_stock_started_tick", CONTROL)
+        self.assertIn("verification.stock_counts", CONTROL)
+        self.assertIn("uranium stock deadline", CONTROL)
+        self.assertIn("mission_api.catalog_behavior_verified", CONTROL)
+        self.assertIn("mission_api.catalog_output_stock", CONTROL)
+        self.assertIn(
+            "catalog plan has no authoritative managed output buffers",
+            CONTROL,
+        )
+        self.assertIn(
+            "catalog managed stock for ",
+            CONTROL,
+        )
+        self.assertIn("production_machines = production_machines", CONTROL)
+        self.assertIn("approved_recipe = payload.recipe", CONTROL)
+        self.assertIn("products_finished = tonumber(machine.products_finished)", CONTROL)
+        self.assertIn("path_status = record.path_status", CONTROL)
+        self.assertIn("path_requested_tick = record.path_requested_tick", CONTROL)
+        self.assertIn("last_progress_tick = record.last_progress_tick", CONTROL)
+        self.assertIn('tostring(stage.kind or "") == "linked_mission"', CONTROL)
+        self.assertIn("local MAX_SITE_CONTEXT_ENTITIES = 30000", CONTROL)
+        self.assertIn("local MAX_PLAN_GHOSTS = 16384", CONTROL)
         self.assertIn("local function validate_input_egress", CONTROL)
         self.assertIn(
             '"input endpoint inserter egress is blocked"',
@@ -197,11 +609,19 @@ class LuaStaticTests(unittest.TestCase):
             CONTROL,
         )
         self.assertIn(
-            "local MAX_SITE_CONTEXT_RESOURCE_SAMPLES_PER_NAME = 256",
+            "local MAX_SITE_CONTEXT_RESOURCE_SAMPLES_PER_NAME = 512",
             CONTROL,
         )
         self.assertIn("blockers_truncated = blocker_total > #blockers", CONTROL)
         self.assertIn("resource_samples_truncated_by_name", CONTROL)
+        self.assertIn("resource_patch_clusters", CONTROL)
+        self.assertIn("gatherables = gatherables", CONTROL)
+        self.assertIn("mission_api.worker_gather_resource", CONTROL)
+        self.assertIn('action_type == "gather_resource"', CONTROL)
+        self.assertIn('domain == "fish-gathering"', CONTROL)
+        self.assertIn('action == "create_fish"', CONTROL)
+        self.assertIn("gathering = true", CONTROL)
+        self.assertIn("game.get_entity_by_unit_number", CONTROL)
         self.assertIn("force.set_cease_fire(enemy, true)", CONTROL)
         self.assertIn("enemy.set_cease_fire(force, true)", CONTROL)
         self.assertIn('action == "inputs"', CONTROL)
@@ -209,9 +629,14 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("state.fluid_endpoints", CONTROL)
         self.assertIn("state.fluid_rate_allocations", CONTROL)
         self.assertIn("mission_api.store_fluid_endpoint", CONTROL)
+        self.assertIn("mission_api.worker_register_fluid", CONTROL)
+        self.assertIn('action_type == "register_fluid"', CONTROL)
         self.assertIn('if action == "fluid" then', CONTROL)
         self.assertIn('action == "site_context"', CONTROL)
         self.assertIn('action == "work_package_step"', CONTROL)
+        self.assertIn("runtime_work_package_summary", CONTROL)
+        self.assertIn("payload.runtime_summary == true", CONTROL)
+        self.assertIn("payload.compact == true", CONTROL)
         self.assertIn("surface.request_path", CONTROL)
         self.assertIn("on_script_path_request_finished", CONTROL)
         self.assertIn("verification deadline:", CONTROL)
@@ -236,6 +661,24 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("pause_and_release_inputs_on_complete", CONTROL)
         self.assertIn("entity.active = false", CONTROL)
         self.assertIn("force.add_research", CONTROL)
+        self.assertIn("state.world_profiles", CONTROL)
+        self.assertIn("state.survey_sectors", CONTROL)
+        self.assertIn("state.resource_patches", CONTROL)
+        self.assertIn("state.bootstrap_states", CONTROL)
+        self.assertIn('action == "world_profile"', CONTROL)
+        self.assertIn('action == "world_survey"', CONTROL)
+        self.assertIn('action == "survey_sectors"', CONTROL)
+        self.assertIn('action == "resource_patches"', CONTROL)
+        self.assertIn('action == "begin_bootstrap"', CONTROL)
+        self.assertIn('action == "bootstrap_state"', CONTROL)
+        self.assertIn(
+            "survey observer worker has not reached the sector center",
+            CONTROL,
+        )
+        self.assertIn(
+            "a connected owner is required to begin fresh-world bootstrap",
+            CONTROL,
+        )
         self.assertGreaterEqual(CONTROL.count("validate_execution_preconditions("), 3)
 
     def test_synthetic_approval_is_fixture_gated(self):

@@ -111,7 +111,18 @@ def generic_recipe_supported(
             "recipes": [recipe],
         }
     )
-    record = report.records[0]
+    name = str(recipe.get("name", ""))
+    record = next(
+        (
+            value
+            for value in report.records
+            if value.prototype_type == "recipe"
+            and value.prototype == name
+        ),
+        None,
+    )
+    if record is None:
+        return False, f"recipe {name or '<unnamed>'} was not classified"
     return record.support_status == "supported", record.unsupported_reason
 
 
@@ -177,16 +188,10 @@ def _classify_recipe(
             support_status="specialized",
             unsupported_reason="temperature-constrained fluids require a temperature capability",
         )
-    if _has_catalyst_metadata(product) or any(
+    has_catalyst = _has_catalyst_metadata(product) or any(
         _has_catalyst_metadata(ingredient)
         for ingredient in ingredients
-    ):
-        return CapabilityCoverage(
-            **base,
-            mechanic_family="catalyst",
-            support_status="specialized",
-            unsupported_reason="catalyst accounting requires a catalyst capability",
-        )
+    )
     if recipe.get("surface_conditions"):
         return CapabilityCoverage(
             **base,
@@ -287,7 +292,11 @@ def _classify_recipe(
     return CapabilityCoverage(
         **base,
         mechanic_family=(
-            "generic-solid-fluid" if has_fluid else "generic-solid"
+            "catalyst-no-productivity"
+            if has_catalyst
+            else "generic-solid-fluid"
+            if has_fluid
+            else "generic-solid"
         ),
         support_status="supported",
         capability_id=GENERIC_PRODUCTION_CAPABILITY,

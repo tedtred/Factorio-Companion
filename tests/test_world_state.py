@@ -1,0 +1,105 @@
+import unittest
+
+from factorio_companion.models import Position
+from factorio_companion.world_state import (
+    BootstrapState,
+    ResourcePatch,
+    SurveySector,
+    WorldProfile,
+)
+
+
+class WorldStateTests(unittest.TestCase):
+    def test_profile_fingerprint_ignores_observation_tick(self):
+        common = {
+            "surface": "nauvis",
+            "force": "player",
+            "seed": 424242,
+            "game_version": "2.0.77",
+            "base_version": "2.0.77",
+            "enemy_bases_enabled": False,
+            "peaceful_mode": False,
+            "autoplace_controls": {
+                "iron-ore": {
+                    "frequency": 1,
+                    "size": 1,
+                    "richness": 1,
+                }
+            },
+            "active_mods": {"base": "2.0.77"},
+        }
+        early = WorldProfile.from_dict({**common, "tick": 10})
+        late = WorldProfile.from_dict({**common, "tick": 500})
+
+        self.assertEqual(
+            early.profile_fingerprint,
+            late.profile_fingerprint,
+        )
+        self.assertEqual(
+            early.profile_fingerprint,
+            early.computed_fingerprint,
+        )
+
+    def test_authoritative_world_objects_round_trip(self):
+        patch = ResourcePatch(
+            "patch-1",
+            "iron-ore",
+            "nauvis",
+            "player",
+            Position(20, -10),
+            {
+                "left_top_x": 10,
+                "left_top_y": -20,
+                "right_bottom_x": 30,
+                "right_bottom_y": 0,
+            },
+            50000,
+            64,
+            100,
+            200,
+            ("sector-1",),
+        )
+        sector = SurveySector(
+            "sector-1",
+            "nauvis",
+            "player",
+            Position(0, 0),
+            96,
+            {
+                "left_top_x": -96,
+                "left_top_y": -96,
+                "right_bottom_x": 96,
+                "right_bottom_y": 96,
+            },
+            (patch.id,),
+            200,
+            "worker-1",
+            water_found=True,
+        )
+        bootstrap = BootstrapState(
+            "bootstrap-1",
+            1,
+            "player",
+            "nauvis",
+            Position(0, 0),
+            "world-1",
+            initial_inventory={"stone-furnace": 1},
+            worker_ids=("worker-1",),
+        )
+
+        self.assertEqual(
+            ResourcePatch.from_dict(patch.to_dict()),
+            patch,
+        )
+        self.assertEqual(
+            SurveySector.from_dict(sector.to_dict()),
+            sector,
+        )
+        self.assertEqual(
+            BootstrapState.from_dict(bootstrap.to_dict()),
+            bootstrap,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

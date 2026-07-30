@@ -4,7 +4,9 @@ from dataclasses import replace
 
 from factorio_companion.copilot_models import (
     CapabilitySnapshot,
+    FluidEndpoint,
     GoalSpec,
+    InputEndpoint,
     MissionEnvelope,
     MissionSpec,
     MissionStage,
@@ -20,10 +22,13 @@ from factorio_companion.copilot_models import (
     ValidationIssue,
 )
 from factorio_companion.mission_engine import (
+    AdvancedOilComponentsCapabilityPlanner,
+    FishGatheringCapabilityPlanner,
     FluidChemistryCapabilityPlanner,
     MiningCapabilityPlanner,
     MissionBlueprintCompiler,
     MissionEngine,
+    ObservationCapabilityPlanner,
     RocketConstructionCapabilityPlanner,
     RocketLaunchCapabilityPlanner,
     RuleBasedMissionStrategist,
@@ -31,8 +36,13 @@ from factorio_companion.mission_engine import (
     SmeltingCapabilityPlanner,
     SolidAssemblyCapabilityPlanner,
     TopologyValidationError,
+    UraniumProcessingCapabilityPlanner,
     WaterFedAssemblyCapabilityPlanner,
+    _bind_explicit_power_connections,
+    _bounded_outside_corridor_path,
+    _resource_patch_blockers,
     _select_strategy_candidate,
+    _site_transport_discharge_tiles,
 )
 from factorio_companion.models import BridgeEvent, PlayerSnapshot, Position, WorldSnapshot
 from factorio_companion.procedural_planner import (
@@ -177,6 +187,467 @@ class StubProceduralPlanner:
 
 
 class MissionEngineTests(unittest.TestCase):
+    def test_site_transport_discharge_tiles_follow_existing_belt_direction(self):
+        context = {
+            "blockers": [
+                {
+                    "name": "transport-belt",
+                    "type": "transport-belt",
+                    "position": {"x": 10.5, "y": 20.5},
+                    "direction": Direction.WEST,
+                },
+                {
+                    "name": "splitter",
+                    "type": "splitter",
+                    "position": {"x": 30, "y": 40.5},
+                    "direction": Direction.SOUTH,
+                    "bounding_box": {
+                        "left_top": {"x": 29, "y": 40},
+                        "right_bottom": {"x": 31, "y": 41},
+                    },
+                },
+                {
+                    "name": "legacy-belt",
+                    "type": "transport-belt",
+                    "position": {"x": 50.5, "y": 60.5},
+                },
+                {
+                    "name": "steel-chest",
+                    "type": "container",
+                    "position": {"x": 70.5, "y": 80.5},
+                },
+            ]
+        }
+
+        discharge = _site_transport_discharge_tiles(context)
+
+        self.assertIn((9, 20), discharge)
+        self.assertIn((29, 41), discharge)
+        self.assertIn((30, 41), discharge)
+        self.assertTrue(
+            {
+                (49, 60),
+                (51, 60),
+                (50, 59),
+                (50, 61),
+            }.issubset(discharge)
+        )
+        self.assertNotIn((70, 79), discharge)
+
+    def test_resource_patch_blockers_preserve_surveyed_expansion_space(self):
+        blockers = _resource_patch_blockers(
+            {
+                "input_endpoints": [
+                    {
+                        "item": "iron-ore",
+                        "position": {"x": -130.5, "y": -700.5},
+                    }
+                ],
+                "resource_patch_clusters": [
+                    {
+                        "name": "iron-ore",
+                        "bounding_box": {
+                            "left_top_x": -237.5,
+                            "left_top_y": -764.5,
+                            "right_bottom_x": -142.5,
+                            "right_bottom_y": -694.5,
+                        },
+                    },
+                    {
+                        "name": "invalid",
+                        "bounding_box": {},
+                    },
+                ]
+            }
+        )
+
+        self.assertEqual(
+            blockers,
+            [
+                {
+                    "name": "iron-ore",
+                    "type": "resource",
+                    "position": {"x": -190.0, "y": -729.5},
+                    "bounding_box": {
+                        "left_top": {"x": -241, "y": -768},
+                        "right_bottom": {"x": -139, "y": -691},
+                    },
+                }
+            ],
+        )
+
+    def test_resource_patch_blockers_reserve_service_margin_for_untouched_patch(self):
+        blockers = _resource_patch_blockers(
+            {
+                "resource_patch_clusters": [
+                    {
+                        "name": "iron-ore",
+                        "bounding_box": {
+                            "left_top_x": -237.5,
+                            "left_top_y": -764.5,
+                            "right_bottom_x": -142.5,
+                            "right_bottom_y": -694.5,
+                        },
+                    }
+                ]
+            }
+        )
+
+        self.assertEqual(
+            blockers,
+            [
+                {
+                    "name": "iron-ore",
+                    "type": "resource",
+                    "position": {"x": -190.0, "y": -729.5},
+                    "bounding_box": {
+                        "left_top": {"x": -254, "y": -781},
+                        "right_bottom": {"x": -126, "y": -678},
+                    },
+                }
+            ],
+        )
+
+    def test_stocked_batch_supply_compiles_as_observation(self):
+        spec = MissionSpec(
+            "mission-stocked-supply",
+            "Maintain lab stock.",
+            "Maintain lab stock",
+            1,
+            "player",
+        )
+        envelope = MissionEnvelope(
+            spec.id,
+            1,
+            "player",
+            ("nauvis",),
+            (
+                {
+                    "id": "zone",
+                    "surface": "nauvis",
+                    "left_top_x": -32,
+                    "left_top_y": -32,
+                    "right_bottom_x": 64,
+                    "right_bottom_y": 64,
+                },
+            ),
+        )
+        stage = MissionStage(
+            "lab-supply",
+            spec.id,
+            1,
+            "construction",
+            "Maintain lab stock.",
+            verification={
+                "domain": "solid-assembly",
+                "target_item": "lab",
+                "target_rate_per_minute": 6,
+                "register_supply": True,
+                "batch_production": True,
+            },
+        )
+        mission = MissionState(spec, envelope, (stage,))
+        world = replace(
+            snapshot(),
+            supply_chests={
+                "player": [
+                    {
+                        "surface": "nauvis",
+                        "inventory": {"lab": 20},
+                    }
+                ]
+            },
+        )
+
+        class StockBridge(FakeMissionBridge):
+            def snapshot(self):
+                return world
+
+        sketch = PlanSketch(
+            "lab-sketch",
+            spec.id,
+            stage.id,
+            stage.objective,
+            ("nauvis",),
+            strategy_preferences={"domain": "solid-assembly"},
+            sketch_schema=2,
+        )
+        selected = MissionEngine(
+            StockBridge()
+        )._prefer_existing_supply_stock(mission, stage, sketch)
+        self.assertEqual(
+            selected.strategy_preferences["domain"],
+            "supply-stock",
+        )
+        self.assertEqual(selected.strategy_preferences["minimum_count"], 6)
+        self.assertEqual(selected.blocks, ())
+
+        adapter = ObservationCapabilityPlanner(mission, stage, world)
+        self.assertEqual(adapter.supports(selected, capability()), (True, ()))
+        plan = adapter.compile(selected, capability())
+        self.assertEqual(plan.actions, ())
+        self.assertEqual(plan.verification.domain, "supply-stock")
+        self.assertEqual(
+            plan.verification.contracts,
+            {"item": "lab", "minimum_count": 6},
+        )
+
+    def test_fish_gathering_compiles_physical_registered_input(self):
+        spec = MissionSpec(
+            "mission-fish",
+            "Gather fish.",
+            "Gather fish",
+            1,
+            "player",
+        )
+        envelope = MissionEnvelope(
+            spec.id,
+            1,
+            "player",
+            ("nauvis",),
+            (
+                {
+                    "id": "zone",
+                    "surface": "nauvis",
+                    "left_top_x": -32,
+                    "left_top_y": -32,
+                    "right_bottom_x": 64,
+                    "right_bottom_y": 64,
+                },
+            ),
+            allowed_actions=(
+                "construction",
+                "configuration",
+                "gathering",
+            ),
+        )
+        stage = MissionStage(
+            "gather-fish",
+            spec.id,
+            1,
+            "construction",
+            "Gather one fish.",
+            verification={
+                "domain": "fish-gathering",
+                "target_item": "raw-fish",
+                "amount": 1,
+            },
+        )
+        mission = MissionState(spec, envelope, (stage,))
+        capabilities = CapabilitySnapshot.create(
+            "player",
+            10,
+            recipes=(),
+            machines=(),
+            entities=("steel-chest",),
+            surfaces=("nauvis",),
+            technologies=(),
+        )
+        world = WorldSnapshot(
+            10,
+            [PlayerSnapshot(1, "ted", "player", "nauvis", Position(0, 0))],
+            surfaces=["nauvis"],
+            site_context={
+                "gatherables": [
+                    {
+                        "id": "fish:8.500:0.500",
+                        "name": "fish",
+                        "unit_number": 42,
+                        "position": {"x": 8.5, "y": 0.5},
+                        "item": "raw-fish",
+                        "shore_candidates": [
+                            {
+                                "chest_name": "steel-chest",
+                                "position": {"x": 5.5, "y": 0.5},
+                                "egress_direction": Direction.WEST,
+                                "egress_inserter_position": {
+                                    "x": 4.5,
+                                    "y": 0.5,
+                                },
+                                "egress_belt_position": {
+                                    "x": 3.5,
+                                    "y": 0.5,
+                                },
+                            }
+                        ],
+                    }
+                ]
+            },
+        )
+        catalog = PrototypeCatalog.from_dict(
+            {
+                "items": [
+                    {"name": "raw-fish", "stack_size": 100},
+                    {"name": "steel-chest", "stack_size": 50},
+                ],
+                "entities": [
+                    {
+                        "name": "steel-chest",
+                        "item": "steel-chest",
+                        "type": "container",
+                    }
+                ],
+            }
+        )
+        sketch = RuleBasedMissionStrategist().plan_sketch(
+            mission,
+            stage,
+            capabilities,
+            (),
+        )
+        planner = FishGatheringCapabilityPlanner(
+            mission,
+            stage,
+            world,
+            catalog,
+        )
+
+        self.assertEqual(planner.supports(sketch, capabilities), (True, ()))
+        plan = planner.compile(sketch, capabilities)
+
+        self.assertEqual(
+            [action.type for action in plan.actions],
+            ["build", "gather_resource", "register_input"],
+        )
+        self.assertEqual(plan.actions[1].depends_on, (plan.actions[0].id,))
+        self.assertEqual(plan.actions[2].depends_on, (plan.actions[1].id,))
+        self.assertEqual(
+            plan.actions[1].payload["gatherable_unit_number"],
+            42,
+        )
+        self.assertEqual(
+            plan.verification.contracts["endpoint_id"],
+            plan.actions[2].payload["endpoint_id"],
+        )
+        self.assertEqual(
+            plan.work_packages[0].action_ids,
+            tuple(action.id for action in plan.actions),
+        )
+
+    def test_unrelated_advanced_oil_planner_rejects_before_contract_checks(self):
+        sketch = PlanSketch(
+            "mining-sketch",
+            "mission",
+            "mining-stage",
+            "Mine starter ore.",
+            ("nauvis",),
+            strategy_preferences={"domain": "mining"},
+        )
+        planner = AdvancedOilComponentsCapabilityPlanner.__new__(
+            AdvancedOilComponentsCapabilityPlanner
+        )
+
+        supported, reasons = planner.supports(sketch, capability())
+
+        self.assertFalse(supported)
+        self.assertEqual(reasons, ("domain mining is not advanced oil components",))
+
+    def test_outside_corridor_router_searches_both_sides(self):
+        path = _bounded_outside_corridor_path(
+            Position(0, 0),
+            Position(10, 10),
+            {
+                (-1, 0),
+                (0, -1),
+                (0, 1),
+            },
+            100,
+        )
+
+        self.assertTrue(path)
+        self.assertEqual(path[1], Position(1, 0))
+        self.assertEqual(path[-1], Position(10, 10))
+
+    def test_power_actions_bind_sparse_approved_copper_parents(self):
+        catalog = PrototypeCatalog.from_dict(
+            {
+                "items": [
+                    {"name": "medium-electric-pole", "stack_size": 50},
+                ],
+                "entities": [
+                    {
+                        "name": "medium-electric-pole",
+                        "item": "medium-electric-pole",
+                        "type": "electric-pole",
+                        "max_wire_distance": 9,
+                        "supply_area_distance": 3.5,
+                    },
+                ],
+            }
+        )
+        first = PlanAction(
+            "pole-1",
+            "build",
+            "Build first pole.",
+            {
+                "entity": "medium-electric-pole",
+                "item": "medium-electric-pole",
+                "position": {"x": 8.5, "y": 0.5},
+            },
+        )
+        second = PlanAction(
+            "pole-2",
+            "build",
+            "Build second pole.",
+            {
+                "entity": "medium-electric-pole",
+                "item": "medium-electric-pole",
+                "position": {"x": 16.5, "y": 0.5},
+            },
+            depends_on=(first.id,),
+        )
+        plan = PlanRevision(
+            "power-plan",
+            1,
+            GoalSpec(
+                "power-goal",
+                "Power the line.",
+                "Power",
+                1,
+                "player",
+                "nauvis",
+            ),
+            "Powered line",
+            "Build an explicitly wired pole line.",
+            (first, second),
+        )
+
+        bound = _bind_explicit_power_connections(
+            plan,
+            catalog,
+            {
+                "power_producers": [{"electric_network_id": 2}],
+                "power_poles": [
+                    {
+                        "name": "medium-electric-pole",
+                        "position": {"x": 0.5, "y": 0.5},
+                        "electric_network_id": 2,
+                        "copper_connection_count": 5,
+                    },
+                    {
+                        "name": "medium-electric-pole",
+                        "position": {"x": 1.5, "y": 0.5},
+                        "electric_network_id": 2,
+                        "copper_connection_count": 1,
+                    },
+                ],
+            },
+        )
+
+        self.assertNotEqual(bound.revision_hash, plan.revision_hash)
+        self.assertEqual(
+            bound.actions[0].payload["power_parent_position"],
+            {"x": 1.5, "y": 0.5},
+        )
+        self.assertEqual(
+            bound.actions[1].payload["power_parent_action_id"],
+            first.id,
+        )
+        self.assertEqual(
+            bound.actions[1].payload["power_parent_position"],
+            first.payload["position"],
+        )
+
     def test_schema_two_topology_gets_at_most_three_repairs(self):
         class RepairStrategist:
             def __init__(self):
@@ -319,7 +790,510 @@ class MissionEngineTests(unittest.TestCase):
                 256,
             ),
         )
+
         self.assertEqual(planned.site_context, {"blockers": []})
+
+    def test_planning_snapshot_recenters_on_live_material_sources(self):
+        class SurveyBridge(FakeMissionBridge):
+            def __init__(self):
+                super().__init__()
+                self.survey = None
+
+            def inputs(self, force, surface, player_index):
+                return [
+                    InputEndpoint(
+                        "iron-bank",
+                        "iron-plate",
+                        120,
+                        101,
+                        Position(-120, -192),
+                        Direction.EAST,
+                        force,
+                        surface,
+                        player_index,
+                    )
+                ]
+
+            def site_context(self, surface, force, center, radius):
+                self.survey = (surface, force, center, radius)
+                return {
+                    "center": center,
+                    "radius": radius,
+                    "blockers": [],
+                }
+
+        bridge = SurveyBridge()
+        spec = MissionSpec(
+            "source-survey",
+            "Build gears.",
+            "Gear production",
+            1,
+            "player",
+            constraints={"planning_center": {"x": 0, "y": -512}},
+        )
+        stage = MissionStage(
+            "gear-stage",
+            spec.id,
+            1,
+            "construction",
+            "Produce gears.",
+            verification={
+                "domain": "solid-assembly",
+                "target_item": "iron-gear-wheel",
+                "target_rate_per_minute": 60,
+            },
+        )
+        mission = MissionState(
+            spec,
+            MissionEnvelope(
+                spec.id,
+                1,
+                "player",
+                ("nauvis",),
+                (
+                    {
+                        "id": "large-zone",
+                        "surface": "nauvis",
+                        "left_top_x": -1024,
+                        "left_top_y": -2560,
+                        "right_bottom_x": 1024,
+                        "right_bottom_y": 512,
+                    },
+                ),
+            ),
+            (stage,),
+        )
+        sketch = PlanSketch(
+            "gear-sketch",
+            spec.id,
+            stage.id,
+            stage.objective,
+            surfaces=("nauvis",),
+            strategy_preferences={
+                "domain": "solid-assembly",
+                "target_item": "iron-gear-wheel",
+                "target_rate_per_minute": 60,
+            },
+        )
+        catalog = PrototypeCatalog.from_dict(
+            {
+                "recipes": [
+                    {
+                        "name": "iron-gear-wheel",
+                        "energy": 0.5,
+                        "categories": ["crafting"],
+                        "ingredients": [
+                            {"name": "iron-plate", "amount": 2},
+                        ],
+                        "products": [
+                            {"name": "iron-gear-wheel", "amount": 1},
+                        ],
+                    }
+                ],
+                "machines": [
+                    {
+                        "name": "assembling-machine-2",
+                        "item": "assembling-machine-2",
+                        "crafting_speed": 0.75,
+                        "categories": ["crafting"],
+                    }
+                ],
+            }
+        )
+
+        MissionEngine(bridge=bridge)._planning_snapshot(
+            mission,
+            sketch=sketch,
+            catalog=catalog,
+        )
+
+        self.assertEqual(
+            bridge.survey,
+            (
+                "nauvis",
+                "player",
+                {"x": -64, "y": -192},
+                256,
+            ),
+        )
+
+        legacy_mission = replace(
+            mission,
+            spec=replace(
+                spec,
+                constraints={
+                    **spec.constraints,
+                    "mission_kind": "legacy_catalog_campaign",
+                },
+            ),
+        )
+        MissionEngine(bridge=bridge)._planning_snapshot(
+            legacy_mission,
+            sketch=sketch,
+            catalog=catalog,
+        )
+
+        self.assertEqual(
+            bridge.survey,
+            (
+                "nauvis",
+                "player",
+                {"x": 224, "y": -544},
+                384,
+            ),
+        )
+
+    def test_legacy_mining_snapshot_includes_collector_routing_margin(self):
+        class SurveyBridge(FakeMissionBridge):
+            def __init__(self):
+                super().__init__()
+                self.survey = None
+
+            def inputs(self, force, surface, player_index):
+                return []
+
+            def site_context(self, surface, force, center, radius):
+                self.survey = (surface, force, center, radius)
+                return {"center": center, "radius": radius, "blockers": []}
+
+        bridge = SurveyBridge()
+        spec = MissionSpec(
+            "mining-survey",
+            "Expand mining.",
+            "Mining",
+            1,
+            "player",
+            constraints={
+                "planning_center": {"x": 0, "y": -512},
+                "mission_kind": "legacy_catalog_campaign",
+            },
+        )
+        stage = MissionStage(
+            "capacity-mining",
+            spec.id,
+            1,
+            "construction",
+            "Expand mining.",
+            verification={
+                "domain": "mining",
+                "output_rates": {"iron-ore": 3300},
+            },
+        )
+        mission = MissionState(
+            spec,
+            MissionEnvelope(
+                spec.id,
+                1,
+                "player",
+                ("nauvis",),
+                (
+                    {
+                        "id": "large-zone",
+                        "surface": "nauvis",
+                        "left_top_x": -1024,
+                        "left_top_y": -2560,
+                        "right_bottom_x": 1024,
+                        "right_bottom_y": 512,
+                    },
+                ),
+            ),
+            (stage,),
+        )
+        sketch = PlanSketch(
+            "mining-sketch",
+            spec.id,
+            stage.id,
+            stage.objective,
+            surfaces=("nauvis",),
+            strategy_preferences={"domain": "mining"},
+        )
+
+        MissionEngine(bridge=bridge)._planning_snapshot(
+            mission,
+            sketch=sketch,
+            catalog=PrototypeCatalog.from_dict({}),
+        )
+
+        self.assertEqual(
+            bridge.survey,
+            (
+                "nauvis",
+                "player",
+                {"x": 0.0, "y": -512.0},
+                384,
+            ),
+        )
+
+    def test_legacy_rail_snapshot_surveys_the_reserved_remote_window(self):
+        class SurveyBridge(FakeMissionBridge):
+            def __init__(self):
+                super().__init__()
+                self.survey = None
+
+            def inputs(self, force, surface, player_index):
+                return []
+
+            def site_context(self, surface, force, center, radius):
+                self.survey = (surface, force, center, radius)
+                return {"center": center, "radius": radius, "blockers": []}
+
+        bridge = SurveyBridge()
+        spec = MissionSpec(
+            "rail-survey",
+            "Establish remote ore rail service.",
+            "Remote rail",
+            1,
+            "player",
+            constraints={
+                "planning_center": {"x": 0, "y": -512},
+                "mission_kind": "legacy_catalog_campaign",
+            },
+        )
+        stage = MissionStage(
+            "remote-rail",
+            spec.id,
+            1,
+            "construction",
+            "Build remote rail.",
+            verification={
+                "domain": "rail-deliveries",
+                "output_rates": {
+                    "copper-ore": 3825,
+                    "iron-ore": 4600,
+                },
+            },
+        )
+        mission = MissionState(
+            spec,
+            MissionEnvelope(
+                spec.id,
+                1,
+                "player",
+                ("nauvis",),
+                (
+                    {
+                        "id": "large-zone",
+                        "surface": "nauvis",
+                        "left_top_x": -1024,
+                        "left_top_y": -2560,
+                        "right_bottom_x": 1024,
+                        "right_bottom_y": 512,
+                    },
+                ),
+            ),
+            (stage,),
+        )
+        sketch = PlanSketch(
+            "rail-sketch",
+            spec.id,
+            stage.id,
+            stage.objective,
+            surfaces=("nauvis",),
+            strategy_preferences={"domain": "rail-deliveries"},
+        )
+
+        MissionEngine(bridge=bridge)._planning_snapshot(
+            mission,
+            sketch=sketch,
+            catalog=PrototypeCatalog.from_dict({}),
+        )
+
+        self.assertEqual(
+            bridge.survey,
+            (
+                "nauvis",
+                "player",
+                {"x": 0.0, "y": -768.0},
+                384,
+            ),
+        )
+
+    def test_legacy_smelting_snapshot_includes_factory_routing_margin(self):
+        class SurveyBridge(FakeMissionBridge):
+            def __init__(self):
+                super().__init__()
+                self.survey = None
+
+            def inputs(self, force, surface, player_index):
+                return []
+
+            def site_context(self, surface, force, center, radius):
+                self.survey = (surface, force, center, radius)
+                return {"center": center, "radius": radius, "blockers": []}
+
+        bridge = SurveyBridge()
+        spec = MissionSpec(
+            "smelting-survey",
+            "Expand smelting.",
+            "Smelting",
+            1,
+            "player",
+            constraints={
+                "planning_center": {"x": 0, "y": -512},
+                "mission_kind": "legacy_catalog_campaign",
+            },
+        )
+        stage = MissionStage(
+            "capacity-smelting",
+            spec.id,
+            1,
+            "construction",
+            "Expand smelting.",
+            verification={
+                "domain": "smelting",
+                "output_rates": {"iron-plate": 3300},
+            },
+        )
+        mission = MissionState(
+            spec,
+            MissionEnvelope(
+                spec.id,
+                1,
+                "player",
+                ("nauvis",),
+                (
+                    {
+                        "id": "large-zone",
+                        "surface": "nauvis",
+                        "left_top_x": -1024,
+                        "left_top_y": -2560,
+                        "right_bottom_x": 1024,
+                        "right_bottom_y": 512,
+                    },
+                ),
+            ),
+            (stage,),
+        )
+        sketch = PlanSketch(
+            "smelting-sketch",
+            spec.id,
+            stage.id,
+            stage.objective,
+            surfaces=("nauvis",),
+            strategy_preferences={"domain": "smelting"},
+        )
+
+        MissionEngine(bridge=bridge)._planning_snapshot(
+            mission,
+            sketch=sketch,
+            catalog=PrototypeCatalog.from_dict({}),
+        )
+
+        self.assertEqual(
+            bridge.survey,
+            (
+                "nauvis",
+                "player",
+                {"x": 0.0, "y": -512.0},
+                384,
+            ),
+        )
+
+    def test_planning_snapshot_recenters_science_labs_on_pack_outputs(self):
+        class SurveyBridge(FakeMissionBridge):
+            def __init__(self):
+                super().__init__()
+                self.survey = None
+
+            def inputs(self, force, surface, player_index):
+                return [
+                    InputEndpoint(
+                        "automation-bank",
+                        "automation-science-pack",
+                        60,
+                        101,
+                        Position(320, -640),
+                        Direction.NORTH,
+                        force,
+                        surface,
+                        player_index,
+                        available_rate_per_minute=0,
+                    ),
+                    InputEndpoint(
+                        "logistic-bank",
+                        "logistic-science-pack",
+                        60,
+                        102,
+                        Position(96, -960),
+                        Direction.NORTH,
+                        force,
+                        surface,
+                        player_index,
+                    )
+                ]
+
+            def site_context(self, surface, force, center, radius):
+                self.survey = (surface, force, center, radius)
+                return {"center": center, "radius": radius, "blockers": []}
+
+        bridge = SurveyBridge()
+        spec = MissionSpec(
+            "science-source-survey",
+            "Run research.",
+            "Science labs",
+            1,
+            "player",
+            constraints={
+                "planning_center": {"x": 0, "y": -512},
+                "mission_kind": "legacy_catalog_campaign",
+            },
+        )
+        stage = MissionStage(
+            "science-labs",
+            spec.id,
+            1,
+            "construction",
+            "Feed automation science to labs.",
+            verification={
+                "domain": "science-labs",
+                "science_items": (
+                    "automation-science-pack",
+                    "logistic-science-pack",
+                ),
+            },
+        )
+        mission = MissionState(
+            spec,
+            MissionEnvelope(
+                spec.id,
+                1,
+                "player",
+                ("nauvis",),
+                (
+                    {
+                        "id": "large-zone",
+                        "surface": "nauvis",
+                        "left_top_x": -1024,
+                        "left_top_y": -2560,
+                        "right_bottom_x": 1024,
+                        "right_bottom_y": 512,
+                    },
+                ),
+            ),
+            (stage,),
+        )
+        sketch = RuleBasedMissionStrategist().plan_sketch(
+            mission,
+            stage,
+            capability(),
+            (),
+        )
+
+        MissionEngine(bridge=bridge)._planning_snapshot(
+            mission,
+            sketch=sketch,
+            catalog=PrototypeCatalog.from_dict({}),
+        )
+
+        self.assertEqual(
+            bridge.survey,
+            (
+                "nauvis",
+                "player",
+                {"x": 448, "y": -992},
+                384,
+            ),
+        )
 
     def test_strategy_reconsideration_requires_material_improvement_threshold(self):
         previous = StrategyCandidate(
@@ -520,10 +1494,40 @@ class MissionEngineTests(unittest.TestCase):
                 "register_supply"
             ]
         )
+        self.assertFalse(
+            by_id["stage-036-transport-belt-supply"].verification.get(
+                "batch_production",
+                False,
+            )
+        )
+        self.assertFalse(
+            by_id["stage-037-inserter-supply"].verification.get(
+                "batch_production",
+                False,
+            )
+        )
+        self.assertTrue(
+            by_id["stage-044-lab-supply"].verification[
+                "register_supply"
+            ]
+        )
+        self.assertTrue(
+            by_id["stage-039-stone-furnace-supply"].verification[
+                "register_supply"
+            ]
+        )
+        self.assertEqual(
+            by_id["stage-039-stone-furnace-supply"].verification["target_item"],
+            "stone-furnace",
+        )
+        self.assertEqual(
+            by_id["stage-040-automation-science"].dependencies,
+            ("stage-039-stone-furnace-supply",),
+        )
         self.assertEqual(
             by_id["stage-030-mining"].verification["output_rates"],
             {
-                "iron-ore": 600.0,
+                "iron-ore": 720.0,
                 "copper-ore": 240.0,
                 "coal": 120.0,
                 "stone": 60.0,
@@ -532,7 +1536,7 @@ class MissionEngineTests(unittest.TestCase):
         self.assertEqual(
             by_id["stage-035-smelting"].verification["output_rates"],
             {
-                "iron-plate": 600.0,
+                "iron-plate": 720.0,
                 "copper-plate": 240.0,
             },
         )
@@ -559,27 +1563,106 @@ class MissionEngineTests(unittest.TestCase):
             (
                 TechnologySpec("logistic-science-pack", False, True),
                 TechnologySpec("chemical-science-pack", False, True),
+                TechnologySpec(
+                    "electric-energy-distribution-1",
+                    False,
+                    True,
+                ),
                 TechnologySpec("rocket-silo", False, True),
             ),
             {"items": [{"name": "transport-belt"}]},
         )
         by_id = {stage.id: stage for stage in mission.stages}
+        self.assertTrue(
+            by_id[
+                "stage-051-electric-mining-drill-supply"
+            ].verification["register_supply"]
+        )
+        self.assertTrue(
+            by_id[
+                "stage-057-assembling-machine-1-supply"
+            ].verification["register_supply"]
+        )
         self.assertEqual(
-            by_id["stage-080-chemical-precursors"].verification["domain"],
+            by_id["stage-068-research-electric-distribution"].dependencies,
+            ("stage-065-logistic-science-pack-labs",),
+        )
+        self.assertEqual(
+            by_id["stage-071-oil-bootstrap-steel"].verification[
+                "output_rates"
+            ],
+            {"steel-plate": 30.0},
+        )
+        self.assertTrue(
+            by_id["stage-072-pumpjack-supply"].verification[
+                "register_supply"
+            ]
+        )
+        self.assertEqual(
+            by_id["stage-073-trigger-oil-processing"].dependencies,
+            ("stage-072-pumpjack-supply",),
+        )
+        self.assertEqual(
+            by_id["stage-074-research-chemical-science-pack"].dependencies,
+            ("stage-073-trigger-oil-processing",),
+        )
+        self.assertTrue(
+            by_id["stage-074-assembling-machine-2-supply"].verification[
+                "register_supply"
+            ]
+        )
+        self.assertEqual(
+            by_id["stage-074-assembling-machine-2-supply"].dependencies,
+            ("stage-074-research-chemical-science-pack",),
+        )
+        for stage_id in (
+            "stage-078-medium-electric-pole-supply",
+            "stage-079-steel-chest-supply",
+            "stage-081-oil-refinery-supply",
+            "stage-082-chemical-plant-supply",
+            "stage-083-pipe-supply",
+        ):
+            self.assertTrue(
+                by_id[stage_id].verification["register_supply"],
+                stage_id,
+            )
+        self.assertEqual(
+            by_id["stage-086-chemical-precursors"].verification["domain"],
             "fluids-chemistry",
         )
         self.assertEqual(
-            by_id["stage-080-chemical-precursors"].verification["output_rates"],
+            by_id["stage-086-chemical-precursors"].verification["output_rates"],
             {"plastic-bar": 180.0, "sulfur": 30.0},
         )
         self.assertEqual(
             by_id["stage-052-capacity-mining"].verification["output_rates"],
             {
-                "iron-ore": 1230.0,
+                "iron-ore": 2700.0,
                 "copper-ore": 1080.0,
                 "coal": 600.0,
                 "stone": 300.0,
             },
+        )
+        self.assertEqual(
+            by_id["stage-056-capacity-smelting"].verification["output_rates"],
+            {
+                "iron-plate": 2700.0,
+                "copper-plate": 900.0,
+            },
+        )
+        self.assertEqual(
+            by_id["stage-056-capacity-smelting"].dependencies,
+            ("stage-052-capacity-mining",),
+        )
+        self.assertEqual(
+            by_id["stage-051-electric-mining-drill-supply"].dependencies,
+            ("stage-056-capacity-smelting",),
+        )
+        self.assertEqual(
+            by_id["stage-057-rail-bootstrap-steel"].verification[
+                "output_rates"
+            ],
+            {"steel-plate": 150.0},
         )
         self.assertEqual(
             by_id[
@@ -589,22 +1672,22 @@ class MissionEngineTests(unittest.TestCase):
         )
         self.assertEqual(
             by_id["stage-077-electronic-circuit"].dependencies,
-            ("stage-076-campaign-plate-capacity",),
+            ("stage-075-chemical-smelting",),
         )
         self.assertEqual(
-            by_id["stage-081-advanced-circuit"].dependencies,
-            ("stage-080-chemical-precursors",),
+            by_id["stage-087-advanced-circuit"].dependencies,
+            ("stage-086-chemical-precursors",),
         )
         self.assertEqual(
-            by_id["stage-082-chemical-science-pack"].verification["domain"],
+            by_id["stage-088-chemical-science-pack"].verification["domain"],
             "solid-assembly",
         )
         self.assertEqual(
-            by_id["stage-082-chemical-science-pack"].dependencies,
-            ("stage-081-advanced-circuit",),
+            by_id["stage-088-chemical-science-pack"].dependencies,
+            ("stage-087-advanced-circuit",),
         )
         self.assertEqual(
-            by_id["stage-082-chemical-science-pack"].verification[
+            by_id["stage-088-chemical-science-pack"].verification[
                 "target_rate_per_minute"
             ],
             15.0,
@@ -783,6 +1866,303 @@ class MissionEngineTests(unittest.TestCase):
             {"assembling-machine-2": 1},
         )
 
+    def test_solid_adapter_stays_inside_the_observed_site_context(self):
+        class CapturingPlanner(StubProceduralPlanner):
+            goal = None
+
+            def plan(self, goal, world, catalog=None):
+                self.goal = goal
+                return super().plan(goal, world, catalog)
+
+        spec = MissionSpec(
+            "bounded-solid",
+            "Build science.",
+            "Science",
+            1,
+            "player",
+        )
+        envelope = MissionEnvelope(
+            spec.id,
+            1,
+            "player",
+            ("nauvis",),
+            (
+                {
+                    "id": "large-zone",
+                    "surface": "nauvis",
+                    "left_top_x": -1024,
+                    "left_top_y": -2560,
+                    "right_bottom_x": 1024,
+                    "right_bottom_y": 512,
+                },
+            ),
+        )
+        stage = MissionStage(
+            "science",
+            spec.id,
+            1,
+            "construction",
+            "Build automation science.",
+            verification={
+                "domain": "solid-assembly",
+                "target_item": "automation-science-pack",
+                "target_rate_per_minute": 60,
+            },
+        )
+        mission = MissionState(spec, envelope, (stage,))
+        sketch = RuleBasedMissionStrategist().plan_sketch(
+            mission,
+            stage,
+            capability(),
+            (),
+        )
+        planner = CapturingPlanner()
+        bounded_snapshot = replace(
+            snapshot(),
+            site_context={
+                "center": {"x": 0, "y": -512},
+                "radius": 256,
+                "blockers": [],
+            },
+        )
+
+        SolidAssemblyCapabilityPlanner(
+            mission,
+            stage,
+            bounded_snapshot,
+            PrototypeCatalog.from_dict(None),
+            planner,
+        ).compile(sketch, capability())
+
+        self.assertEqual(
+            planner.goal.constraints["construction_bounds"],
+            {
+                "left_top_x": -256,
+                "left_top_y": -768,
+                "right_bottom_x": 256,
+                "right_bottom_y": -256,
+            },
+        )
+
+    def test_machine_supply_bootstraps_with_the_previous_assembler(self):
+        class CapturingPlanner(StubProceduralPlanner):
+            compiled_catalog = None
+
+            def plan(self, goal, world, catalog=None):
+                self.compiled_catalog = catalog
+                return super().plan(goal, world, catalog)
+
+        spec = MissionSpec(
+            "mission-machine-supply",
+            "Replenish assembling machines.",
+            "Machine supply",
+            1,
+            "player",
+        )
+        envelope = MissionEnvelope(
+            spec.id,
+            1,
+            "player",
+            ("nauvis",),
+            (
+                {
+                    "id": "zone",
+                    "surface": "nauvis",
+                    "left_top_x": -32,
+                    "left_top_y": -32,
+                    "right_bottom_x": 64,
+                    "right_bottom_y": 64,
+                },
+            ),
+        )
+        stage = MissionStage(
+            "assembling-machine-2-supply",
+            spec.id,
+            1,
+            "construction",
+            "Replenish assembling machine 2 units.",
+            verification={
+                "domain": "solid-assembly",
+                "target_item": "assembling-machine-2",
+                "target_rate_per_minute": 6,
+                "register_supply": True,
+            },
+        )
+        catalog = PrototypeCatalog.from_dict(
+            {
+                "machines": [
+                    {
+                        "name": "assembling-machine-1",
+                        "item": "assembling-machine-1",
+                        "crafting_speed": 0.5,
+                        "categories": ["crafting"],
+                        "available": True,
+                    },
+                    {
+                        "name": "assembling-machine-2",
+                        "item": "assembling-machine-2",
+                        "crafting_speed": 0.75,
+                        "categories": ["crafting"],
+                        "available": True,
+                    },
+                ]
+            }
+        )
+        planner = CapturingPlanner()
+        adapter = SolidAssemblyCapabilityPlanner(
+            MissionState(spec, envelope, (stage,)),
+            stage,
+            snapshot(),
+            catalog,
+            planner,
+        )
+        adapter._compile_goal(
+            GoalSpec(
+                "machine-supply",
+                stage.objective,
+                stage.objective,
+                1,
+                "player",
+                "nauvis",
+                target_item="assembling-machine-2",
+                target_rate=6,
+            )
+        )
+
+        self.assertTrue(
+            planner.compiled_catalog.machines[
+                "assembling-machine-1"
+            ].available
+        )
+        self.assertFalse(
+            planner.compiled_catalog.machines[
+                "assembling-machine-2"
+            ].available
+        )
+        self.assertTrue(catalog.machines["assembling-machine-2"].available)
+
+    def test_solid_adapter_falls_back_to_a_stocked_machine_tier(self):
+        class StockSelectingPlanner:
+            compiled_machines = []
+
+            def plan(self, goal, world, catalog=None):
+                machine = max(
+                    (
+                        value
+                        for value in catalog.machines.values()
+                        if value.available
+                    ),
+                    key=lambda value: (value.crafting_speed, value.name),
+                )
+                self.compiled_machines.append(machine.name)
+                required = 8 if machine.name == "assembling-machine-2" else 13
+                return PlanRevision(
+                    "stock-aware-plan",
+                    1,
+                    goal,
+                    goal.title,
+                    "Compiled with stocked machinery.",
+                    (),
+                    required_items={machine.item: required},
+                )
+
+        spec = MissionSpec(
+            "mission-stocked-machine",
+            "Build logistic science.",
+            "Stock-aware machines",
+            1,
+            "player",
+        )
+        envelope = MissionEnvelope(
+            spec.id,
+            1,
+            "player",
+            ("nauvis",),
+            (
+                {
+                    "id": "zone",
+                    "surface": "nauvis",
+                    "left_top_x": -32,
+                    "left_top_y": -32,
+                    "right_bottom_x": 64,
+                    "right_bottom_y": 64,
+                },
+            ),
+        )
+        stage = MissionStage(
+            "logistic-science",
+            spec.id,
+            1,
+            "construction",
+            "Build logistic science.",
+            verification={
+                "domain": "solid-assembly",
+                "target_item": "logistic-science-pack",
+                "target_rate_per_minute": 60,
+            },
+        )
+        catalog = PrototypeCatalog.from_dict(
+            {
+                "machines": [
+                    {
+                        "name": "assembling-machine-1",
+                        "item": "assembling-machine-1",
+                        "crafting_speed": 0.5,
+                        "categories": ["crafting"],
+                        "available": True,
+                    },
+                    {
+                        "name": "assembling-machine-2",
+                        "item": "assembling-machine-2",
+                        "crafting_speed": 0.75,
+                        "categories": ["crafting"],
+                        "available": True,
+                    },
+                ]
+            }
+        )
+        planner = StockSelectingPlanner()
+        stocked_snapshot = replace(
+            snapshot(),
+            supply_chests={
+                "player": [
+                    {
+                        "surface": "nauvis",
+                        "inventory": {
+                            "assembling-machine-1": 40,
+                            "assembling-machine-2": 6,
+                        },
+                    }
+                ]
+            },
+        )
+
+        plan = SolidAssemblyCapabilityPlanner(
+            MissionState(spec, envelope, (stage,)),
+            stage,
+            stocked_snapshot,
+            catalog,
+            planner,
+        )._compile_goal(
+            GoalSpec(
+                "stock-aware-goal",
+                stage.objective,
+                stage.objective,
+                1,
+                "player",
+                "nauvis",
+                target_item="logistic-science-pack",
+                target_rate=60,
+            )
+        )
+
+        self.assertEqual(
+            planner.compiled_machines,
+            ["assembling-machine-2", "assembling-machine-1"],
+        )
+        self.assertEqual(plan.required_items, {"assembling-machine-1": 13})
+        self.assertTrue(catalog.machines["assembling-machine-2"].available)
+
     def test_batch_supply_is_not_registered_as_continuous_production(self):
         spec = MissionSpec(
             "mission-batch-supply",
@@ -819,6 +2199,7 @@ class MissionEngineTests(unittest.TestCase):
                 "target_rate_per_minute": 120,
                 "register_supply": True,
                 "batch_production": True,
+                "minimum_supply_count": 1000,
             },
         )
         mission = MissionState(spec, envelope, (stage,))
@@ -908,6 +2289,189 @@ class MissionEngineTests(unittest.TestCase):
             plan.verification.contracts[
                 "pause_and_release_inputs_on_complete"
             ]
+        )
+        self.assertEqual(
+            plan.verification.contracts["supply_item"],
+            "transport-belt",
+        )
+        self.assertEqual(
+            plan.verification.contracts["minimum_supply_count"],
+            1000,
+        )
+        self.assertGreater(plan.verification.deadline_ticks, 21600)
+
+        continuous_stage = replace(
+            stage,
+            verification={
+                **stage.verification,
+                "batch_production": False,
+            },
+        )
+        continuous = SolidAssemblyCapabilityPlanner(
+            replace(mission, stages=(continuous_stage,)),
+            continuous_stage,
+            snapshot(),
+            catalog,
+            StubProceduralPlanner(),
+        )._register_output_contracts(
+            base,
+            "transport-belt",
+            120,
+        )
+        self.assertTrue(
+            any(action.type == "register_input" for action in continuous.actions)
+        )
+        self.assertFalse(
+            continuous.verification.contracts[
+                "pause_and_release_inputs_on_complete"
+            ]
+        )
+        self.assertEqual(
+            continuous.verification.contracts["minimum_supply_count"],
+            1000,
+        )
+
+    def test_solid_output_registration_reserves_an_extraction_corridor(self):
+        spec = MissionSpec(
+            "mission-output-egress",
+            "Build circuits.",
+            "Circuit output",
+            1,
+            "player",
+        )
+        envelope = MissionEnvelope(
+            spec.id,
+            1,
+            "player",
+            ("nauvis",),
+            (
+                {
+                    "id": "zone",
+                    "surface": "nauvis",
+                    "left_top_x": -32,
+                    "left_top_y": -32,
+                    "right_bottom_x": 64,
+                    "right_bottom_y": 64,
+                },
+            ),
+        )
+        stage = MissionStage(
+            "circuits",
+            spec.id,
+            1,
+            "construction",
+            "Build circuits.",
+            verification={
+                "domain": "solid-assembly",
+                "target_item": "electronic-circuit",
+                "target_rate_per_minute": 60,
+            },
+        )
+        mission = MissionState(spec, envelope, (stage,))
+        catalog = PrototypeCatalog.from_dict(
+            {
+                "items": [
+                    {"name": "fast-inserter", "stack_size": 50},
+                    {"name": "steel-chest", "stack_size": 50},
+                ],
+                "entities": [
+                    {
+                        "name": "fast-inserter",
+                        "item": "fast-inserter",
+                        "type": "inserter",
+                    },
+                    {
+                        "name": "steel-chest",
+                        "item": "steel-chest",
+                        "type": "container",
+                    },
+                ],
+            }
+        )
+        output_inserter = PlanAction(
+            "output-inserter",
+            "build",
+            "Build output inserter.",
+            {
+                "entity": "fast-inserter",
+                "item": "fast-inserter",
+                "position": {"x": 19.5, "y": 0.5},
+                "block_id": "block-circuits",
+            },
+        )
+        chest = PlanAction(
+            "output-chest",
+            "build",
+            "Build output chest.",
+            {
+                "entity": "steel-chest",
+                "item": "steel-chest",
+                "position": {"x": 20.5, "y": 0.5},
+                "block_id": "block-circuits",
+            },
+            depends_on=(output_inserter.id,),
+        )
+        base = PlanRevision(
+            "output-egress-plan",
+            1,
+            GoalSpec(
+                "output-egress-goal",
+                stage.objective,
+                stage.objective,
+                1,
+                "player",
+                "nauvis",
+                target_item="electronic-circuit",
+                target_rate=60,
+            ),
+            "Circuit output",
+            "Build a circuit output.",
+            (output_inserter, chest),
+            production_blocks=(
+                ProductionBlock(
+                    "block-circuits",
+                    "electronic-circuit",
+                    "assembling-machine-2",
+                    1,
+                    0,
+                    Position(16.5, 0.5),
+                    {"iron-plate": 60},
+                    {"electronic-circuit": 60},
+                    (),
+                    (output_inserter.id, chest.id),
+                    {
+                        "left_top_x": 16,
+                        "left_top_y": -2,
+                        "right_bottom_x": 21,
+                        "right_bottom_y": 2,
+                    },
+                ),
+            ),
+        )
+
+        plan = SolidAssemblyCapabilityPlanner(
+            mission,
+            stage,
+            snapshot(),
+            catalog,
+            StubProceduralPlanner(),
+        )._register_output_contracts(
+            base,
+            "electronic-circuit",
+            60,
+        )
+
+        register = next(
+            action for action in plan.actions if action.type == "register_input"
+        )
+        self.assertEqual(register.payload["egress_direction"], Direction.EAST)
+        self.assertEqual(
+            register.payload["egress_inserter_position"],
+            {"x": 21.5, "y": 0.5},
+        )
+        self.assertEqual(
+            register.payload["egress_belt_position"],
+            {"x": 22.5, "y": 0.5},
         )
 
     def test_advanced_assembly_reports_an_unresolved_fluid_boundary(self):
@@ -1128,6 +2692,19 @@ class MissionEngineTests(unittest.TestCase):
         mining_snapshot = WorldSnapshot(
             10,
             [PlayerSnapshot(1, "ted", "player", "nauvis", Position(0, 0))],
+            input_endpoints=[
+                {
+                    "id": "existing-iron-output",
+                    "item": "iron-ore",
+                    "rate_per_minute": 30,
+                    "unit_number": 9001,
+                    "position": {"x": -48.5, "y": -48.5},
+                    "direction": Direction.EAST,
+                    "force": "player",
+                    "surface": "nauvis",
+                    "owner_player": 1,
+                }
+            ],
             site_context={
                 "resource_samples_by_name": {
                     "iron-ore": [
@@ -1139,6 +2716,9 @@ class MissionEngineTests(unittest.TestCase):
                     "copper-ore": [
                         {"position": {"x": 24.5, "y": 16.5}},
                         {"position": {"x": 28.5, "y": 16.5}},
+                    ],
+                    "uranium-ore": [
+                        {"position": {"x": 28.5, "y": -1.5}},
                     ],
                 },
                 "power_poles": [
@@ -1190,6 +2770,14 @@ class MissionEngineTests(unittest.TestCase):
         self.assertTrue(supported, reasons)
         plan = planner.compile(sketch, mining_capability)
         self.assertEqual(len(plan.work_packages), 2)
+        package_action_counts = [
+            len(package.action_ids)
+            for package in plan.work_packages
+        ]
+        self.assertLess(
+            max(package_action_counts),
+            len(plan.actions) * 0.75,
+        )
         self.assertNotIn(
             {"x": 24.5, "y": 0.5},
             [
@@ -1198,9 +2786,21 @@ class MissionEngineTests(unittest.TestCase):
                 if action.payload.get("entity") == "electric-mining-drill"
             ],
         )
+        self.assertNotIn(
+            {"x": 28.5, "y": 0.5},
+            [
+                action.payload["position"]
+                for action in plan.actions
+                if action.payload.get("entity") == "electric-mining-drill"
+            ],
+        )
         self.assertEqual(
             len([action for action in plan.actions if action.type == "register_input"]),
-            3,
+            2,
+        )
+        self.assertEqual(
+            plan.required_items["electric-mining-drill"],
+            2,
         )
         self.assertTrue(
             all(
@@ -1209,6 +2809,19 @@ class MissionEngineTests(unittest.TestCase):
                 if action.type == "register_input"
             )
         )
+        actions_by_id = {
+            action.id: action
+            for action in plan.actions
+        }
+        for action in plan.actions:
+            if action.payload.get("entity") != "electric-mining-drill":
+                continue
+            self.assertEqual(len(action.depends_on), 1)
+            self.assertEqual(
+                actions_by_id[action.depends_on[0]].payload.get("entity"),
+                "transport-belt",
+            )
+        self.assertEqual(plan.required_items["steel-chest"], 2)
         build_tiles = {
             (
                 math.floor(
@@ -1242,13 +2855,610 @@ class MissionEngineTests(unittest.TestCase):
                     (math.floor(position.x), math.floor(position.y)),
                     build_tiles,
                 )
+            endpoint = Position.from_dict(action.payload["position"])
+            direction = action.payload["egress_direction"]
+            offset_x, offset_y = {
+                Direction.NORTH: (0, -1),
+                Direction.EAST: (1, 0),
+                Direction.SOUTH: (0, 1),
+                Direction.WEST: (-1, 0),
+            }[direction]
+            for distance in range(1, 17):
+                self.assertNotIn(
+                    (
+                        math.floor(endpoint.x + offset_x * distance),
+                        math.floor(endpoint.y + offset_y * distance),
+                    ),
+                    build_tiles,
+                )
         self.assertEqual(plan.verification.domain, "mining-outputs")
         self.assertEqual(
             {
                 target.item: target.minimum_rate_per_minute
                 for target in plan.verification.targets
             },
-            {"copper-ore": 27, "iron-ore": 54},
+            {"copper-ore": 27, "iron-ore": 27},
+        )
+        self.assertEqual(
+            plan.verification.contracts["aggregate_rates"],
+            {"copper-ore": 30, "iron-ore": 60},
+        )
+
+    def test_campaign_mining_uses_measured_safe_transfer_buffers(self):
+        outputs = {
+            "iron-ore": 1200,
+            "copper-ore": 240,
+            "coal": 120,
+            "stone": 60,
+        }
+        capability = CapabilitySnapshot.create(
+            "player",
+            10,
+            entities=[
+                "electric-mining-drill",
+                "steel-chest",
+                "transport-belt",
+                "inserter",
+                "fast-inserter",
+                "medium-electric-pole",
+            ],
+            surfaces=["nauvis"],
+        )
+        spec = MissionSpec(
+            "mission-compact-mining",
+            "Mine campaign inputs.",
+            "Compact mining",
+            1,
+            "player",
+            constraints={"planning_center": {"x": 0, "y": -96}},
+        )
+        envelope = MissionEnvelope(
+            spec.id,
+            1,
+            "player",
+            ("nauvis",),
+            (
+                {
+                    "id": "zone",
+                    "surface": "nauvis",
+                    "left_top_x": -128,
+                    "left_top_y": -128,
+                    "right_bottom_x": 256,
+                    "right_bottom_y": 256,
+                },
+            ),
+            material_budget={
+                "electric-mining-drill": 100,
+                "steel-chest": 100,
+                "transport-belt": 1000,
+                "inserter": 100,
+                "fast-inserter": 100,
+                "medium-electric-pole": 500,
+            },
+            power_budget_kw=10000,
+            area_budget_tiles=200000,
+        )
+        stage = MissionStage(
+            "compact-mining",
+            spec.id,
+            1,
+            "construction",
+            "Mine campaign inputs.",
+            verification={
+                "domain": "mining",
+                "output_rates": outputs,
+            },
+        )
+
+        def samples(
+            center_x: float,
+            center_y: float,
+            columns: int,
+            rows: int,
+        ):
+            return [
+                {
+                    "position": {
+                        "x": (
+                            center_x
+                            - (columns - 1) * 2.5
+                            + column * 5
+                        ),
+                        "y": (
+                            center_y
+                            - (rows - 1) * 2.5
+                            + row * 5
+                        ),
+                    }
+                }
+                for row in range(rows)
+                for column in range(columns)
+            ]
+
+        snapshot = WorldSnapshot(
+            10,
+            [PlayerSnapshot(1, "ted", "player", "nauvis", Position(0, 0))],
+            site_context={
+                "resource_samples_by_name": {
+                    "iron-ore": samples(0, 0, 10, 4),
+                    "copper-ore": samples(80, 60, 8, 3),
+                    "coal": samples(140, 120, 6, 3),
+                    "stone": samples(190, 170, 4, 2),
+                },
+                "power_poles": [
+                    {
+                        "name": "medium-electric-pole",
+                        "position": {"x": 0.5, "y": -96.5},
+                        "electric_network_id": 2,
+                    },
+                    {
+                        "name": "medium-electric-pole",
+                        "position": {"x": 80.5, "y": 60.5},
+                        "electric_network_id": 99,
+                    },
+                ],
+                "power_producers": [
+                    {
+                        "name": "electric-energy-interface",
+                        "position": {"x": 0, "y": -96},
+                        "electric_network_id": 2,
+                    },
+                ],
+                "blockers": [],
+                "water_rows": [
+                    {
+                        "y": y,
+                        "start_x": 40,
+                        "end_x": 45,
+                    }
+                    for y in range(-20, 41)
+                ],
+                "water_coverage_complete": True,
+            },
+        )
+        catalog = PrototypeCatalog.from_dict(
+            {
+                "items": [
+                    {"name": name, "stack_size": 50}
+                    for name in (
+                        "electric-mining-drill",
+                        "steel-chest",
+                        "transport-belt",
+                        "inserter",
+                        "fast-inserter",
+                        "medium-electric-pole",
+                    )
+                ],
+                "entities": [
+                    {"name": "electric-mining-drill", "type": "mining-drill"},
+                    {"name": "steel-chest", "type": "container"},
+                    {"name": "transport-belt", "type": "transport-belt"},
+                    {"name": "inserter", "type": "inserter"},
+                    {"name": "fast-inserter", "type": "inserter"},
+                    {
+                        "name": "medium-electric-pole",
+                        "type": "electric-pole",
+                        "max_wire_distance": 9,
+                        "supply_area_distance": 3.5,
+                    },
+                ],
+            }
+        )
+        mission = MissionState(spec, envelope, (stage,))
+        sketch = RuleBasedMissionStrategist().plan_sketch(
+            mission,
+            stage,
+            capability,
+            (),
+        )
+        plan = MiningCapabilityPlanner(
+            mission,
+            stage,
+            snapshot,
+            catalog,
+        ).compile(sketch, capability)
+        registered = [
+            action
+            for action in plan.actions
+            if action.type == "register_input"
+        ]
+        self.assertEqual(len(registered), 28)
+        self.assertTrue(
+            all(
+                action.payload["rate_per_minute"] <= 60
+                for action in registered
+            )
+        )
+        self.assertEqual(
+            {
+                item: sum(
+                    action.payload["rate_per_minute"]
+                    for action in registered
+                    if action.payload["item"] == item
+                )
+                for item in outputs
+            },
+            outputs,
+        )
+        collector_blocks = {
+            str(action.payload.get("block_id", ""))
+            for action in plan.actions
+            if "-collector-" in str(action.payload.get("block_id", ""))
+        }
+        self.assertEqual(len(collector_blocks), 6)
+        actions_by_id = {action.id: action for action in plan.actions}
+        collector_rates: dict[str, float] = {}
+        for registration in registered:
+            frontier = list(registration.depends_on)
+            visited: set[str] = set()
+            collector_id = ""
+            while frontier and not collector_id:
+                action_id = frontier.pop(0)
+                if action_id in visited:
+                    continue
+                visited.add(action_id)
+                dependency = actions_by_id[action_id]
+                block_id = str(dependency.payload.get("block_id", ""))
+                if "-collector-" in block_id:
+                    collector_id = block_id
+                    break
+                frontier.extend(dependency.depends_on)
+            self.assertTrue(collector_id)
+            collector_rates[collector_id] = (
+                collector_rates.get(collector_id, 0)
+                + float(registration.payload["rate_per_minute"])
+            )
+        self.assertLessEqual(max(collector_rates.values()), 450)
+        self.assertEqual(
+            sorted(
+                rate
+                for collector, rate in collector_rates.items()
+                if collector.startswith("mining-iron-ore-collector-")
+            ),
+            [300, 450, 450],
+        )
+        self.assertLess(
+            plan.required_items["transport-belt"],
+            600,
+        )
+        build_positions = [
+            (
+                action.payload["position"]["x"],
+                action.payload["position"]["y"],
+            )
+            for action in plan.actions
+            if action.type == "build"
+        ]
+        self.assertEqual(
+            len(build_positions),
+            len(set(build_positions)),
+        )
+        water_tiles = {
+            (x, y)
+            for x in range(40, 46)
+            for y in range(-20, 41)
+        }
+        self.assertTrue(
+            {
+                (math.floor(x), math.floor(y))
+                for x, y in build_positions
+            }.isdisjoint(water_tiles)
+        )
+        build_position_set = set(build_positions)
+        egress_offsets = {
+            Direction.NORTH: (0, -1),
+            Direction.EAST: (1, 0),
+            Direction.SOUTH: (0, 1),
+            Direction.WEST: (-1, 0),
+        }
+        for action in registered:
+            chest = Position.from_dict(action.payload["position"])
+            offset_x, offset_y = egress_offsets[
+                action.payload["egress_direction"]
+            ]
+            for distance in range(1, 7):
+                self.assertNotIn(
+                    (
+                        chest.x + offset_x * distance,
+                        chest.y + offset_y * distance,
+                    ),
+                    build_position_set,
+                    action.id,
+                )
+        self.assertEqual(plan.anchor, Position(0.5, -96.5))
+        pole_positions = [
+            Position(0.5, -96.5),
+            *(
+                Position.from_dict(action.payload["position"])
+                for action in plan.actions
+                if action.type == "build"
+                and action.payload.get("entity")
+                == "medium-electric-pole"
+            ),
+        ]
+        for action in plan.actions:
+            if action.type != "build" or action.payload.get(
+                "entity"
+            ) not in {"inserter", "fast-inserter"}:
+                continue
+            position = Position.from_dict(action.payload["position"])
+            self.assertTrue(
+                any(
+                    abs(position.x - pole.x) <= 3.5
+                    and abs(position.y - pole.y) <= 3.5
+                    for pole in pole_positions
+                ),
+                action.id,
+            )
+        reachable = {pole_positions[0]}
+        remaining = set(pole_positions[1:])
+        while remaining:
+            newly_reachable = {
+                candidate
+                for candidate in remaining
+                if any(
+                    math.hypot(
+                        candidate.x - connected.x,
+                        candidate.y - connected.y,
+                    )
+                    <= 8.5 + 1e-9
+                    for connected in reachable
+                )
+            }
+            self.assertTrue(
+                newly_reachable,
+                f"disconnected planned poles: {sorted(remaining, key=lambda value: (value.y, value.x))}",
+            )
+            reachable.update(newly_reachable)
+            remaining.difference_update(newly_reachable)
+
+    def test_productive_uranium_mining_compiles_shared_fluid_field(self):
+        entity_names = (
+            "electric-mining-drill",
+            "steel-chest",
+            "transport-belt",
+            "underground-belt",
+            "inserter",
+            "fast-inserter",
+            "bulk-inserter",
+            "medium-electric-pole",
+            "pipe",
+            "pipe-to-ground",
+        )
+        entities = [
+            {
+                "name": "electric-mining-drill",
+                "type": "mining-drill",
+                "mining_speed": 0.5,
+                "collision_box": {
+                    "left_top": {"x": -1.4, "y": -1.4},
+                    "right_bottom": {"x": 1.4, "y": 1.4},
+                },
+                "fluidboxes": [
+                    {
+                        "index": 1,
+                        "production_type": "none",
+                        "pipe_connections": [
+                            {
+                                "positions": [
+                                    {"x": -1, "y": 0},
+                                    {"x": 0, "y": -1},
+                                    {"x": 1, "y": 0},
+                                    {"x": 0, "y": 1},
+                                ],
+                                "direction": Direction.WEST,
+                            },
+                            {
+                                "positions": [
+                                    {"x": 1, "y": 0},
+                                    {"x": 0, "y": 1},
+                                    {"x": -1, "y": 0},
+                                    {"x": 0, "y": -1},
+                                ],
+                                "direction": Direction.EAST,
+                            },
+                            {
+                                "positions": [
+                                    {"x": 0, "y": 1},
+                                    {"x": -1, "y": 0},
+                                    {"x": 0, "y": -1},
+                                    {"x": 1, "y": 0},
+                                ],
+                                "direction": Direction.SOUTH,
+                            },
+                        ],
+                    }
+                ],
+            },
+            {
+                "name": "medium-electric-pole",
+                "type": "electric-pole",
+                "max_wire_distance": 9,
+                "supply_area_distance": 3.5,
+            },
+            *(
+                {
+                    "name": name,
+                    "type": (
+                        "container"
+                        if name == "steel-chest"
+                        else "underground-belt"
+                        if name == "underground-belt"
+                        else "inserter"
+                        if "inserter" in name
+                        else name
+                    ),
+                }
+                for name in entity_names
+                if name
+                not in {
+                    "electric-mining-drill",
+                    "medium-electric-pole",
+                }
+            ),
+        ]
+        catalog = PrototypeCatalog.from_dict(
+            {
+                "items": [
+                    {"name": name, "stack_size": 100}
+                    for name in (*entity_names, "uranium-ore")
+                ],
+                "entities": entities,
+                "resources": [
+                    {
+                        "name": "uranium-ore",
+                        "mining_time": 2,
+                        "required_fluid": "sulfuric-acid",
+                        "fluid_amount": 10,
+                        "products": [
+                            {"name": "uranium-ore", "amount": 1},
+                        ],
+                    }
+                ],
+            }
+        )
+        spec = MissionSpec(
+            "mission-uranium-mining",
+            "Mine uranium.",
+            "Uranium mining",
+            1,
+            "player",
+            constraints={
+                "planning_center": {"x": -150, "y": -700},
+            },
+        )
+        envelope = MissionEnvelope(
+            spec.id,
+            1,
+            "player",
+            ("nauvis",),
+            (
+                {
+                    "id": "uranium-zone",
+                    "surface": "nauvis",
+                    "left_top_x": -256,
+                    "left_top_y": -900,
+                    "right_bottom_x": 256,
+                    "right_bottom_y": -500,
+                },
+            ),
+            power_budget_kw=10000,
+            area_budget_tiles=205000,
+        )
+        stage = MissionStage(
+            "uranium-mining",
+            spec.id,
+            1,
+            "construction",
+            "Mine 450 uranium ore per minute.",
+            verification={
+                "domain": "mining",
+                "output_rates": {"uranium-ore": 450},
+            },
+        )
+        mission = MissionState(spec, envelope, (stage,))
+        samples = [
+            {
+                "position": {
+                    "x": -167.5 + column * 5,
+                    "y": -715 + row * 5,
+                }
+            }
+            for row in range(7)
+            for column in range(8)
+        ]
+        uranium_snapshot = WorldSnapshot(
+            10,
+            [PlayerSnapshot(1, "ted", "player", "nauvis", Position(0, 0))],
+            fluid_endpoints=[
+                FluidEndpoint(
+                    "sulfuric-acid-source",
+                    "sulfuric-acid",
+                    4500,
+                    9001,
+                    Position(-200.5, -700.5),
+                    Direction.EAST,
+                    "player",
+                    "nauvis",
+                    1,
+                    connection_position=Position(-199.5, -700.5),
+                    connection_direction=Direction.EAST,
+                )
+            ],
+            site_context={
+                "resource_samples_by_name": {
+                    "uranium-ore": samples,
+                },
+                "power_poles": [
+                    {
+                        "name": "medium-electric-pole",
+                        "position": {"x": -144.5, "y": -656.5},
+                        "electric_network_id": 1,
+                    }
+                ],
+                "power_producers": [
+                    {
+                        "name": "electric-energy-interface",
+                        "position": {"x": -144.5, "y": -656.5},
+                        "electric_network_id": 1,
+                    }
+                ],
+                "blockers": [],
+                "water_rows": [],
+                "water_coverage_complete": True,
+            },
+        )
+        capabilities = CapabilitySnapshot.create(
+            "player",
+            10,
+            entities=entity_names,
+            surfaces=["nauvis"],
+            technologies=[
+                "uranium-processing",
+                "mining-productivity-3",
+                "bulk-inserter",
+            ],
+            modifiers={
+                "mining_drill_productivity_bonus": 0.3,
+            },
+        )
+        sketch = RuleBasedMissionStrategist().plan_sketch(
+            mission,
+            stage,
+            capabilities,
+            (),
+        )
+
+        plan = MiningCapabilityPlanner(
+            mission,
+            stage,
+            uranium_snapshot,
+            catalog,
+        ).compile(sketch, capabilities)
+
+        self.assertEqual(plan.required_items["electric-mining-drill"], 24)
+        self.assertEqual(plan.required_items["bulk-inserter"], 5)
+        self.assertEqual(len(plan.work_packages), 2)
+        self.assertGreater(plan.required_items["pipe-to-ground"], 0)
+        endpoint_contracts = plan.verification.contracts["endpoints"]
+        self.assertEqual(len(endpoint_contracts), 5)
+        self.assertEqual(
+            sum(
+                endpoint["rate_per_minute"]
+                for endpoint in endpoint_contracts
+            ),
+            450,
+        )
+        self.assertTrue(
+            all(
+                endpoint["rate_per_minute"] <= 120
+                for endpoint in endpoint_contracts
+            )
+        )
+        fluid_routes = plan.verification.contracts["fluid_routes"]
+        self.assertEqual(len(fluid_routes), 24)
+        self.assertTrue(
+            all(route["action_ids"] for route in fluid_routes)
         )
 
     def test_smelting_compiler_consumes_ore_contracts_and_registers_plates(self):
@@ -1261,7 +3471,10 @@ class MissionEngineTests(unittest.TestCase):
                 "stone-furnace",
                 "steel-chest",
                 "transport-belt",
+                "underground-belt",
                 "inserter",
+                "fast-inserter",
+                "long-handed-inserter",
                 "medium-electric-pole",
             ],
             surfaces=["nauvis"],
@@ -1286,7 +3499,10 @@ class MissionEngineTests(unittest.TestCase):
                 "stone-furnace": 100,
                 "steel-chest": 100,
                 "transport-belt": 5000,
+                "underground-belt": 1000,
                 "inserter": 500,
+                "fast-inserter": 500,
+                "long-handed-inserter": 500,
                 "medium-electric-pole": 500,
             },
             power_budget_kw=10000,
@@ -1298,7 +3514,13 @@ class MissionEngineTests(unittest.TestCase):
             1,
             "construction",
             "Smelt plates.",
-            verification={"domain": "smelting"},
+            verification={
+                "domain": "smelting",
+                "output_rates": {
+                    "iron-plate": 600,
+                    "copper-plate": 240,
+                },
+            },
         )
         mission = MissionState(spec, envelope, (stage,))
         endpoints = []
@@ -1306,22 +3528,42 @@ class MissionEngineTests(unittest.TestCase):
         for item, count, start_y in (
             ("iron-ore", 11, -60),
             ("copper-ore", 3, 20),
-            ("coal", 2, 60),
+            ("coal", 1, 60),
         ):
             for index in range(count):
-                endpoints.append(
-                    {
-                        "id": f"{item}-{index}",
-                        "item": item,
-                        "rate_per_minute": 30,
-                        "unit_number": unit_number,
-                        "position": {"x": -48.5, "y": start_y + index * 4 + 0.5},
-                        "direction": 4,
-                        "force": "player",
-                        "surface": "nauvis",
-                        "owner_player": 1,
-                    }
-                )
+                endpoint = {
+                    "id": f"{item}-{index}",
+                    "item": item,
+                    "rate_per_minute": {
+                        "iron-ore": 60,
+                        "copper-ore": 90,
+                        "coal": 120,
+                    }[item],
+                    "unit_number": unit_number,
+                    "position": {
+                        "x": -48.5,
+                        "y": start_y + index * 4 + 0.5,
+                    },
+                    "direction": 4,
+                    "force": "player",
+                    "surface": "nauvis",
+                    "owner_player": 1,
+                }
+                if item == "coal":
+                    endpoint.update(
+                        {
+                            "egress_direction": Direction.EAST,
+                            "egress_inserter_position": {
+                                "x": -47.5,
+                                "y": 60.5,
+                            },
+                            "egress_belt_position": {
+                                "x": -46.5,
+                                "y": 60.5,
+                            },
+                        }
+                    )
+                endpoints.append(endpoint)
                 unit_number += 1
         smelting_snapshot = WorldSnapshot(
             10,
@@ -1381,7 +3623,10 @@ class MissionEngineTests(unittest.TestCase):
                         "stone-furnace",
                         "steel-chest",
                         "transport-belt",
+                        "underground-belt",
                         "inserter",
+                        "fast-inserter",
+                        "long-handed-inserter",
                         "medium-electric-pole",
                     )
                 ],
@@ -1389,7 +3634,17 @@ class MissionEngineTests(unittest.TestCase):
                     {"name": "stone-furnace", "type": "furnace"},
                     {"name": "steel-chest", "type": "container"},
                     {"name": "transport-belt", "type": "transport-belt"},
+                    {
+                        "name": "underground-belt",
+                        "type": "underground-belt",
+                        "max_distance": 4,
+                    },
                     {"name": "inserter", "type": "inserter"},
+                    {"name": "fast-inserter", "type": "inserter"},
+                    {
+                        "name": "long-handed-inserter",
+                        "type": "inserter",
+                    },
                     {
                         "name": "medium-electric-pole",
                         "type": "electric-pole",
@@ -1415,12 +3670,27 @@ class MissionEngineTests(unittest.TestCase):
         plan = planner.compile(sketch, smelting_capability)
         self.assertEqual(len(plan.work_packages), 2)
         self.assertEqual(plan.verification.domain, "smelting-outputs")
+        self.assertGreater(plan.verification.warmup_ticks, 3600)
+        self.assertGreaterEqual(
+            plan.verification.deadline_ticks,
+            plan.verification.warmup_ticks + 14400,
+        )
+        self.assertGreater(
+            plan.mission_quote["internal_distribution_ticks"],
+            0,
+        )
+        self.assertEqual(
+            plan.verification.warmup_ticks,
+            plan.mission_quote["input_transit_ticks"]
+            + plan.mission_quote["internal_distribution_ticks"]
+            + 7200,
+        )
         register_actions = [
             action
             for action in plan.actions
             if action.type == "register_input"
         ]
-        self.assertEqual(len(register_actions), 10)
+        self.assertEqual(len(register_actions), 12)
         self.assertEqual(
             {
                 item: sum(
@@ -1430,17 +3700,212 @@ class MissionEngineTests(unittest.TestCase):
                 )
                 for item in ("iron-plate", "copper-plate")
             },
-            {"iron-plate": 330, "copper-plate": 90},
+            {"iron-plate": 600, "copper-plate": 240},
         )
         self.assertTrue(
             all(
-                float(action.payload["rate_per_minute"]) <= 45
+                float(action.payload["rate_per_minute"]) <= 75
                 for action in register_actions
             )
         )
         self.assertEqual(
+            sorted(
+                float(action.payload["rate_per_minute"])
+                for action in register_actions
+                if action.payload["item"] == "copper-plate"
+            ),
+            [56.25, 56.25, 56.25, 71.25],
+        )
+        for output_item in ("iron-plate", "copper-plate"):
+            output_tiles = {
+                (
+                    math.floor(
+                        Position.from_dict(action.payload["position"]).x
+                    ),
+                    math.floor(
+                        Position.from_dict(action.payload["position"]).y
+                    ),
+                )
+                for action in plan.actions
+                if action.type == "build"
+                and action.payload.get("entity") == "transport-belt"
+                and action.payload.get("block_id")
+                == f"smelting-output-{output_item}"
+            }
+            components: list[set[tuple[int, int]]] = []
+            remaining = set(output_tiles)
+            while remaining:
+                pending = [remaining.pop()]
+                component: set[tuple[int, int]] = set()
+                while pending:
+                    tile = pending.pop()
+                    component.add(tile)
+                    for neighbor in (
+                        (tile[0] + 1, tile[1]),
+                        (tile[0] - 1, tile[1]),
+                        (tile[0], tile[1] + 1),
+                        (tile[0], tile[1] - 1),
+                    ):
+                        if neighbor in remaining:
+                            remaining.remove(neighbor)
+                            pending.append(neighbor)
+                components.append(component)
+            item_registers = [
+                action
+                for action in register_actions
+                if action.payload["item"] == output_item
+            ]
+            self.assertEqual(len(components), len(item_registers))
+            collector_components = []
+            for action in item_registers:
+                chest = Position.from_dict(action.payload["position"])
+                collector_tile = (
+                    math.floor(chest.x),
+                    math.floor(chest.y - 2),
+                )
+                matching = [
+                    index
+                    for index, component in enumerate(components)
+                    if collector_tile in component
+                ]
+                self.assertEqual(len(matching), 1)
+                collector_components.append(matching[0])
+            self.assertEqual(
+                len(set(collector_components)),
+                len(item_registers),
+            )
+        self.assertEqual(
             {endpoint.item for endpoint in plan.input_endpoints},
             {"iron-ore", "copper-ore", "coal"},
+        )
+        coal_sources = [
+            action
+            for action in plan.actions
+            if action.type == "build"
+            and action.payload.get("block_id") == "source-coal-0"
+        ]
+        self.assertEqual(len(coal_sources), 1)
+        self.assertEqual(
+            len(
+                {
+                    (
+                        action.payload["position"]["x"],
+                        action.payload["position"]["y"],
+                    )
+                    for action in coal_sources
+                }
+            ),
+            1,
+        )
+        self.assertIn(
+            {"x": -47.5, "y": 60.5},
+            [action.payload["position"] for action in coal_sources],
+        )
+        endpoints_by_id = {
+            endpoint["id"]: endpoint
+            for endpoint in endpoints
+        }
+        source_inserters = [
+            action
+            for action in plan.actions
+            if action.type == "build"
+            and action.payload.get("entity")
+            in {"inserter", "fast-inserter"}
+            and str(action.payload.get("block_id", "")).startswith(
+                "source-"
+            )
+        ]
+        for action in source_inserters:
+            endpoint_id = str(action.payload["block_id"]).removeprefix(
+                "source-"
+            )
+            endpoint = endpoints_by_id[endpoint_id]
+            position = Position.from_dict(action.payload["position"])
+            delta_x = position.x - float(endpoint["position"]["x"])
+            delta_y = position.y - float(endpoint["position"]["y"])
+            expected_direction = (
+                Direction.WEST
+                if delta_x > 0
+                else Direction.EAST
+                if delta_x < 0
+                else Direction.NORTH
+                if delta_y > 0
+                else Direction.SOUTH
+            )
+            self.assertEqual(
+                action.payload["direction"],
+                expected_direction,
+                action.id,
+            )
+        for action in plan.actions:
+            if (
+                action.type != "build"
+                or action.payload.get("entity")
+                not in {
+                    "inserter",
+                    "fast-inserter",
+                    "long-handed-inserter",
+                }
+            ):
+                continue
+            block_id = str(action.payload.get("block_id", ""))
+            if block_id.startswith("smelting-coal-feed-"):
+                self.assertEqual(
+                    action.payload["direction"],
+                    Direction.EAST,
+                    action.id,
+                )
+            elif any(
+                marker in action.description
+                for marker in (
+                    " for feed:",
+                    " for fuel:",
+                    " for output:",
+                    " for collect:",
+                )
+            ):
+                self.assertEqual(
+                    action.payload["direction"],
+                    Direction.NORTH,
+                    action.id,
+                )
+        coal_trunk = [
+            action
+            for action in plan.actions
+            if action.payload.get("block_id") == "smelting-coal-trunk"
+        ]
+        self.assertEqual(len(coal_trunk), 21)
+        self.assertEqual(
+            len(
+                [
+                    action
+                    for action in plan.actions
+                    if str(action.payload.get("block_id", "")).startswith(
+                        "smelting-coal-feed-"
+                    )
+                ]
+            ),
+            2,
+        )
+        furnaces = [
+            action
+            for action in plan.actions
+            if action.type == "build"
+            and action.payload.get("entity") == "stone-furnace"
+        ]
+        fuel_inserters = [
+            action
+            for action in plan.actions
+            if action.type == "build"
+            and action.payload.get("entity") == "long-handed-inserter"
+            and " for fuel:coal." in action.description
+        ]
+        self.assertEqual(len(fuel_inserters), len(furnaces))
+        self.assertFalse(
+            any(
+                "mixed-input:" in action.description
+                for action in plan.actions
+            )
         )
         build_tiles = {
             (
@@ -1516,23 +3981,40 @@ class MissionEngineTests(unittest.TestCase):
             },
         )
         powered_positions = [Position(-64.5, 0.5)]
-        protected_endpoint_egress = {
-            (
-                math.floor(endpoint["position"]["x"]) + offset_x,
-                math.floor(endpoint["position"]["y"]) + offset_y,
+        protected_endpoint_egress = set()
+        for endpoint in endpoints:
+            if endpoint.get("egress_inserter_position"):
+                protected_endpoint_egress.update(
+                    {
+                        (
+                            math.floor(endpoint[key]["x"]),
+                            math.floor(endpoint[key]["y"]),
+                        )
+                        for key in (
+                            "egress_inserter_position",
+                            "egress_belt_position",
+                        )
+                    }
+                )
+                continue
+            protected_endpoint_egress.update(
+                {
+                    (
+                        math.floor(endpoint["position"]["x"]) + offset_x,
+                        math.floor(endpoint["position"]["y"]) + offset_y,
+                    )
+                    for axis_x, axis_y in (
+                        (1, 0),
+                        (-1, 0),
+                        (0, 1),
+                        (0, -1),
+                    )
+                    for distance in (1, 2)
+                    for offset_x, offset_y in (
+                        (axis_x * distance, axis_y * distance),
+                    )
+                }
             )
-            for endpoint in endpoints
-            for axis_x, axis_y in (
-                (1, 0),
-                (-1, 0),
-                (0, 1),
-                (0, -1),
-            )
-            for distance in (1, 2)
-            for offset_x, offset_y in (
-                (axis_x * distance, axis_y * distance),
-            )
-        }
         for action in plan.actions:
             if (
                 action.type == "build"
@@ -1556,7 +4038,8 @@ class MissionEngineTests(unittest.TestCase):
             Position.from_dict(action.payload["position"])
             for action in plan.actions
             if action.type == "build"
-            and action.payload.get("entity") == "inserter"
+            and action.payload.get("entity")
+            in {"inserter", "long-handed-inserter"}
         ]
         self.assertGreater(len(inserter_positions), 23)
         for position in inserter_positions:
@@ -1580,31 +4063,43 @@ class MissionEngineTests(unittest.TestCase):
             position = Position.from_dict(action.payload["position"])
             belts_by_tile[
                 (math.floor(position.x), math.floor(position.y))
-            ] = item
-        for tile, item in belts_by_tile.items():
+            ] = (item, int(action.payload["direction"]))
+        for tile, (item, direction) in belts_by_tile.items():
             for neighbor in (
                 (tile[0] + 1, tile[1]),
                 (tile[0] - 1, tile[1]),
                 (tile[0], tile[1] + 1),
                 (tile[0], tile[1] - 1),
             ):
-                neighbor_item = belts_by_tile.get(neighbor)
-                self.assertIn(
-                    neighbor_item,
-                    (None, item),
-                    f"{item} belt at {tile} touches {neighbor_item} at {neighbor}",
+                neighbor_belt = belts_by_tile.get(neighbor)
+                if neighbor_belt is None or neighbor_belt[0] == item:
+                    continue
+                neighbor_item, neighbor_direction = neighbor_belt
+                side_by_side = (
+                    direction in {Direction.EAST, Direction.WEST}
+                    and neighbor_direction == direction
+                    and neighbor[1] != tile[1]
+                ) or (
+                    direction in {Direction.NORTH, Direction.SOUTH}
+                    and neighbor_direction == direction
+                    and neighbor[0] != tile[0]
+                )
+                self.assertTrue(
+                    side_by_side,
+                    f"{item} belt at {tile} connects to "
+                    f"{neighbor_item} at {neighbor}",
                 )
 
-        mixed_rows: dict[int, list[int]] = {}
+        input_rows: dict[int, list[int]] = {}
         for action in plan.actions:
             if (
                 action.type != "build"
                 or action.payload.get("entity") != "transport-belt"
-                or "mixed-input:" not in action.description
+                or "input-belt:" not in action.description
             ):
                 continue
             position = Position.from_dict(action.payload["position"])
-            mixed_rows.setdefault(math.floor(position.y), []).append(
+            input_rows.setdefault(math.floor(position.y), []).append(
                 math.floor(position.x)
             )
         retry_blockers = [
@@ -1613,11 +4108,10 @@ class MissionEngineTests(unittest.TestCase):
                 "type": "simple-entity",
                 "position": {
                     "x": min(columns) + 2.5,
-                    "y": row_y + offset + 0.5,
+                    "y": row_y + 0.5,
                 },
             }
-            for row_y, columns in sorted(mixed_rows.items())
-            for offset in (-1, 1)
+            for row_y, columns in sorted(input_rows.items())
         ]
         retry_context = dict(smelting_snapshot.site_context)
         retry_context["blockers"] = [
@@ -1643,6 +4137,49 @@ class MissionEngineTests(unittest.TestCase):
             and action.payload.get("entity") == "stone-furnace"
         }
         self.assertNotEqual(retry_furnace_rows, initial_furnace_rows)
+
+        water_rows = [
+            {
+                "y": row_y,
+                "start_x": min(columns),
+                "end_x": max(columns),
+            }
+            for row_y, columns in sorted(input_rows.items())
+        ]
+        water_context = dict(smelting_snapshot.site_context)
+        water_context.update(
+            {
+                "water_rows": water_rows,
+                "water_coverage_complete": True,
+            }
+        )
+        water_plan = SmeltingCapabilityPlanner(
+            mission,
+            stage,
+            replace(smelting_snapshot, site_context=water_context),
+            catalog,
+        ).compile(sketch, smelting_capability)
+        water_tiles = {
+            (x, int(row["y"]))
+            for row in water_rows
+            for x in range(
+                int(row["start_x"]),
+                int(row["end_x"]) + 1,
+            )
+        }
+        build_tiles = {
+            (
+                math.floor(
+                    Position.from_dict(action.payload["position"]).x
+                ),
+                math.floor(
+                    Position.from_dict(action.payload["position"]).y
+                ),
+            )
+            for action in water_plan.actions
+            if action.type == "build"
+        }
+        self.assertTrue(build_tiles.isdisjoint(water_tiles))
 
     def test_secondary_smelting_sizes_live_steel_and_brick_recipes(self):
         spec = MissionSpec(
@@ -1738,6 +4275,7 @@ class MissionEngineTests(unittest.TestCase):
                 "chemical-plant",
                 "offshore-pump",
                 "pipe",
+                "pipe-to-ground",
                 "transport-belt",
                 "inserter",
                 "steel-chest",
@@ -1773,6 +4311,7 @@ class MissionEngineTests(unittest.TestCase):
                 "chemical-plant": 20,
                 "offshore-pump": 5,
                 "pipe": 2000,
+                "pipe-to-ground": 500,
                 "transport-belt": 1000,
                 "inserter": 100,
                 "steel-chest": 100,
@@ -2075,6 +4614,7 @@ class MissionEngineTests(unittest.TestCase):
                         "chemical-plant",
                         "offshore-pump",
                         "pipe",
+                        "pipe-to-ground",
                         "transport-belt",
                         "inserter",
                         "steel-chest",
@@ -2127,6 +4667,7 @@ class MissionEngineTests(unittest.TestCase):
                     {"name": "oil-refinery", "type": "assembling-machine"},
                     {"name": "chemical-plant", "type": "assembling-machine"},
                     {"name": "pipe", "type": "pipe"},
+                    {"name": "pipe-to-ground", "type": "pipe-to-ground"},
                     {"name": "transport-belt", "type": "transport-belt"},
                     {"name": "inserter", "type": "inserter"},
                     {"name": "steel-chest", "type": "container"},
@@ -2197,6 +4738,16 @@ class MissionEngineTests(unittest.TestCase):
             coal_source.payload["direction"],
             Direction.WEST,
         )
+        self.assertEqual(
+            [
+                action.id
+                for action in plan.actions
+                if action.type == "build"
+                and action.payload.get("position")
+                == coal_source.payload["position"]
+            ],
+            [coal_source.id],
+        )
         self.assertEqual(plan.verification.domain, "fluid-chemistry-outputs")
         self.assertEqual(
             {
@@ -2206,10 +4757,63 @@ class MissionEngineTests(unittest.TestCase):
             },
             {"plastic-bar", "sulfur"},
         )
+        for action in plan.actions:
+            if action.type != "register_input":
+                continue
+            chest_position = Position.from_dict(action.payload["position"])
+            self.assertEqual(
+                action.payload["egress_direction"],
+                Direction.EAST,
+            )
+            self.assertEqual(
+                Position.from_dict(
+                    action.payload["egress_inserter_position"]
+                ),
+                chest_position.offset(1, 0),
+            )
+            self.assertEqual(
+                Position.from_dict(action.payload["egress_belt_position"]),
+                chest_position.offset(2, 0),
+            )
         self.assertEqual(plan.required_items["oil-refinery"], 5)
         self.assertEqual(plan.required_items["chemical-plant"], 3)
         self.assertEqual(plan.required_items["pumpjack"], 9)
+        self.assertGreater(plan.required_items["pipe-to-ground"], 0)
         self.assertEqual(len(plan.work_packages), 2)
+        deferred_machines = [
+            action
+            for action in plan.actions
+            if action.type == "build"
+            and action.payload.get("entity")
+            in {"oil-refinery", "chemical-plant"}
+        ]
+        commissioning = [
+            action
+            for action in plan.actions
+            if action.type == "set_recipe"
+        ]
+        self.assertTrue(deferred_machines)
+        self.assertTrue(
+            all(action.payload.get("defer_recipe") for action in deferred_machines)
+        )
+        self.assertEqual(len(commissioning), len(deferred_machines))
+        infrastructure_terminals = {
+            action.id
+            for action in plan.actions
+            if not action.id.startswith("commission-")
+        } - {
+            dependency
+            for action in plan.actions
+            if not action.id.startswith("commission-")
+            for dependency in action.depends_on
+        }
+        self.assertTrue(infrastructure_terminals)
+        self.assertTrue(
+            all(
+                set(action.depends_on) == infrastructure_terminals
+                for action in commissioning
+            )
+        )
         pipe_fluids = {
             action.payload["fluid"]
             for action in plan.actions
@@ -2252,18 +4856,28 @@ class MissionEngineTests(unittest.TestCase):
             )
         action_by_id = {action.id: action for action in plan.actions}
         for route in plan.verification.contracts["fluid_routes"]:
-            positions = [
-                Position.from_dict(
-                    action_by_id[action_id].payload["position"]
-                )
+            route_actions = [
+                action_by_id[action_id]
                 for action_id in route["action_ids"]
             ]
-            for left, right in zip(positions, positions[1:]):
+            for left_action, right_action in zip(
+                route_actions,
+                route_actions[1:],
+            ):
+                left = Position.from_dict(left_action.payload["position"])
+                right = Position.from_dict(right_action.payload["position"])
+                distance = abs(left.x - right.x) + abs(left.y - right.y)
+                if distance == 1:
+                    continue
                 self.assertEqual(
-                    abs(left.x - right.x) + abs(left.y - right.y),
-                    1,
+                    {
+                        left_action.payload["entity"],
+                        right_action.payload["entity"],
+                    },
+                    {"pipe-to-ground"},
                     route["id"],
                 )
+                self.assertLessEqual(distance, 10, route["id"])
         self.assertEqual(
             [action.to_dict() for action in plan.actions],
             [
@@ -2548,10 +5162,10 @@ class MissionEngineTests(unittest.TestCase):
                 {
                     "id": "zone",
                     "surface": "nauvis",
-                    "left_top_x": -128,
-                    "left_top_y": -128,
-                    "right_bottom_x": 256,
-                    "right_bottom_y": 128,
+                    "left_top_x": -1024,
+                    "left_top_y": -2560,
+                    "right_bottom_x": 1024,
+                    "right_bottom_y": 512,
                 },
             ),
             material_budget={
@@ -2580,7 +5194,7 @@ class MissionEngineTests(unittest.TestCase):
             "item": "automation-science-pack",
             "rate_per_minute": 60,
             "unit_number": 101,
-            "position": {"x": -48.5, "y": 0.5},
+            "position": {"x": 250.5, "y": -606.5},
             "direction": 4,
             "force": "player",
             "surface": "nauvis",
@@ -2588,13 +5202,23 @@ class MissionEngineTests(unittest.TestCase):
         }
         lab_snapshot = WorldSnapshot(
             10,
-            [PlayerSnapshot(1, "ted", "player", "nauvis", Position(0, 0))],
+            [
+                PlayerSnapshot(
+                    1,
+                    "ted",
+                    "player",
+                    "nauvis",
+                    Position(0, -512),
+                )
+            ],
             input_endpoints=[endpoint],
             site_context={
+                "center": {"x": 0, "y": -512},
+                "radius": 256,
                 "power_poles": [
                     {
                         "name": "small-electric-pole",
-                        "position": {"x": -64.5, "y": -32.5},
+                        "position": {"x": -64.5, "y": -632.5},
                     }
                 ],
                 "blockers": [
@@ -2657,10 +5281,80 @@ class MissionEngineTests(unittest.TestCase):
         )
         self.assertEqual(len(plan.work_packages), 2)
         self.assertEqual(plan.verification.domain, "science-labs")
+        self.assertEqual(plan.verification.deadline_ticks, 21600)
         self.assertEqual(
             {endpoint.item for endpoint in plan.input_endpoints},
             {"automation-science-pack"},
         )
+        source_inserters = [
+            action
+            for action in plan.actions
+            if str(action.payload.get("role", "")).startswith("science-source:")
+        ]
+        self.assertTrue(source_inserters)
+        self.assertTrue(
+            all(
+                action.payload.get("filter_item")
+                == "automation-science-pack"
+                for action in source_inserters
+            )
+        )
+        science_belts = [
+            action
+            for action in plan.actions
+            if action.payload.get("entity")
+            in {"transport-belt", "underground-belt"}
+            and str(action.payload.get("role", "")).startswith(
+                ("science-belt:", "science-route:")
+            )
+        ]
+        self.assertTrue(science_belts)
+        self.assertTrue(
+            all(
+                action.payload.get("material_item")
+                == "automation-science-pack"
+                for action in science_belts
+            )
+        )
+        local_belts = [
+            action
+            for action in science_belts
+            if str(action.payload.get("role", "")).startswith("science-belt:")
+        ]
+        route_belts = [
+            action
+            for action in science_belts
+            if str(action.payload.get("role", "")).startswith("science-route:")
+        ]
+        upstream_x = max(
+            float(action.payload["position"]["x"]) for action in local_belts
+        )
+        self.assertTrue(
+            all(
+                action.payload["direction"] == Direction.WEST
+                for action in local_belts
+            )
+        )
+        self.assertTrue(
+            any(
+                abs(float(action.payload["position"]["x"]) - upstream_x) <= 1
+                for action in route_belts
+            )
+        )
+        build_positions = [
+            Position.from_dict(action.payload["position"])
+            for action in plan.actions
+            if action.type == "build"
+        ]
+        self.assertTrue(build_positions)
+        self.assertTrue(
+            all(
+                -255 <= position.x <= 255
+                and -767 <= position.y <= -257
+                for position in build_positions
+            )
+        )
+        self.assertLess(abs(plan.anchor.y - endpoint["position"]["y"]), 200)
 
     def test_rocket_launch_plan_binds_existing_silo_identity(self):
         spec = MissionSpec(
@@ -2969,6 +5663,237 @@ class MissionEngineTests(unittest.TestCase):
                 for package in plan.work_packages
                 for batch in package.supply_batches
             },
+        )
+        self.assertEqual(
+            planner.compile(sketch, capabilities).revision_hash,
+            plan.revision_hash,
+        )
+
+    def test_uranium_processing_compiles_probabilistic_stock_contract(self):
+        entity_names = (
+            "centrifuge",
+            "transport-belt",
+            "underground-belt",
+            "fast-inserter",
+            "long-handed-inserter",
+            "steel-chest",
+            "medium-electric-pole",
+        )
+        catalog = PrototypeCatalog.from_dict(
+            {
+                "recipes": [
+                    {
+                        "name": "uranium-processing",
+                        "energy": 12,
+                        "categories": ["centrifuging"],
+                        "ingredients": [
+                            {"name": "uranium-ore", "amount": 10},
+                        ],
+                        "products": [
+                            {
+                                "name": "uranium-235",
+                                "amount": 1,
+                                "probability": 0.007,
+                            },
+                            {
+                                "name": "uranium-238",
+                                "amount": 1,
+                                "probability": 0.993,
+                            },
+                        ],
+                    },
+                ],
+                "machines": [
+                    {
+                        "name": "centrifuge",
+                        "item": "centrifuge",
+                        "crafting_speed": 1,
+                        "categories": ["centrifuging"],
+                        "entity_type": "assembling-machine",
+                        "width": 3,
+                        "height": 3,
+                        "energy_usage_kw": 350,
+                    },
+                ],
+                "items": [
+                    {"name": name, "stack_size": 50}
+                    for name in (
+                        *entity_names,
+                        "uranium-ore",
+                        "uranium-235",
+                        "uranium-238",
+                    )
+                ],
+                "entities": [
+                    {
+                        "name": "centrifuge",
+                        "item": "centrifuge",
+                        "type": "assembling-machine",
+                        "collision_box": {
+                            "left_top": {"x": -1.4, "y": -1.4},
+                            "right_bottom": {"x": 1.4, "y": 1.4},
+                        },
+                    },
+                    {
+                        "name": "transport-belt",
+                        "item": "transport-belt",
+                        "type": "transport-belt",
+                    },
+                    {
+                        "name": "underground-belt",
+                        "item": "underground-belt",
+                        "type": "underground-belt",
+                        "max_underground_distance": 4,
+                    },
+                    {
+                        "name": "fast-inserter",
+                        "item": "fast-inserter",
+                        "type": "inserter",
+                    },
+                    {
+                        "name": "long-handed-inserter",
+                        "item": "long-handed-inserter",
+                        "type": "inserter",
+                    },
+                    {
+                        "name": "steel-chest",
+                        "item": "steel-chest",
+                        "type": "container",
+                    },
+                    {
+                        "name": "medium-electric-pole",
+                        "item": "medium-electric-pole",
+                        "type": "electric-pole",
+                        "max_wire_distance": 9,
+                        "supply_area_distance": 3.5,
+                    },
+                ],
+            }
+        )
+        spec = MissionSpec(
+            "mission-uranium",
+            "Process uranium.",
+            "Uranium processing",
+            1,
+            "player",
+        )
+        envelope = MissionEnvelope(
+            spec.id,
+            1,
+            "player",
+            ("nauvis",),
+            (
+                {
+                    "id": "zone",
+                    "surface": "nauvis",
+                    "left_top_x": -256,
+                    "left_top_y": -256,
+                    "right_bottom_x": 256,
+                    "right_bottom_y": 256,
+                },
+            ),
+            power_budget_kw=10000,
+            area_budget_tiles=262144,
+        )
+        stage = MissionStage(
+            "uranium",
+            spec.id,
+            1,
+            "construction",
+            "Process uranium into managed isotope stock.",
+            verification={
+                "domain": "uranium-processing",
+                "ore_rate_per_minute": 450,
+                "stock_targets": {
+                    "uranium-235": 200,
+                    "uranium-238": 200,
+                },
+            },
+        )
+        mission = MissionState(spec, envelope, (stage,))
+        uranium_snapshot = WorldSnapshot(
+            10,
+            [PlayerSnapshot(1, "ted", "player", "nauvis", Position(0, 0))],
+            input_endpoints=[
+                InputEndpoint(
+                    f"uranium-ore-{index + 1}",
+                    "uranium-ore",
+                    75,
+                    1000 + index,
+                    Position(-180.5, -70.5 + index * 20),
+                    Direction.EAST,
+                    "player",
+                    "nauvis",
+                    1,
+                )
+                for index in range(6)
+            ],
+            site_context={
+                "power_poles": [
+                    {
+                        "name": "medium-electric-pole",
+                        "position": {"x": -120.5, "y": 0.5},
+                        "electric_network_id": 1,
+                    },
+                ],
+                "blockers": [],
+                "water_tiles": [],
+            },
+        )
+        capabilities = CapabilitySnapshot.create(
+            "player",
+            10,
+            recipes=["uranium-processing"],
+            machines=["centrifuge"],
+            entities=entity_names,
+            surfaces=["nauvis"],
+            technologies=["uranium-processing"],
+        )
+        sketch = RuleBasedMissionStrategist().plan_sketch(
+            mission,
+            stage,
+            capabilities,
+            (),
+        )
+        planner = UraniumProcessingCapabilityPlanner(
+            mission,
+            stage,
+            uranium_snapshot,
+            catalog,
+            ProceduralPlanner(catalog),
+        )
+        supported, reasons = planner.supports(sketch, capabilities)
+        self.assertTrue(supported, reasons)
+
+        plan = planner.compile(sketch, capabilities)
+
+        self.assertEqual(
+            sum(
+                action.type == "build"
+                and action.payload.get("entity") == "centrifuge"
+                for action in plan.actions
+            ),
+            9,
+        )
+        self.assertEqual(len(plan.work_packages), 2)
+        self.assertEqual(plan.verification.domain, "uranium-processing-stock")
+        self.assertEqual(
+            plan.verification.contracts["stock_targets"],
+            {"uranium-235": 200, "uranium-238": 200},
+        )
+        self.assertGreaterEqual(plan.verification.deadline_ticks, 2_857_143)
+        registered_items = {
+            action.payload["item"]
+            for action in plan.actions
+            if action.type == "register_input"
+        }
+        self.assertEqual(registered_items, {"uranium-235", "uranium-238"})
+        self.assertEqual(
+            {
+                record["item"]
+                for record in plan.mission_quote["prestock_catalog_targets"]
+            },
+            {"uranium-235", "uranium-238"},
         )
         self.assertEqual(
             planner.compile(sketch, capabilities).revision_hash,

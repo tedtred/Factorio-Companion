@@ -1,6 +1,9 @@
 # Server Setup
 
-This project targets a dedicated/headless Factorio Space Age server. The Docker compose file pins `factoriotools/factorio:2.0.77` and mounts this repo's `mods/` directory into the server.
+This project targets a dedicated/headless Factorio 2.0 server. The Docker
+compose file pins `factoriotools/factorio:2.0.77` and mounts this repo's `mods/`
+directory into the server. Space Age is optional; the legacy campaign fixture
+runs Base only.
 
 ## Required Local Files
 
@@ -42,6 +45,8 @@ The bridge command refuses normal player calls and only answers RCON calls, wher
 /fc input list
 /fc fluid add lubricant 600
 /fc fluid list
+/fc mission architecture hybrid-rail
+/fc mission catalog
 /fc
 /fc expand red science to 60 spm
 /fc status
@@ -108,6 +113,36 @@ The live suite checks protocol, snapshot, observation, paginated catalogs, durab
 idempotent plan staging, and the pre-approval execution gate. Use a disposable save because it stages a
 no-op integration plan.
 
+## Fresh-World Acceptance
+
+Use this as the first campaign gate. It creates a normal Base 2.0.77 world from
+seed `424242`, disables enemy-base autoplace, and leaves all other map settings
+at their Factorio defaults:
+
+```powershell
+python scripts/run_headless_fresh_campaign.py --seed 424242 --speed 64
+```
+
+The inert fresh-test marker prevents the helper from running its legacy
+`fixture.on_init`, `fixture.on_tick`, or any fixture mutation. The runner checks
+that no fixture concrete, registered depots, endpoints, workers, tasks, or
+pre-researched technologies exist. It records a provisional spawn survey,
+saves, reloads, and verifies the profile, bootstrap, sectors, patch IDs, and
+SQLite cache.
+Core CI uses seed `424242`; nightly and manual jobs also run seeds `1`, `42`,
+`2020077`, and `8675309` to catch hidden spawn-layout assumptions.
+
+To inspect the generated map in a read-only client:
+
+```powershell
+python scripts/run_headless_fresh_campaign.py --watch --open-client --speed 4
+```
+
+Join `127.0.0.1:34197` if the client is not opened automatically. The process
+stays alive until `Ctrl+C`. This gate currently certifies honest world
+provenance and restartable observation; physical worker surveying and starter
+power/mining/smelting remain the next campaign stage.
+
 ## 60 SPM Acceptance Scenario
 
 Docker must be available locally. The runner pins Factorio `2.0.77`, creates the
@@ -168,5 +203,41 @@ The locked rail run additionally proves capability-fingerprint refresh,
 research-to-construction transition, worker recovery, schedule persistence, and
 delivery continuity.
 
+## Base 1.0 Campaign
+
+The stage-only contract smoke loads Base 2.0.77, binds the checked-in Factorio
+1.0 catalog to live prototypes, creates civilian and military mission grants,
+and stages the selected architecture without OpenAI:
+
+```powershell
+python scripts/run_headless_legacy_campaign.py --stage-only --architecture hybrid-rail --speed 64
+```
+
+The physical campaign is intentionally a stronger, longer red gate while its
+remaining domains are integrated:
+
+```powershell
+python scripts/run_headless_legacy_campaign.py --architecture hybrid-rail --speed 64
+```
+
+To watch at a human-readable speed:
+
+```powershell
+python scripts/run_headless_legacy_campaign.py --watch --architecture hybrid-rail --speed 4
+```
+
+`--watch` exposes only UDP `34197` on localhost. Joined viewers receive free
+camera and worker/train follow controls, but cannot build, mine, craft, access
+inventories, run commands, change speed, or administer the fixture. Fixed
+startup speeds are `1`, `4`, `10`, and `64`. Set `FACTORIO_CLIENT` or pass
+`--open-client` when an installed client should join `127.0.0.1:34197`.
+
+Campaign artifacts, the SQLite trace, grants, result, saves, and Factorio log
+are written under `artifacts/headless-legacy-campaign/`. The current
+certification boundary is tracked in
+[base-1.0-campaign.md](base-1.0-campaign.md).
+
 The helper mod is not present in `mods/mod-list.json` or the production package.
 The production remote approval hook returns an error unless the helper is active.
+In fresh-world mode the helper may provide approval, inspection, and spectator
+plumbing, but production code rejects every fixture mutation.

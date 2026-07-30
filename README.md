@@ -1,6 +1,8 @@
 # Factorio Companion
 
-Factorio Companion is an approval-gated AI teammate for Factorio 2.0 and Space Age dedicated servers.
+Factorio Companion is an approval-gated AI foreman for Factorio 2.0 dedicated
+servers. Base 2.0.77 is the current campaign acceptance runtime; Space Age is
+supported as an optional catalog but is not part of the legacy campaign gate.
 
 It combines:
 
@@ -16,6 +18,9 @@ The model can interpret goals and explain tradeoffs, but it cannot emit Lua or m
 - Inspect production, fluids, power, logistics, workers, research, pollution, enemies, planets, and platforms.
 - Compose typed production topologies with an internal MCP-style tool registry,
   then compile deterministic, revisioned plans from the live catalog.
+- Compile plans through a neutral Blueprint IR with deterministic transforms,
+  sparse collision queries, template caching, native blueprint strings, and an
+  optional Draftsman diagnostics adapter.
 - Render proposed entities privately without creating construction-bot ghosts.
 - Bind approval to the exact plan revision that the player reviewed.
 - Reserve build areas and real supplied materials.
@@ -86,6 +91,8 @@ preview, then approve the exact revision from the Plans tab.
 /fc fluid add <fluid> <rate>     Register the selected tank or pipe connection
 /fc fluid remove                 Remove the selected fluid endpoint
 /fc fluid list                   List fluid input contracts
+/fc mission architecture <mode> Select auto, hybrid-rail, rail-city-block, or main-bus
+/fc mission catalog             Show legacy catalog production progress
 /fc persona <description>        Set your companion's conversational style
 /fc alerts                       List active alerts
 /fc pause|resume                 Pause or resume new orders
@@ -98,7 +105,8 @@ Factorio save data is authoritative for plans, approval grants, tasks, workers, 
 OpenAI response storage is disabled by default. Only relevant conversation context and bounded factory observations are sent with a request.
 
 Protocol v1 remains available for existing commands and legacy ghost plans. New
-package-based copilot plans and mission state use protocol v2 and save schema 6.
+package-based copilot plans and mission state use protocol v2 and save schema 8.
+Local planning state uses SQLite schema 5.
 
 The generic production compiler supports currently enabled, fixed recipes with
 item and fluid ingredients and one primary item output. It builds production
@@ -118,6 +126,14 @@ deterministic slices. The complete raw-resource campaign has not yet passed as
 one uninterrupted mission. Shared-network rail attachment, curved or elevated
 routes, retrofits, and planet-specific layouts remain explicit strategy
 boundaries rather than silently falling back to invented actions.
+
+The Base 1.0 compatibility campaign adds a checked-in, hashed legacy catalog,
+finite research bill, separately approved military ledger, deterministic
+architecture quotes, typed 32x32 module templates, and rail service contracts.
+It tracks 190 craftable legacy items (151 civilian and 39 military) against
+their real Base 2.0 equivalents. See
+[docs/base-1.0-campaign.md](docs/base-1.0-campaign.md) for the exact implemented
+boundary and the remaining release gates.
 
 ## Development
 
@@ -141,6 +157,8 @@ python scripts/run_headless_60spm.py --science red --timeout 600
 python scripts/run_headless_60spm.py --science logistic --timeout 600
 python scripts/run_headless_generic_production.py --timeout 1200
 python scripts/run_headless_rail_outpost.py --technology unlocked --skip-restarts --timeout 900
+python scripts/run_headless_legacy_campaign.py --stage-only --architecture hybrid-rail --speed 64
+python scripts/run_headless_fresh_campaign.py --seed 424242 --speed 64
 ```
 
 This packages a test-only helper separately, constructs the factory, restarts the
@@ -156,6 +174,24 @@ of the quoted 900 items/minute rate. Mining capacity includes deterministic
 headroom while the approved service quote remains one full transport belt.
 Its artifacts are written under
 `artifacts/headless-rail-outpost-unlocked/`.
+The fresh campaign command creates a normal Base-only world with enemy-base
+autoplace disabled. It does not clear terrain, replace tiles, grant research,
+create resources, or install a powered depot. It verifies map provenance,
+fixture-mutation rejection, provisional spawn surveying, and save/SQLite
+recovery under `artifacts/headless-fresh-campaign/`.
+
+Run the in-development full Base 1.0 campaign or observe it live:
+
+```powershell
+python scripts/run_headless_legacy_campaign.py --architecture hybrid-rail --speed 64
+python scripts/run_headless_legacy_campaign.py --watch --architecture hybrid-rail --speed 4
+python scripts/run_headless_fresh_campaign.py --watch --open-client --speed 4
+```
+
+Watch mode publishes the private local game server on
+`127.0.0.1:34197` and places joined players in a fixture-only, read-only
+spectator group. The overlay reports mission, research, catalog, science, rail,
+worker, budget, and verification state.
 
 Run the nightly/manual safety cases locally:
 
@@ -181,6 +217,8 @@ python scripts/package_mod.py
 ```
 
 See [docs/architecture.md](docs/architecture.md),
+[docs/base-1.0-campaign.md](docs/base-1.0-campaign.md),
+[docs/blueprint-tooling.md](docs/blueprint-tooling.md),
 [docs/bridge-protocol.md](docs/bridge-protocol.md),
 [docs/missions.md](docs/missions.md), and
 [docs/server-setup.md](docs/server-setup.md) for implementation and operating

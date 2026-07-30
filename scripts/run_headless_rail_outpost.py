@@ -55,9 +55,7 @@ def mutate(
         payload,
     )
     if not result.get("ok"):
-        raise RuntimeError(
-            str(result.get("error", "fixture mutation failed"))
-        )
+        raise RuntimeError(str(result.get("error", "fixture mutation failed")))
     return result
 
 
@@ -95,9 +93,7 @@ def prepare_world(
     )
     technologies = ["electric-mining-drill"]
     if railway_unlocked:
-        technologies.extend(
-            ("railway", "automated-rail-transportation")
-        )
+        technologies.extend(("railway", "automated-rail-transportation"))
     researched = mutate(
         scenario,
         {
@@ -106,9 +102,7 @@ def prepare_world(
             "technologies": technologies,
         },
     )
-    supplies = (
-        scenario.bridge().snapshot().supply_chests.get("player") or []
-    )
+    supplies = scenario.bridge().snapshot().supply_chests.get("player") or []
     routing_depot = next(
         (
             supply
@@ -153,7 +147,7 @@ def prepare_world(
             "items": {
                 "electric-mining-drill": 80,
                 "locomotive": 4,
-                "cargo-wagon": 4,
+                "cargo-wagon": 8,
                 "train-stop": 4,
             },
         },
@@ -189,9 +183,7 @@ def canonical_mission(
     mission_id: str,
 ) -> MissionState:
     return next(
-        mission
-        for mission in bridge.missions()
-        if mission.spec.id == mission_id
+        mission for mission in bridge.missions() if mission.spec.id == mission_id
     )
 
 
@@ -274,17 +266,13 @@ def advance_to_construction(
             and "typed construction strategy is required"
             not in advanced.blocker.lower()
         ):
-            raise RuntimeError(
-                f"rail strategy failed: {advanced.blocker}"
-            )
+            raise RuntimeError(f"rail strategy failed: {advanced.blocker}")
         mission = canonical_mission(bridge, mission_id)
         if mission.status in {
             MissionStatus.BLOCKED,
             MissionStatus.CANCELLED,
         }:
-            raise RuntimeError(
-                f"mission {mission.status.value}: {mission.blocker}"
-            )
+            raise RuntimeError(f"mission {mission.status.value}: {mission.blocker}")
         task = construction_task(bridge, mission_id)
         if task is not None:
             if expect_research and not research_results:
@@ -293,11 +281,7 @@ def advance_to_construction(
                 )
             return task, research_results
         stage = next(
-            (
-                value
-                for value in mission.stages
-                if value.id == mission.current_stage_id
-            ),
+            (value for value in mission.stages if value.id == mission.current_stage_id),
             None,
         )
         if (
@@ -318,9 +302,7 @@ def advance_to_construction(
             research_results.append(
                 {
                     "stage_id": stage.id,
-                    "technologies": list(
-                        completed.get("technologies", [])
-                    ),
+                    "technologies": list(completed.get("technologies", [])),
                     "capability_before": before,
                     "capability_after": after,
                 }
@@ -366,9 +348,7 @@ def assert_rail_acceptance(
             plan_summary.get("approved_revision_hash", ""),
         )
     ):
-        raise AssertionError(
-            "plan, approval, and task revision hashes do not match"
-        )
+        raise AssertionError("plan, approval, and task revision hashes do not match")
     if task.mission_envelope_hash != mission.envelope.envelope_hash:
         raise AssertionError("task escaped the approved mission envelope")
     if report["committed_actions"] != report["planned_actions"]:
@@ -382,9 +362,7 @@ def assert_rail_acceptance(
             f"{report['planned_build_actions']} build actions"
         )
     if report["duplicate_entities"] != 0:
-        raise AssertionError(
-            f"found {report['duplicate_entities']} duplicate entities"
-        )
+        raise AssertionError(f"found {report['duplicate_entities']} duplicate entities")
     committed_by_worker = {
         str(worker): int(count)
         for worker, count in report.get(
@@ -418,18 +396,14 @@ def assert_rail_acceptance(
     services = dict(report.get("rail_services") or {})
     verification = dict(report.get("rail_verification") or {})
     if len(services) != 2 or set(services) != set(verification):
-        raise AssertionError(
-            "expected two authoritative, verified rail services"
-        )
+        raise AssertionError("expected two authoritative, verified rail services")
     for service_id, service in services.items():
         if service.get("item") not in {"iron-ore", "copper-ore"}:
             raise AssertionError(
                 f"{service_id} carries unexpected cargo {service.get('item')}"
             )
         if int(service.get("delivery_count", 0)) < 2:
-            raise AssertionError(
-                f"{service_id} completed fewer than two deliveries"
-            )
+            raise AssertionError(f"{service_id} completed fewer than two deliveries")
         measured = float(
             verification[service_id].get(
                 "measured_rate_per_minute",
@@ -439,8 +413,7 @@ def assert_rail_acceptance(
         minimum = float(service.get("minimum_rate_per_minute", 0))
         if measured + 0.01 < minimum:
             raise AssertionError(
-                f"{service_id} delivered {measured:.2f}/min, "
-                f"below {minimum:.2f}/min"
+                f"{service_id} delivered {measured:.2f}/min, below {minimum:.2f}/min"
             )
 
     before_replay = {
@@ -452,9 +425,7 @@ def assert_rail_acceptance(
     for package in task.work_packages:
         replay = bridge.work_package_step(task.id, str(package["id"]))
         if replay.get("status") != "complete":
-            raise AssertionError(
-                f"completed package replay failed: {replay}"
-            )
+            raise AssertionError(f"completed package replay failed: {replay}")
     replay_report = scenario.remote(
         "factorio_companion_test_helper",
         "report",
@@ -484,14 +455,10 @@ def assert_rail_acceptance(
             f"{canonical.status.value} {canonical.current_stage_id}"
         )
     if require_restarts and not all(restarts.values()):
-        raise AssertionError(
-            f"restart exercises were not reached: {restarts}"
-        )
+        raise AssertionError(f"restart exercises were not reached: {restarts}")
     note = str(task_summary.get("progress_note", ""))
     if "verified" not in note:
-        raise AssertionError(
-            f"task did not report rail verification: {note}"
-        )
+        raise AssertionError(f"task did not report rail verification: {note}")
     return {
         "scenario": "north-deposit-rail-outpost",
         "prompt": PROMPT,
@@ -516,9 +483,7 @@ def assert_rail_acceptance(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description=(
-            "Run the pinned north-deposit rail mission acceptance."
-        )
+        description=("Run the pinned north-deposit rail mission acceptance.")
     )
     parser.add_argument(
         "--image",
@@ -536,11 +501,7 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    artifact_dir = (
-        ROOT
-        / "artifacts"
-        / f"headless-rail-outpost-{args.technology}"
-    )
+    artifact_dir = ROOT / "artifacts" / f"headless-rail-outpost-{args.technology}"
     scenario = HeadlessScenario(
         args.image,
         args.rcon_port,
@@ -567,16 +528,8 @@ def main() -> int:
         )
         zone = dict(mission.envelope.expansion_zones[0])
         context_center = {
-            "x": (
-                float(zone["left_top_x"])
-                + float(zone["right_bottom_x"])
-            )
-            / 2,
-            "y": (
-                float(zone["left_top_y"])
-                + float(zone["right_bottom_y"])
-            )
-            / 2,
+            "x": (float(zone["left_top_x"]) + float(zone["right_bottom_x"])) / 2,
+            "y": (float(zone["left_top_y"]) + float(zone["right_bottom_y"])) / 2,
         }
         planning_context = bridge.site_context(
             "nauvis",
@@ -594,9 +547,7 @@ def main() -> int:
             mission.spec.id,
         )
         if not approval.get("ok"):
-            raise AssertionError(
-                f"synthetic mission approval failed: {approval}"
-            )
+            raise AssertionError(f"synthetic mission approval failed: {approval}")
         task, research_results = advance_to_construction(
             scenario,
             bridge,

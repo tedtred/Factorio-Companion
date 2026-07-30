@@ -8,14 +8,17 @@ from typing import Any, Iterable
 
 from .copilot_models import (
     Alert,
+    ArchitectureQuote,
+    CatalogProfile,
     Observation,
     PlanRevision,
     PlanSketch,
     StrategyCandidate,
 )
+from .world_state import BootstrapState, SurveySector, WorldProfile
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 5
 
 
 class CompanionStateStore:
@@ -250,6 +253,334 @@ class CompanionStateStore:
             StrategyCandidate.from_dict(json.loads(str(row["payload_json"])))
             for row in rows
         ]
+
+    def save_catalog_profile(self, profile: CatalogProfile) -> None:
+        self.connection.execute(
+            """
+            INSERT INTO catalog_profiles(
+                profile_id, manifest_hash, source_game_version,
+                runtime_game_version, payload_json, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(profile_id, manifest_hash)
+            DO UPDATE SET
+                source_game_version = excluded.source_game_version,
+                runtime_game_version = excluded.runtime_game_version,
+                payload_json = excluded.payload_json
+            """,
+            (
+                profile.id,
+                profile.manifest_hash,
+                profile.source_game_version,
+                profile.runtime_game_version,
+                json.dumps(
+                    profile.to_dict(),
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ),
+                time.time(),
+            ),
+        )
+        self.connection.commit()
+
+    def load_catalog_profile(
+        self,
+        profile_id: str,
+        manifest_hash: str = "",
+    ) -> CatalogProfile | None:
+        if manifest_hash:
+            row = self.connection.execute(
+                """
+                SELECT payload_json
+                FROM catalog_profiles
+                WHERE profile_id = ? AND manifest_hash = ?
+                """,
+                (profile_id, manifest_hash),
+            ).fetchone()
+        else:
+            row = self.connection.execute(
+                """
+                SELECT payload_json
+                FROM catalog_profiles
+                WHERE profile_id = ?
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (profile_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return CatalogProfile.from_dict(
+            json.loads(str(row["payload_json"]))
+        )
+
+    def save_architecture_quotes(
+        self,
+        mission_id: str,
+        capability_fingerprint: str,
+        quotes: Iterable[ArchitectureQuote],
+    ) -> None:
+        now = time.time()
+        self.connection.executemany(
+            """
+            INSERT INTO architecture_quotes(
+                mission_id, architecture, capability_fingerprint,
+                payload_json, created_at
+            )
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(mission_id, architecture, capability_fingerprint)
+            DO UPDATE SET
+                payload_json = excluded.payload_json,
+                created_at = excluded.created_at
+            """,
+            [
+                (
+                    mission_id,
+                    quote.architecture.value,
+                    capability_fingerprint,
+                    json.dumps(
+                        quote.to_dict(),
+                        separators=(",", ":"),
+                        sort_keys=True,
+                    ),
+                    now,
+                )
+                for quote in quotes
+            ],
+        )
+        self.connection.commit()
+
+    def architecture_quotes(
+        self,
+        mission_id: str,
+        capability_fingerprint: str = "",
+    ) -> list[ArchitectureQuote]:
+        if capability_fingerprint:
+            rows = self.connection.execute(
+                """
+                SELECT payload_json
+                FROM architecture_quotes
+                WHERE mission_id = ? AND capability_fingerprint = ?
+                ORDER BY architecture
+                """,
+                (mission_id, capability_fingerprint),
+            ).fetchall()
+        else:
+            rows = self.connection.execute(
+                """
+                SELECT payload_json
+                FROM architecture_quotes
+                WHERE mission_id = ?
+                  AND capability_fingerprint = (
+                    SELECT capability_fingerprint
+                    FROM architecture_quotes
+                    WHERE mission_id = ?
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                  )
+                ORDER BY architecture
+                """,
+                (mission_id, mission_id),
+            ).fetchall()
+        return [
+            ArchitectureQuote.from_dict(
+                json.loads(str(row["payload_json"]))
+            )
+            for row in rows
+        ]
+
+    def save_catalog_planning(
+        self,
+        mission_id: str,
+        profile_hash: str,
+        payload: dict[str, Any],
+    ) -> None:
+        self.connection.execute(
+            """
+            INSERT INTO catalog_planning(
+                mission_id, profile_hash, payload_json, updated_at
+            )
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(mission_id)
+            DO UPDATE SET
+                profile_hash = excluded.profile_hash,
+                payload_json = excluded.payload_json,
+                updated_at = excluded.updated_at
+            """,
+            (
+                mission_id,
+                profile_hash,
+                json.dumps(
+                    payload,
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ),
+                time.time(),
+            ),
+        )
+        self.connection.commit()
+
+    def catalog_planning(
+        self,
+        mission_id: str,
+    ) -> dict[str, Any] | None:
+        row = self.connection.execute(
+            """
+            SELECT profile_hash, payload_json, updated_at
+            FROM catalog_planning
+            WHERE mission_id = ?
+            """,
+            (mission_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "mission_id": mission_id,
+            "profile_hash": str(row["profile_hash"]),
+            "payload": json.loads(str(row["payload_json"])),
+            "updated_at": float(row["updated_at"]),
+        }
+
+    def save_world_profile(self, profile: WorldProfile) -> None:
+        self.connection.execute(
+            """
+            INSERT INTO world_profile_cache(
+                profile_fingerprint, surface, force_name, payload_json,
+                observed_at
+            )
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(profile_fingerprint)
+            DO UPDATE SET
+                surface = excluded.surface,
+                force_name = excluded.force_name,
+                payload_json = excluded.payload_json,
+                observed_at = excluded.observed_at
+            """,
+            (
+                profile.profile_fingerprint,
+                profile.surface,
+                profile.force,
+                json.dumps(
+                    profile.to_dict(),
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ),
+                time.time(),
+            ),
+        )
+        self.connection.commit()
+
+    def load_world_profile(
+        self,
+        profile_fingerprint: str,
+    ) -> WorldProfile | None:
+        row = self.connection.execute(
+            """
+            SELECT payload_json
+            FROM world_profile_cache
+            WHERE profile_fingerprint = ?
+            """,
+            (profile_fingerprint,),
+        ).fetchone()
+        if row is None:
+            return None
+        return WorldProfile.from_dict(json.loads(str(row["payload_json"])))
+
+    def save_survey_sector(
+        self,
+        sector: SurveySector,
+        profile_fingerprint: str,
+    ) -> None:
+        self.connection.execute(
+            """
+            INSERT INTO survey_summaries(
+                profile_fingerprint, sector_id, surface, force_name,
+                payload_json, observed_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(profile_fingerprint, sector_id)
+            DO UPDATE SET
+                surface = excluded.surface,
+                force_name = excluded.force_name,
+                payload_json = excluded.payload_json,
+                observed_at = excluded.observed_at
+            """,
+            (
+                profile_fingerprint,
+                sector.id,
+                sector.surface,
+                sector.force,
+                json.dumps(
+                    sector.to_dict(),
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ),
+                time.time(),
+            ),
+        )
+        self.connection.commit()
+
+    def cached_survey_sectors(
+        self,
+        profile_fingerprint: str,
+    ) -> list[SurveySector]:
+        rows = self.connection.execute(
+            """
+            SELECT payload_json
+            FROM survey_summaries
+            WHERE profile_fingerprint = ?
+            ORDER BY sector_id
+            """,
+            (profile_fingerprint,),
+        ).fetchall()
+        return [
+            SurveySector.from_dict(json.loads(str(row["payload_json"])))
+            for row in rows
+        ]
+
+    def save_bootstrap_state(self, state: BootstrapState) -> None:
+        self.connection.execute(
+            """
+            INSERT INTO bootstrap_notes(
+                bootstrap_id, profile_fingerprint, payload_json, observed_at
+            )
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(bootstrap_id)
+            DO UPDATE SET
+                profile_fingerprint = excluded.profile_fingerprint,
+                payload_json = excluded.payload_json,
+                observed_at = excluded.observed_at
+            """,
+            (
+                state.id,
+                state.world_profile_fingerprint,
+                json.dumps(
+                    state.to_dict(),
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ),
+                time.time(),
+            ),
+        )
+        self.connection.commit()
+
+    def load_bootstrap_state(
+        self,
+        bootstrap_id: str,
+    ) -> BootstrapState | None:
+        row = self.connection.execute(
+            """
+            SELECT payload_json
+            FROM bootstrap_notes
+            WHERE bootstrap_id = ?
+            """,
+            (bootstrap_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return BootstrapState.from_dict(
+            json.loads(str(row["payload_json"]))
+        )
 
     def set_mission_summary(
         self,
@@ -604,6 +935,71 @@ class CompanionStateStore:
                 summary TEXT NOT NULL,
                 payload_json TEXT NOT NULL,
                 updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS catalog_profiles(
+                profile_id TEXT NOT NULL,
+                manifest_hash TEXT NOT NULL,
+                source_game_version TEXT NOT NULL,
+                runtime_game_version TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                PRIMARY KEY(profile_id, manifest_hash)
+            );
+
+            CREATE TABLE IF NOT EXISTS architecture_quotes(
+                mission_id TEXT NOT NULL,
+                architecture TEXT NOT NULL,
+                capability_fingerprint TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                PRIMARY KEY(
+                    mission_id,
+                    architecture,
+                    capability_fingerprint
+                )
+            );
+            CREATE INDEX IF NOT EXISTS idx_architecture_quotes_mission
+                ON architecture_quotes(mission_id, created_at);
+
+            CREATE TABLE IF NOT EXISTS catalog_planning(
+                mission_id TEXT PRIMARY KEY,
+                profile_hash TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS world_profile_cache(
+                profile_fingerprint TEXT PRIMARY KEY,
+                surface TEXT NOT NULL,
+                force_name TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                observed_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_world_profile_surface
+                ON world_profile_cache(surface, force_name, observed_at);
+
+            CREATE TABLE IF NOT EXISTS survey_summaries(
+                profile_fingerprint TEXT NOT NULL,
+                sector_id TEXT NOT NULL,
+                surface TEXT NOT NULL,
+                force_name TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                observed_at REAL NOT NULL,
+                PRIMARY KEY(profile_fingerprint, sector_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_survey_summaries_world
+                ON survey_summaries(
+                    profile_fingerprint,
+                    surface,
+                    force_name
+                );
+
+            CREATE TABLE IF NOT EXISTS bootstrap_notes(
+                bootstrap_id TEXT PRIMARY KEY,
+                profile_fingerprint TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                observed_at REAL NOT NULL
             );
             """
         )

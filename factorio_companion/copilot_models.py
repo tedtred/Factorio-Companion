@@ -109,6 +109,7 @@ class InputEndpoint:
     egress_direction: int | None = None
     egress_inserter_position: Position | None = None
     egress_belt_position: Position | None = None
+    egress_available: bool | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "InputEndpoint":
@@ -143,10 +144,17 @@ class InputEndpoint:
                 if data.get("egress_belt_position") is not None
                 else None
             ),
+            egress_available=(
+                bool(data["egress_available"])
+                if data.get("egress_available") is not None
+                else None
+            ),
         )
 
     @property
     def available_rate(self) -> float:
+        if self.egress_available is False:
+            return 0.0
         capacity = min(120.0, max(0.0, self.rate_per_minute))
         if self.available_rate_per_minute < 0:
             return capacity
@@ -396,6 +404,677 @@ class MissionStageStatus(str, Enum):
     CANCELLED = "cancelled"
 
 
+class FactoryArchitecture(str, Enum):
+    AUTO = "auto"
+    HYBRID_RAIL = "hybrid-rail"
+    RAIL_CITY_BLOCK = "rail-city-block"
+    MAIN_BUS = "main-bus"
+
+
+@dataclass(frozen=True)
+class LegacyPrototypeMap:
+    legacy_name: str
+    current_name: str
+    prototype_type: str
+    mapping_kind: str = "exact"
+    rationale: str = ""
+    behavior_check: str = ""
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "LegacyPrototypeMap":
+        return cls(
+            legacy_name=str(data.get("legacy_name", "")),
+            current_name=str(data.get("current_name", "")),
+            prototype_type=str(data.get("prototype_type", "item")),
+            mapping_kind=str(data.get("mapping_kind", "exact")),
+            rationale=str(data.get("rationale", "")),
+            behavior_check=str(data.get("behavior_check", "")),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        data = {
+            "legacy_name": self.legacy_name,
+            "current_name": self.current_name,
+            "prototype_type": self.prototype_type,
+            "mapping_kind": self.mapping_kind,
+        }
+        if self.rationale:
+            data["rationale"] = self.rationale
+        if self.behavior_check:
+            data["behavior_check"] = self.behavior_check
+        return data
+
+
+@dataclass(frozen=True)
+class CatalogTarget:
+    item: str
+    target_kind: str
+    catalog_id: str = ""
+    stock_amount: int = 0
+    target_rate_per_minute: float = 0.0
+    minimum_rate_per_minute: float = 0.0
+    stock_class: str = "general"
+    behavior_check: str = ""
+    permission_class: str = "construction"
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "CatalogTarget":
+        return cls(
+            item=str(data.get("item", "")),
+            target_kind=str(data.get("target_kind", "stock")),
+            catalog_id=str(data.get("catalog_id", "")),
+            stock_amount=int(data.get("stock_amount", 0)),
+            target_rate_per_minute=float(
+                data.get("target_rate_per_minute", 0)
+            ),
+            minimum_rate_per_minute=float(
+                data.get("minimum_rate_per_minute", 0)
+            ),
+            stock_class=str(data.get("stock_class", "general")),
+            behavior_check=str(data.get("behavior_check", "")),
+            permission_class=str(
+                data.get("permission_class", "construction")
+            ),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        data = {
+            "item": self.item,
+            "target_kind": self.target_kind,
+            "catalog_id": self.catalog_id,
+            "stock_amount": self.stock_amount,
+            "target_rate_per_minute": float(self.target_rate_per_minute),
+            "minimum_rate_per_minute": float(
+                self.minimum_rate_per_minute
+            ),
+            "stock_class": self.stock_class,
+            "permission_class": self.permission_class,
+        }
+        if self.behavior_check:
+            data["behavior_check"] = self.behavior_check
+        return data
+
+
+@dataclass(frozen=True)
+class CatalogEntry:
+    legacy_name: str
+    current_name: str
+    recipe: str
+    product_amount: float = 1.0
+    technologies: tuple[str, ...] = ()
+    item_group: str = ""
+    mechanic_family: str = "fixed-recipe"
+    stock_class: str = "general"
+    stack_size: int = 1
+    military: bool = False
+    mapping_kind: str = "exact"
+    behavior_check: str = ""
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "CatalogEntry":
+        return cls(
+            legacy_name=str(
+                data.get("legacy_name") or data.get("name") or ""
+            ),
+            current_name=str(
+                data.get("current_name")
+                or data.get("legacy_name")
+                or data.get("name")
+                or ""
+            ),
+            recipe=str(data.get("recipe", "")),
+            product_amount=float(data.get("product_amount", 1)),
+            technologies=tuple(
+                str(value) for value in data.get("technologies", [])
+            ),
+            item_group=str(data.get("item_group", "")),
+            mechanic_family=str(
+                data.get("mechanic_family", "fixed-recipe")
+            ),
+            stock_class=str(data.get("stock_class", "general")),
+            stack_size=max(1, int(data.get("stack_size", 1))),
+            military=bool(data.get("military", False)),
+            mapping_kind=str(data.get("mapping_kind", "exact")),
+            behavior_check=str(data.get("behavior_check", "")),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        data = {
+            "legacy_name": self.legacy_name,
+            "current_name": self.current_name,
+            "recipe": self.recipe,
+            "product_amount": float(self.product_amount),
+            "technologies": list(self.technologies),
+            "item_group": self.item_group,
+            "mechanic_family": self.mechanic_family,
+            "stock_class": self.stock_class,
+            "stack_size": self.stack_size,
+            "military": self.military,
+            "mapping_kind": self.mapping_kind,
+        }
+        if self.behavior_check:
+            data["behavior_check"] = self.behavior_check
+        return data
+
+
+@dataclass(frozen=True)
+class CatalogProfile:
+    id: str
+    source_game_version: str
+    runtime_game_version: str
+    difficulty: str
+    entries: tuple[CatalogEntry, ...]
+    item_mappings: tuple[LegacyPrototypeMap, ...] = ()
+    technology_mappings: tuple[LegacyPrototypeMap, ...] = ()
+    finite_technologies: tuple[str, ...] = ()
+    legacy_technologies: tuple["TechnologySpec", ...] = ()
+    excluded_prototypes: tuple[str, ...] = ()
+    declared_hash: str = ""
+
+    @property
+    def manifest_hash(self) -> str:
+        encoded = json.dumps(
+            self._canonical_dict(),
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "CatalogProfile":
+        return cls(
+            id=str(data.get("id", "")),
+            source_game_version=str(
+                data.get("source_game_version", "1.0.0")
+            ),
+            runtime_game_version=str(
+                data.get("runtime_game_version", "2.0.77")
+            ),
+            difficulty=str(data.get("difficulty", "normal")),
+            entries=tuple(
+                CatalogEntry.from_dict(value)
+                for value in data.get("entries", [])
+            ),
+            item_mappings=tuple(
+                LegacyPrototypeMap.from_dict(value)
+                for value in data.get("item_mappings", [])
+            ),
+            technology_mappings=tuple(
+                LegacyPrototypeMap.from_dict(value)
+                for value in data.get("technology_mappings", [])
+            ),
+            finite_technologies=tuple(
+                str(value)
+                for value in data.get("finite_technologies", [])
+            ),
+            legacy_technologies=tuple(
+                TechnologySpec.from_dict(value)
+                for value in data.get("legacy_technologies", [])
+            ),
+            excluded_prototypes=tuple(
+                str(value)
+                for value in data.get("excluded_prototypes", [])
+            ),
+            declared_hash=str(
+                data.get("manifest_hash") or data.get("declared_hash") or ""
+            ),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            **self._canonical_dict(),
+            "manifest_hash": self.manifest_hash,
+        }
+
+    def _canonical_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "source_game_version": self.source_game_version,
+            "runtime_game_version": self.runtime_game_version,
+            "difficulty": self.difficulty,
+            "entries": [entry.to_dict() for entry in self.entries],
+            "item_mappings": [
+                mapping.to_dict() for mapping in self.item_mappings
+            ],
+            "technology_mappings": [
+                mapping.to_dict() for mapping in self.technology_mappings
+            ],
+            "finite_technologies": list(self.finite_technologies),
+            "legacy_technologies": [
+                technology.to_dict()
+                for technology in self.legacy_technologies
+            ],
+            "excluded_prototypes": list(self.excluded_prototypes),
+        }
+
+
+@dataclass(frozen=True)
+class CatalogLedger:
+    mission_id: str
+    profile_id: str
+    profile_hash: str
+    targets: tuple[CatalogTarget, ...]
+    current_stock: dict[str, int] = field(default_factory=dict)
+    produced_totals: dict[str, int] = field(default_factory=dict)
+    behavior_checks: dict[str, bool] = field(default_factory=dict)
+    researched_technologies: tuple[str, ...] = ()
+    completed_items: tuple[str, ...] = ()
+    launch_count: int = 0
+    final_launch_tick: int = 0
+    status: str = "pending"
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "CatalogLedger | None":
+        if not data:
+            return None
+        return cls(
+            mission_id=str(data.get("mission_id", "")),
+            profile_id=str(data.get("profile_id", "")),
+            profile_hash=str(data.get("profile_hash", "")),
+            targets=tuple(
+                CatalogTarget.from_dict(value)
+                for value in data.get("targets", [])
+            ),
+            current_stock={
+                str(name): int(value)
+                for name, value in (data.get("current_stock") or {}).items()
+            },
+            produced_totals={
+                str(name): int(value)
+                for name, value in (
+                    data.get("produced_totals") or {}
+                ).items()
+            },
+            behavior_checks={
+                str(name): bool(value)
+                for name, value in (
+                    data.get("behavior_checks") or {}
+                ).items()
+            },
+            researched_technologies=tuple(
+                str(value)
+                for value in data.get("researched_technologies", [])
+            ),
+            completed_items=tuple(
+                str(value) for value in data.get("completed_items", [])
+            ),
+            launch_count=int(data.get("launch_count", 0)),
+            final_launch_tick=int(data.get("final_launch_tick", 0)),
+            status=str(data.get("status", "pending")),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "mission_id": self.mission_id,
+            "profile_id": self.profile_id,
+            "profile_hash": self.profile_hash,
+            "targets": [target.to_dict() for target in self.targets],
+            "current_stock": dict(self.current_stock),
+            "produced_totals": dict(self.produced_totals),
+            "behavior_checks": dict(self.behavior_checks),
+            "researched_technologies": list(
+                self.researched_technologies
+            ),
+            "completed_items": list(self.completed_items),
+            "launch_count": self.launch_count,
+            "final_launch_tick": self.final_launch_tick,
+            "status": self.status,
+        }
+
+
+@dataclass(frozen=True)
+class ArchitectureQuote:
+    architecture: FactoryArchitecture
+    feasible: bool
+    transport_cost: float
+    footprint_tiles: float
+    material_cost: int
+    expansion_headroom: float
+    power_kw: float = 0.0
+    reasons: tuple[str, ...] = ()
+    module_count: int = 0
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ArchitectureQuote":
+        return cls(
+            architecture=FactoryArchitecture(
+                str(data.get("architecture", FactoryArchitecture.AUTO.value))
+            ),
+            feasible=bool(data.get("feasible", False)),
+            transport_cost=float(data.get("transport_cost", 0)),
+            footprint_tiles=float(data.get("footprint_tiles", 0)),
+            material_cost=int(data.get("material_cost", 0)),
+            expansion_headroom=float(
+                data.get("expansion_headroom", 0)
+            ),
+            power_kw=float(data.get("power_kw", 0)),
+            reasons=tuple(
+                str(value) for value in data.get("reasons", [])
+            ),
+            module_count=int(data.get("module_count", 0)),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "architecture": self.architecture.value,
+            "feasible": self.feasible,
+            "transport_cost": float(self.transport_cost),
+            "footprint_tiles": float(self.footprint_tiles),
+            "material_cost": self.material_cost,
+            "expansion_headroom": float(self.expansion_headroom),
+            "power_kw": float(self.power_kw),
+            "reasons": list(self.reasons),
+            "module_count": self.module_count,
+        }
+
+
+@dataclass(frozen=True)
+class ModulePort:
+    id: str
+    side: str
+    offset: int
+    material_kind: str
+    direction: str
+    capacity_per_minute: float
+    material_name: str = ""
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ModulePort":
+        return cls(
+            id=str(data.get("id", "")),
+            side=str(data.get("side", "north")),
+            offset=int(data.get("offset", 0)),
+            material_kind=str(data.get("material_kind", "item")),
+            direction=str(data.get("direction", "input")),
+            capacity_per_minute=float(
+                data.get("capacity_per_minute", 0)
+            ),
+            material_name=str(data.get("material_name", "")),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "side": self.side,
+            "offset": self.offset,
+            "material_kind": self.material_kind,
+            "direction": self.direction,
+            "capacity_per_minute": float(self.capacity_per_minute),
+            "material_name": self.material_name,
+        }
+
+
+@dataclass(frozen=True)
+class ModuleTemplate:
+    id: str
+    version: int
+    capability: str
+    width: int
+    height: int
+    service_margin: int
+    ports: tuple[ModulePort, ...]
+    architectures: tuple[FactoryArchitecture, ...]
+    expansion_cells: int = 0
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ModuleTemplate":
+        return cls(
+            id=str(data.get("id", "")),
+            version=int(data.get("version", 1)),
+            capability=str(data.get("capability", "")),
+            width=int(data.get("width", 32)),
+            height=int(data.get("height", 32)),
+            service_margin=int(data.get("service_margin", 2)),
+            ports=tuple(
+                ModulePort.from_dict(value)
+                for value in data.get("ports", [])
+            ),
+            architectures=tuple(
+                FactoryArchitecture(str(value))
+                for value in data.get("architectures", [])
+            ),
+            expansion_cells=int(data.get("expansion_cells", 0)),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "version": self.version,
+            "capability": self.capability,
+            "width": self.width,
+            "height": self.height,
+            "service_margin": self.service_margin,
+            "ports": [port.to_dict() for port in self.ports],
+            "architectures": [
+                architecture.value for architecture in self.architectures
+            ],
+            "expansion_cells": self.expansion_cells,
+        }
+
+
+@dataclass(frozen=True)
+class ModuleInstance:
+    id: str
+    template_id: str
+    template_version: int
+    mission_id: str
+    stage_id: str
+    position: Position
+    rotation: int = 0
+    port_bindings: dict[str, str] = field(default_factory=dict)
+    status: str = "planned"
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ModuleInstance":
+        return cls(
+            id=str(data.get("id", "")),
+            template_id=str(data.get("template_id", "")),
+            template_version=int(data.get("template_version", 1)),
+            mission_id=str(data.get("mission_id", "")),
+            stage_id=str(data.get("stage_id", "")),
+            position=Position.from_dict(data.get("position")),
+            rotation=int(data.get("rotation", 0)),
+            port_bindings={
+                str(name): str(value)
+                for name, value in (
+                    data.get("port_bindings") or {}
+                ).items()
+            },
+            status=str(data.get("status", "planned")),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "template_id": self.template_id,
+            "template_version": self.template_version,
+            "mission_id": self.mission_id,
+            "stage_id": self.stage_id,
+            "position": self.position.to_dict(),
+            "rotation": self.rotation,
+            "port_bindings": dict(self.port_bindings),
+            "status": self.status,
+        }
+
+
+@dataclass(frozen=True)
+class RailStopContract:
+    id: str
+    station_name: str
+    role: str
+    material_kind: str
+    material_name: str
+    target_rate_per_minute: float
+    train_limit: int
+    cargo_filter: str = ""
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "RailStopContract":
+        return cls(
+            id=str(data.get("id", "")),
+            station_name=str(data.get("station_name", "")),
+            role=str(data.get("role", "loading")),
+            material_kind=str(data.get("material_kind", "item")),
+            material_name=str(data.get("material_name", "")),
+            target_rate_per_minute=float(
+                data.get("target_rate_per_minute", 0)
+            ),
+            train_limit=max(1, int(data.get("train_limit", 1))),
+            cargo_filter=str(data.get("cargo_filter", "")),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "station_name": self.station_name,
+            "role": self.role,
+            "material_kind": self.material_kind,
+            "material_name": self.material_name,
+            "target_rate_per_minute": float(
+                self.target_rate_per_minute
+            ),
+            "train_limit": self.train_limit,
+            "cargo_filter": self.cargo_filter,
+        }
+
+
+@dataclass(frozen=True)
+class RailService:
+    id: str
+    network_id: str
+    material_kind: str
+    material_name: str
+    source_id: str
+    target_id: str
+    target_rate_per_minute: float
+    minimum_rate_per_minute: float
+    locomotives: int
+    wagons: int
+    train_count: int
+    stops: tuple[RailStopContract, ...]
+    status: str = "planned"
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "RailService":
+        return cls(
+            id=str(data.get("id", "")),
+            network_id=str(data.get("network_id", "")),
+            material_kind=str(data.get("material_kind", "item")),
+            material_name=str(data.get("material_name", "")),
+            source_id=str(data.get("source_id", "")),
+            target_id=str(data.get("target_id", "")),
+            target_rate_per_minute=float(
+                data.get("target_rate_per_minute", 0)
+            ),
+            minimum_rate_per_minute=float(
+                data.get("minimum_rate_per_minute", 0)
+            ),
+            locomotives=max(1, int(data.get("locomotives", 1))),
+            wagons=max(1, int(data.get("wagons", 1))),
+            train_count=max(1, int(data.get("train_count", 1))),
+            stops=tuple(
+                RailStopContract.from_dict(value)
+                for value in data.get("stops", [])
+            ),
+            status=str(data.get("status", "planned")),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "network_id": self.network_id,
+            "material_kind": self.material_kind,
+            "material_name": self.material_name,
+            "source_id": self.source_id,
+            "target_id": self.target_id,
+            "target_rate_per_minute": float(
+                self.target_rate_per_minute
+            ),
+            "minimum_rate_per_minute": float(
+                self.minimum_rate_per_minute
+            ),
+            "locomotives": self.locomotives,
+            "wagons": self.wagons,
+            "train_count": self.train_count,
+            "stops": [stop.to_dict() for stop in self.stops],
+            "status": self.status,
+        }
+
+
+@dataclass(frozen=True)
+class RailNetworkSpec:
+    id: str
+    mission_id: str
+    force: str
+    surface: str
+    architecture: FactoryArchitecture
+    handedness: str = "right"
+    track_count: int = 2
+    signal_spacing: int = 64
+    item_train_locomotives: int = 1
+    item_train_wagons: int = 4
+    fluid_train_locomotives: int = 1
+    fluid_train_wagons: int = 2
+    services: tuple[RailService, ...] = ()
+    reuse_policy: str = "validated-only"
+    status: str = "planned"
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "RailNetworkSpec":
+        return cls(
+            id=str(data.get("id", "")),
+            mission_id=str(data.get("mission_id", "")),
+            force=str(data.get("force", "player")),
+            surface=str(data.get("surface", "nauvis")),
+            architecture=FactoryArchitecture(
+                str(
+                    data.get(
+                        "architecture",
+                        FactoryArchitecture.HYBRID_RAIL.value,
+                    )
+                )
+            ),
+            handedness=str(data.get("handedness", "right")),
+            track_count=int(data.get("track_count", 2)),
+            signal_spacing=int(data.get("signal_spacing", 64)),
+            item_train_locomotives=int(
+                data.get("item_train_locomotives", 1)
+            ),
+            item_train_wagons=int(data.get("item_train_wagons", 4)),
+            fluid_train_locomotives=int(
+                data.get("fluid_train_locomotives", 1)
+            ),
+            fluid_train_wagons=int(data.get("fluid_train_wagons", 2)),
+            services=tuple(
+                RailService.from_dict(value)
+                for value in data.get("services", [])
+            ),
+            reuse_policy=str(
+                data.get("reuse_policy", "validated-only")
+            ),
+            status=str(data.get("status", "planned")),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "mission_id": self.mission_id,
+            "force": self.force,
+            "surface": self.surface,
+            "architecture": self.architecture.value,
+            "handedness": self.handedness,
+            "track_count": self.track_count,
+            "signal_spacing": self.signal_spacing,
+            "item_train_locomotives": self.item_train_locomotives,
+            "item_train_wagons": self.item_train_wagons,
+            "fluid_train_locomotives": self.fluid_train_locomotives,
+            "fluid_train_wagons": self.fluid_train_wagons,
+            "services": [service.to_dict() for service in self.services],
+            "reuse_policy": self.reuse_policy,
+            "status": self.status,
+        }
+
+
 @dataclass(frozen=True)
 class MissionSpec:
     id: str
@@ -407,6 +1086,11 @@ class MissionSpec:
     preferred_surfaces: tuple[str, ...] = ("nauvis",)
     constraints: dict[str, Any] = field(default_factory=dict)
     completion_metrics: dict[str, float] = field(default_factory=dict)
+    catalog_profile: str = ""
+    catalog_profile_hash: str = ""
+    architecture: FactoryArchitecture = FactoryArchitecture.AUTO
+    completion_policy: str = ""
+    linked_military_mission_id: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "MissionSpec":
@@ -425,6 +1109,15 @@ class MissionSpec:
                 str(name): float(value)
                 for name, value in (data.get("completion_metrics") or {}).items()
             },
+            catalog_profile=str(data.get("catalog_profile", "")),
+            catalog_profile_hash=str(data.get("catalog_profile_hash", "")),
+            architecture=FactoryArchitecture(
+                str(data.get("architecture", FactoryArchitecture.AUTO.value))
+            ),
+            completion_policy=str(data.get("completion_policy", "")),
+            linked_military_mission_id=str(
+                data.get("linked_military_mission_id", "")
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -440,6 +1133,11 @@ class MissionSpec:
             "completion_metrics": {
                 name: float(value) for name, value in self.completion_metrics.items()
             },
+            "catalog_profile": self.catalog_profile,
+            "catalog_profile_hash": self.catalog_profile_hash,
+            "architecture": self.architecture.value,
+            "completion_policy": self.completion_policy,
+            "linked_military_mission_id": self.linked_military_mission_id,
         }
 
 
@@ -463,6 +1161,13 @@ class MissionEnvelope:
     allow_deconstruction: bool = False
     allow_military: bool = False
     allow_cross_surface: bool = False
+    envelope_schema: int = 1
+    catalog_profile_hash: str = ""
+    architecture: FactoryArchitecture = FactoryArchitecture.AUTO
+    module_template_versions: dict[str, int] = field(default_factory=dict)
+    rail_standard: str = ""
+    research_closure_hash: str = ""
+    stock_targets_hash: str = ""
 
     @property
     def envelope_hash(self) -> str:
@@ -503,6 +1208,24 @@ class MissionEnvelope:
             allow_deconstruction=bool(data.get("allow_deconstruction", False)),
             allow_military=bool(data.get("allow_military", False)),
             allow_cross_surface=bool(data.get("allow_cross_surface", False)),
+            envelope_schema=int(data.get("envelope_schema", 1)),
+            catalog_profile_hash=str(
+                data.get("catalog_profile_hash", "")
+            ),
+            architecture=FactoryArchitecture(
+                str(data.get("architecture", FactoryArchitecture.AUTO.value))
+            ),
+            module_template_versions={
+                str(name): int(value)
+                for name, value in (
+                    data.get("module_template_versions") or {}
+                ).items()
+            },
+            rail_standard=str(data.get("rail_standard", "")),
+            research_closure_hash=str(
+                data.get("research_closure_hash", "")
+            ),
+            stock_targets_hash=str(data.get("stock_targets_hash", "")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -511,7 +1234,7 @@ class MissionEnvelope:
         return data
 
     def _canonical_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "mission_id": self.mission_id,
             "owner_player": self.owner_player,
             "force": self.force,
@@ -527,6 +1250,21 @@ class MissionEnvelope:
             "allow_military": self.allow_military,
             "allow_cross_surface": self.allow_cross_surface,
         }
+        if self.envelope_schema >= 2:
+            data.update(
+                {
+                    "envelope_schema": self.envelope_schema,
+                    "catalog_profile_hash": self.catalog_profile_hash,
+                    "architecture": self.architecture.value,
+                    "module_template_versions": dict(
+                        self.module_template_versions
+                    ),
+                    "rail_standard": self.rail_standard,
+                    "research_closure_hash": self.research_closure_hash,
+                    "stock_targets_hash": self.stock_targets_hash,
+                }
+            )
+        return data
 
 
 @dataclass(frozen=True)
@@ -1133,6 +1871,10 @@ class MissionState:
     capability_fingerprint: str = ""
     blocker: str = ""
     revision: int = 1
+    catalog_ledger: CatalogLedger | None = None
+    architecture_quotes: tuple[ArchitectureQuote, ...] = ()
+    module_instances: tuple[ModuleInstance, ...] = ()
+    rail_network_ids: tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "MissionState":
@@ -1171,6 +1913,20 @@ class MissionState:
             capability_fingerprint=str(data.get("capability_fingerprint", "")),
             blocker=str(data.get("blocker", "")),
             revision=int(data.get("revision", 1)),
+            catalog_ledger=CatalogLedger.from_dict(
+                data.get("catalog_ledger")
+            ),
+            architecture_quotes=tuple(
+                ArchitectureQuote.from_dict(value)
+                for value in data.get("architecture_quotes", [])
+            ),
+            module_instances=tuple(
+                ModuleInstance.from_dict(value)
+                for value in data.get("module_instances", [])
+            ),
+            rail_network_ids=tuple(
+                str(value) for value in data.get("rail_network_ids", [])
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -1191,6 +1947,18 @@ class MissionState:
             "capability_fingerprint": self.capability_fingerprint,
             "blocker": self.blocker,
             "revision": self.revision,
+            "catalog_ledger": (
+                self.catalog_ledger.to_dict()
+                if self.catalog_ledger is not None
+                else None
+            ),
+            "architecture_quotes": [
+                quote.to_dict() for quote in self.architecture_quotes
+            ],
+            "module_instances": [
+                instance.to_dict() for instance in self.module_instances
+            ],
+            "rail_network_ids": list(self.rail_network_ids),
         }
 
 
@@ -1752,6 +2520,7 @@ class PlanRevision:
             if action.type in {
                 "build",
                 "register_input",
+                "register_fluid",
                 "register_supply",
                 "set_station_name",
                 "fuel_train",

@@ -350,6 +350,7 @@ def compile_fluid_pipe_routes(
     action_id_prefix: str = "pipe",
     fluid_priority: tuple[str, ...] = (),
     compact_straight_runs: bool = False,
+    grow_from_existing_network: bool = False,
 ) -> tuple[tuple[PlanAction, ...], dict[str, tuple[str, ...]]]:
     occupied = set(blocked_tiles)
     crossing_tiles = set(underground_crossing_tiles)
@@ -408,8 +409,32 @@ def compile_fluid_pipe_routes(
     for route in ordered_routes:
         if not route.id or not route.fluid:
             raise ValueError("fluid routes require nonempty IDs and fluid names")
-        start = _tile(route.source)
+        declared_start = _tile(route.source)
         target = _tile(route.target)
+        start = declared_start
+        source_clearance = route.source_clearance
+        source_dependency = route.source_dependency
+        network_starts = [
+            tile
+            for tile, fluid in pipe_fluid_by_tile.items()
+            if grow_from_existing_network
+            and fluid == route.fluid
+            and pipe_entity_by_tile.get(tile) == "pipe"
+            and any(
+                (
+                    (tile[0] + dx, tile[1] + dy) not in occupied
+                    or (tile[0] + dx, tile[1] + dy) == target
+                )
+                for dx, dy in ((1, 0), (0, 1), (0, -1), (-1, 0))
+            )
+        ]
+        network_starts.sort(
+            key=lambda tile: (
+                abs(tile[0] - target[0]) + abs(tile[1] - target[1]),
+                tile[1],
+                tile[0],
+            )
+        )
         incompatible = {
             (tile[0] + dx, tile[1] + dy)
             for tile, fluid in pipe_fluid_by_tile.items()
@@ -427,13 +452,44 @@ def compile_fluid_pipe_routes(
                 f"{route.fluid} port for {route.id} touches an incompatible "
                 "planned fluid network"
             )
-        source_leg = [
-            start,
-            *(_tile(position) for position in route.source_clearance),
-        ]
         target_leg = [
             target,
             *(_tile(position) for position in route.target_clearance),
+        ]
+        existing_underground_tiles = {
+            tile
+            for tile, entity_name in pipe_entity_by_tile.items()
+            if entity_name == "pipe-to-ground"
+        }
+        declared_distance = abs(declared_start[0] - target[0]) + abs(
+            declared_start[1] - target[1]
+        )
+        for network_start in network_starts[:64]:
+            network_distance = abs(network_start[0] - target[0]) + abs(
+                network_start[1] - target[1]
+            )
+            if network_distance >= declared_distance:
+                continue
+            forced_candidate = {network_start, *target_leg}
+            candidate_blocked = (
+                occupied
+                | incompatible
+                | existing_underground_tiles
+            ) - forced_candidate
+            if not _bounded_path(
+                Position(network_start[0] + 0.5, network_start[1] + 0.5),
+                Position(target_leg[-1][0] + 0.5, target_leg[-1][1] + 0.5),
+                candidate_blocked,
+                2000,
+            ):
+                continue
+            start = network_start
+            source_clearance = ()
+            source_dependency = pipe_action_by_tile[network_start]
+            break
+        source_leg = [
+            start,
+            *(_tile(position) for position in source_clearance),
         ]
         for leg in (source_leg, target_leg):
             for left, right in zip(leg, leg[1:]):
@@ -444,16 +500,12 @@ def compile_fluid_pipe_routes(
         main_start = source_leg[-1]
         main_target = target_leg[-1]
         forced_tiles = set(source_leg) | set(target_leg)
-        existing_underground_tiles = {
-            tile
-            for tile, entity_name in pipe_entity_by_tile.items()
-            if entity_name == "pipe-to-ground"
-        }
         path_blocked = (
             occupied
             | incompatible
             | existing_underground_tiles
         ) - forced_tiles
+        surface_path_blocked = set(path_blocked)
         path: list[Position] = []
         underground_edges: set[
             tuple[tuple[int, int], tuple[int, int]]
@@ -471,6 +523,11 @@ def compile_fluid_pipe_routes(
                 crossing_tiles - incompatible - forced_tiles,
                 2000,
                 max_underground_distance=max_underground_distance,
+                underground_mouth_blocked={
+                    tile
+                    for tile, entity_name in pipe_entity_by_tile.items()
+                    if entity_name != "pipe-to-ground"
+                },
             )
             if not path:
                 break
@@ -558,6 +615,16 @@ def compile_fluid_pipe_routes(
             if not geometry_conflicts:
                 break
             path_blocked.update(geometry_conflicts)
+        if not path:
+            path = _bounded_path(
+                Position(main_start[0] + 0.5, main_start[1] + 0.5),
+                Position(main_target[0] + 0.5, main_target[1] + 0.5),
+                surface_path_blocked,
+                2000,
+            )
+            underground_edges = set()
+            underground_direction_by_tile = {}
+            geometry_conflicts = set()
         if path and geometry_conflicts:
             raise ValueError(
                 f"fluid route {route.id} has no reusable underground "
@@ -671,7 +738,7 @@ def compile_fluid_pipe_routes(
             )
 
         route_actions: list[str] = []
-        previous = route.source_dependency
+        previous = source_dependency
         for tile in path_tiles:
             position = Position(tile[0] + 0.5, tile[1] + 0.5)
             entity_name = (
@@ -1018,6 +1085,8 @@ class ResourceSpec:
     mining_time: float
     products: tuple[RecipeProduct, ...]
     category: str = "basic-solid"
+    required_fluid: str = ""
+    fluid_amount: float = 0.0
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ResourceSpec":
@@ -1038,6 +1107,8 @@ class ResourceSpec:
                 if value.get("name")
             ),
             category=str(data.get("category", "basic-solid")),
+            required_fluid=str(data.get("required_fluid", "")),
+            fluid_amount=max(0.0, float(data.get("fluid_amount", 0) or 0)),
         )
 
 
@@ -1298,10 +1369,15 @@ class ProceduralPlanner:
         endpoints = tuple(
             sorted(
                 (
-                    InputEndpoint.from_dict(item)
-                    for item in snapshot.input_endpoints
-                    if str(item.get("force", "player")) == goal.force
-                    and str(item.get("surface", "nauvis")) == goal.surface
+                    endpoint
+                    for value in snapshot.input_endpoints
+                    for endpoint in (
+                        value
+                        if isinstance(value, InputEndpoint)
+                        else InputEndpoint.from_dict(value),
+                    )
+                    if endpoint.force == goal.force
+                    and endpoint.surface == goal.surface
                 ),
                 key=lambda endpoint: (
                     endpoint.item,
@@ -1602,10 +1678,15 @@ class ProceduralPlanner:
         target_rate: float,
     ) -> PlanRevision | None:
         endpoints = [
-            InputEndpoint.from_dict(item)
-            for item in snapshot.input_endpoints
-            if str(item.get("force", "player")) == goal.force
-            and str(item.get("surface", "nauvis")) == goal.surface
+            endpoint
+            for value in snapshot.input_endpoints
+            for endpoint in (
+                value
+                if isinstance(value, InputEndpoint)
+                else InputEndpoint.from_dict(value),
+            )
+            if endpoint.force == goal.force
+            and endpoint.surface == goal.surface
         ]
         requirements = self._external_requirements(
             catalog,
@@ -1774,6 +1855,25 @@ class ProceduralPlanner:
         self._require_solid_entities(catalog)
 
         construction_bounds = goal.constraints.get("construction_bounds")
+        site_blocker_values = tuple(
+            goal.constraints.get("site_blockers") or ()
+        )
+        site_blocked = _site_blocker_tiles(site_blocker_values)
+        site_blocked.update(
+            _site_belt_exit_tiles(site_blocker_values)
+        )
+        site_blocked.update(
+            _construction_boundary_tiles(construction_bounds)
+        )
+        existing_underground_tunnels = frozenset(
+            (tile[0], tile[1], axis)
+            for value in site_blocker_values
+            if str(value.get("name", "")) == "underground-belt"
+            for tile in (
+                _tile(Position.from_dict(value.get("position"))),
+            )
+            for axis in (0, 1)
+        )
         last_error: ValueError | None = None
         compiled = None
         for spacing in (16, 24, 32):
@@ -1795,7 +1895,7 @@ class ProceduralPlanner:
                 candidate_budget = 4
             candidates = candidates[:candidate_budget]
             for candidate in candidates:
-                for route_variant in range(7):
+                for route_variant in range(2):
                     try:
                         ordered_power_poles = sorted(
                             power_poles,
@@ -1838,6 +1938,10 @@ class ProceduralPlanner:
                             catalog,
                             route_variant,
                             existing_power_anchors=existing_power_anchors,
+                            site_blocked=site_blocked,
+                            existing_underground_tunnels=(
+                                existing_underground_tunnels
+                            ),
                         )
                         _validate_actions_in_bounds(
                             candidate_layout[1],
@@ -1881,6 +1985,13 @@ class ProceduralPlanner:
             package_count=2,
         )
         targets = self._verification_targets(target_item, target_rate, nodes)
+        verification_warmup, verification_deadline = (
+            _material_flow_verification_timing(
+                actions,
+                flows,
+                catalog,
+            )
+        )
         estimated_power = sum(
             node.machine_count * node.machine.energy_usage_kw for node in nodes
         )
@@ -1939,6 +2050,8 @@ class ProceduralPlanner:
                 target_item,
                 target_rate,
                 target_rate * 0.9,
+                warmup_ticks=verification_warmup,
+                deadline_ticks=verification_deadline,
                 targets=targets,
             ),
             revision_schema=2,
@@ -2022,6 +2135,10 @@ class ProceduralPlanner:
         catalog: PrototypeCatalog,
         route_variant: int = 0,
         existing_power_anchors: tuple[Position, ...] = (),
+        site_blocked: set[tuple[int, int]] | None = None,
+        existing_underground_tunnels: frozenset[
+            tuple[int, int, int]
+        ] = frozenset(),
     ) -> tuple[
         Position,
         tuple[PlanAction, ...],
@@ -2034,18 +2151,11 @@ class ProceduralPlanner:
         previews: list[dict[str, Any]] = []
         required: Counter[str] = Counter()
         occupied: set[tuple[int, int]] = set()
-        site_blocked = _site_blocker_tiles(
-            goal.constraints.get("site_blockers") or []
-        )
-        underground_tunnels = {
-            (tile[0], tile[1], axis)
-            for value in goal.constraints.get("site_blockers") or []
-            if str(value.get("name", "")) == "underground-belt"
-            for tile in (
-                _tile(Position.from_dict(value.get("position"))),
+        if site_blocked is None:
+            site_blocked = _site_blocker_tiles(
+                goal.constraints.get("site_blockers") or []
             )
-            for axis in (0, 1)
-        }
+        underground_tunnels = set(existing_underground_tunnels)
         action_by_position: dict[tuple[int, int], str] = {}
         entity_by_position: dict[tuple[int, int], str] = {}
         action_ids_by_block: dict[str, list[str]] = defaultdict(list)
@@ -2073,12 +2183,6 @@ class ProceduralPlanner:
             values.sort(key=lambda item: item.recipe.name)
 
         block_specs: dict[str, dict[str, Any]] = {}
-        consumer_count_by_recipe: Counter[str] = Counter(
-            product_node[ingredient.name].recipe.name
-            for node in nodes
-            for ingredient in node.recipe.ingredients
-            if ingredient.name in product_node
-        )
         maximum_depth = max(nodes_by_depth, default=0)
         for depth in sorted(nodes_by_depth):
             for row, node in enumerate(nodes_by_depth[depth]):
@@ -2101,7 +2205,15 @@ class ProceduralPlanner:
                     "depth": depth,
                     "anchor": center,
                     "centers": [
-                        center.offset(index * 7, 0)
+                        center.offset(
+                            index
+                            * (
+                                12
+                                if len(node.recipe.ingredients) >= 3
+                                else 7
+                            ),
+                            0,
+                        )
                         for index in range(node.machine_count)
                     ],
                     "ports": [],
@@ -2121,6 +2233,7 @@ class ProceduralPlanner:
             flow_id: str = "",
             port_id: str = "",
             belt_to_ground_type: str = "",
+            filter_item: str = "",
         ) -> str:
             position = Position(math.floor(position.x) + 0.5, math.floor(position.y) + 0.5)
             key = _tile(position)
@@ -2219,6 +2332,8 @@ class ProceduralPlanner:
                 payload["material_item"] = material_item
             if belt_to_ground_type:
                 payload["belt_to_ground_type"] = belt_to_ground_type
+            if filter_item:
+                payload["filter_item"] = filter_item
             actions.append(
                 PlanAction(
                     id=action_id,
@@ -2248,6 +2363,7 @@ class ProceduralPlanner:
                         if belt_to_ground_type
                         else {}
                     ),
+                    **({"filter_item": filter_item} if filter_item else {}),
                 }
             )
             required[item] += 1
@@ -2291,6 +2407,10 @@ class ProceduralPlanner:
                 ingredient.name: node.crafts_per_minute * ingredient.amount
                 for ingredient in node.recipe.ingredients
             }
+            output_rate = sum(
+                node.crafts_per_minute * product.amount
+                for product in node.recipe.products
+            )
             ordered_ingredients = sorted(
                 node.recipe.ingredients,
                 key=lambda ingredient: (
@@ -2319,7 +2439,23 @@ class ProceduralPlanner:
                     "south-far",
                     "west-near",
                 )
+                if len(ordered_ingredients) == 5
+                else (
+                    "radial-north-left",
+                    "radial-north-center",
+                    "radial-north-right",
+                    "radial-south-left",
+                    "radial-south-center",
+                    "radial-south-right",
+                    "radial-west-top",
+                    "radial-west-center",
+                )
             )
+            if len(ordered_ingredients) > 5 and len(centers) != 1:
+                raise ValueError(
+                    f"{recipe_name} needs {len(centers)} radial cells; "
+                    "reduce the approved batch rate"
+                )
             first_x = round(centers[0].x)
             last_x = round(centers[-1].x)
             belt_left = first_x - 12
@@ -2327,6 +2463,96 @@ class ProceduralPlanner:
             for port_index, ingredient in enumerate(ordered_ingredients):
                 kind = port_kinds[port_index]
                 port_id = f"{block_id}-port-{port_index + 1}"
+                if kind.startswith("radial-"):
+                    radial_slots = {
+                        "radial-north-left": (
+                            (-1, -2),
+                            (-1, -3),
+                            Direction.NORTH,
+                            Direction.SOUTH,
+                        ),
+                        "radial-north-center": (
+                            (0, -2),
+                            (0, -3),
+                            Direction.NORTH,
+                            Direction.SOUTH,
+                        ),
+                        "radial-north-right": (
+                            (1, -2),
+                            (1, -3),
+                            Direction.NORTH,
+                            Direction.SOUTH,
+                        ),
+                        "radial-south-left": (
+                            (-1, 2),
+                            (-1, 3),
+                            Direction.SOUTH,
+                            Direction.NORTH,
+                        ),
+                        "radial-south-center": (
+                            (0, 2),
+                            (0, 3),
+                            Direction.SOUTH,
+                            Direction.NORTH,
+                        ),
+                        "radial-south-right": (
+                            (1, 2),
+                            (1, 3),
+                            Direction.SOUTH,
+                            Direction.NORTH,
+                        ),
+                        "radial-west-top": (
+                            (-2, -1),
+                            (-3, -1),
+                            Direction.WEST,
+                            Direction.EAST,
+                        ),
+                        "radial-west-center": (
+                            (-2, 0),
+                            (-3, 0),
+                            Direction.WEST,
+                            Direction.EAST,
+                        ),
+                    }
+                    (
+                        inserter_offset,
+                        belt_offset,
+                        inserter_direction,
+                        belt_direction,
+                    ) = radial_slots[kind]
+                    center = centers[0]
+                    belt_position = center.offset(*belt_offset)
+                    belt_action = add(
+                        "transport-belt",
+                        "transport-belt",
+                        belt_position,
+                        belt_direction,
+                        f"input:{ingredient.name}",
+                        block_id=block_id,
+                        port_id=port_id,
+                    )
+                    add(
+                        "fast-inserter",
+                        "fast-inserter",
+                        center.offset(*inserter_offset),
+                        inserter_direction,
+                        f"feed:{ingredient.name}",
+                        depends_on=(machine_actions[0], belt_action),
+                        block_id=block_id,
+                        port_id=port_id,
+                    )
+                    spec["ports"].append(
+                        {
+                            "id": port_id,
+                            "item": ingredient.name,
+                            "rate_per_minute": input_rates[ingredient.name],
+                            "kind": kind,
+                            "position": belt_position,
+                            "alternate_position": belt_position,
+                            "route_positions": (belt_position,),
+                        }
+                    )
+                    continue
                 if kind == "north-near":
                     belt_y = round(centers[0].y) - 3
                     inserter_y = round(centers[0].y) - 2
@@ -2467,65 +2693,59 @@ class ProceduralPlanner:
 
             for machine_index, center in enumerate(centers):
                 south_output = len(ordered_ingredients) <= 2
-                output_inserter = add(
-                    "fast-inserter",
-                    "fast-inserter",
-                    center.offset(0, 2) if south_output else center.offset(2, 0),
-                    Direction.NORTH if south_output else Direction.WEST,
-                    f"output:{recipe_name}",
-                    depends_on=(machine_actions[machine_index],),
-                    block_id=block_id,
+                output_rate_per_machine = output_rate / len(centers)
+                needed_output_inserters = max(
+                    1,
+                    math.ceil(output_rate_per_machine / 120.0),
                 )
-                chest_position = (
-                    center.offset(0, 3)
-                    if south_output
-                    else center.offset(3, 0)
-                )
-                chest_action = add(
-                    "steel-chest",
-                    "steel-chest",
-                    chest_position,
-                    0,
-                    f"buffer:{recipe_name}",
-                    depends_on=(output_inserter,),
-                    block_id=block_id,
-                )
-                spec["output_chests"].append(
-                    {
-                        "position": chest_position,
-                        "action_id": chest_action,
-                    }
-                )
-            if (
-                consumer_count_by_recipe[recipe_name] > len(spec["output_chests"])
-                and centers
-            ):
-                center = centers[0]
-                output_inserter = add(
-                    "fast-inserter",
-                    "fast-inserter",
-                    center.offset(2, 0),
-                    Direction.WEST,
-                    f"output:{recipe_name}",
-                    depends_on=(machine_actions[0],),
-                    block_id=block_id,
-                )
-                chest_position = center.offset(3, 0)
-                chest_action = add(
-                    "steel-chest",
-                    "steel-chest",
-                    chest_position,
-                    0,
-                    f"buffer:{recipe_name}",
-                    depends_on=(output_inserter,),
-                    block_id=block_id,
-                )
-                spec["output_chests"].append(
-                    {
-                        "position": chest_position,
-                        "action_id": chest_action,
-                    }
-                )
+                if needed_output_inserters > 3:
+                    raise ValueError(
+                        f"{recipe_name} output needs "
+                        f"{needed_output_inserters} inserters per machine"
+                    )
+                output_offsets = {
+                    1: (0,),
+                    2: (-1, 1),
+                    3: (-1, 0, 1),
+                }[needed_output_inserters]
+                for output_offset in output_offsets:
+                    inserter_position = (
+                        center.offset(output_offset, 2)
+                        if south_output
+                        else center.offset(2, output_offset)
+                    )
+                    output_inserter = add(
+                        "fast-inserter",
+                        "fast-inserter",
+                        inserter_position,
+                        Direction.NORTH if south_output else Direction.WEST,
+                        f"output:{recipe_name}",
+                        depends_on=(machine_actions[machine_index],),
+                        block_id=block_id,
+                    )
+                    chest_position = (
+                        center.offset(output_offset, 3)
+                        if south_output
+                        else center.offset(3, output_offset)
+                    )
+                    chest_action = add(
+                        "steel-chest",
+                        "steel-chest",
+                        chest_position,
+                        0,
+                        f"buffer:{recipe_name}",
+                        depends_on=(output_inserter,),
+                        block_id=block_id,
+                    )
+                    spec["output_chests"].append(
+                        {
+                            "position": chest_position,
+                            "action_id": chest_action,
+                            "egress_offset": (
+                                (0, 1) if south_output else (1, 0)
+                            ),
+                        }
+                    )
 
         _validate_dedicated_belt_connections(actions)
 
@@ -2533,19 +2753,26 @@ class ProceduralPlanner:
             _tile(Position.from_dict(preview.get("position")))
             for preview in previews
         }
+        machine_footprint_tiles: set[tuple[int, int]] = set()
         for preview in previews:
             if str(preview.get("role", "")).startswith("machine:"):
                 position = Position.from_dict(preview.get("position"))
                 center_x, center_y = _tile(position)
-                routing_blocked.update(
+                footprint = {
                     (center_x + dx, center_y + dy)
                     for dx in (-1, 0, 1)
                     for dy in (-1, 0, 1)
-                )
+                }
+                machine_footprint_tiles.update(footprint)
+                routing_blocked.update(footprint)
         routing_blocked.update(site_blocked)
 
         endpoint_by_id = {endpoint.id: endpoint for endpoint in endpoints}
         source_reservations: dict[str, set[tuple[int, int]]] = {}
+        mergeable_endpoint_reservations: dict[
+            str,
+            set[tuple[int, int]],
+        ] = defaultdict(set)
         for endpoint in endpoints:
             if (
                 endpoint.egress_inserter_position is not None
@@ -2564,7 +2791,7 @@ class ProceduralPlanner:
                                 offset[1] * distance,
                             )
                         )
-                        for distance in range(1, 5)
+                        for distance in range(1, 7)
                     }
                     if offset is not None
                     else {
@@ -2572,6 +2799,16 @@ class ProceduralPlanner:
                         _tile(endpoint.egress_belt_position),
                     }
                 )
+                if offset is not None:
+                    mergeable_endpoint_reservations[endpoint.item].update(
+                        _tile(
+                            endpoint.position.offset(
+                                offset[0] * distance,
+                                offset[1] * distance,
+                            )
+                        )
+                        for distance in range(3, 7)
+                    )
             else:
                 source_reservations[endpoint.id] = {
                     _tile(endpoint.position.offset(dx, dy))
@@ -2586,25 +2823,20 @@ class ProceduralPlanner:
                         (axis_x * distance, axis_y * distance),
                     )
                 }
-        consumed_items = {
-            ingredient.name
-            for node in nodes
-            for ingredient in node.recipe.ingredients
-        }
         for spec in block_specs.values():
             reserved: set[tuple[int, int]] = set()
-            product_names = {
-                product.name for product in spec["node"].recipe.products
-            }
-            if product_names & consumed_items:
-                for chest in spec["output_chests"]:
-                    position = chest["position"]
-                    reserved.update(
-                        _tile(position.offset(dx, dy))
-                        for axis_x, axis_y in ((1, 0), (0, 1), (0, -1), (-1, 0))
-                        for distance in range(1, 3)
-                        for dx, dy in ((axis_x * distance, axis_y * distance),)
+            for chest in spec["output_chests"]:
+                position = chest["position"]
+                axis_x, axis_y = chest["egress_offset"]
+                reserved.update(
+                    _tile(
+                        position.offset(
+                            axis_x * distance,
+                            axis_y * distance,
+                        )
                     )
+                    for distance in range(1, 7)
+                )
             source_reservations[str(spec["id"])] = reserved
         routing_blocked.update(
             tile
@@ -2659,17 +2891,40 @@ class ProceduralPlanner:
                 source_node = product_node.get(ingredient.name)
                 if source_node is not None:
                     source_spec = block_specs[source_node.recipe.name]
-                    flow_specs.append(
-                        {
-                            "item": ingredient.name,
-                            "rate": rate,
-                            "source_block": source_spec["id"],
-                            "source_endpoint": "",
-                            "target_block": target_spec["id"],
-                            "port": ports[ingredient.name],
-                            "source": source_spec,
-                        }
+                    target_position = ports[ingredient.name]["position"]
+                    output_chests = tuple(
+                        sorted(
+                            source_spec["output_chests"],
+                            key=lambda chest: (
+                                _distance(
+                                    chest["position"],
+                                    target_position,
+                                ),
+                                -chest["position"].x,
+                                chest["position"].y,
+                                str(chest["action_id"]),
+                            ),
+                        )
                     )
+                    if not output_chests:
+                        raise ValueError(
+                            f"{source_node.recipe.name} has no routed output "
+                            "ports"
+                        )
+                    per_output_rate = rate / len(output_chests)
+                    for source_chest in output_chests:
+                        flow_specs.append(
+                            {
+                                "item": ingredient.name,
+                                "rate": per_output_rate,
+                                "source_block": source_spec["id"],
+                                "source_endpoint": "",
+                                "target_block": target_spec["id"],
+                                "port": ports[ingredient.name],
+                                "source": source_spec,
+                                "source_chest": source_chest,
+                            }
+                        )
                     continue
                 terminal_demands.append(
                     {
@@ -2748,13 +3003,22 @@ class ProceduralPlanner:
             for spec in block_specs.values()
         }
 
-        fanout: Counter[str] = Counter(
-            str(flow["source_block"])
-            for flow in flow_specs
-            if flow["source_block"]
-        )
-        if any(count > 3 for count in fanout.values()):
-            source = min(name for name, count in fanout.items() if count > 3)
+        consumers_by_source: dict[str, set[tuple[str, str]]] = defaultdict(set)
+        for flow in flow_specs:
+            if not flow["source_block"]:
+                continue
+            consumers_by_source[str(flow["source_block"])].add(
+                (
+                    str(flow["target_block"]),
+                    str(flow["port"]["id"]),
+                )
+            )
+        if any(len(consumers) > 3 for consumers in consumers_by_source.values()):
+            source = min(
+                name
+                for name, consumers in consumers_by_source.items()
+                if len(consumers) > 3
+            )
             raise ValueError(f"{source} exceeds the three-flow buffer fanout limit")
         depth_by_block = {
             str(spec["id"]): int(spec["depth"])
@@ -3028,13 +3292,8 @@ class ProceduralPlanner:
                     )
                 )
                 continue
-            port_use_index = target_use_count[port_key]
             target_use_count[port_key] += 1
-            target_position = (
-                flow["port"]["alternate_position"]
-                if port_use_index % 2 == 1
-                else flow["port"]["position"]
-            )
+            target_position = flow["port"]["position"]
             target = Position(
                 target_position.x,
                 target_position.y,
@@ -3050,7 +3309,7 @@ class ProceduralPlanner:
                     str(flow["target_block"]),
                     port_key,
                 )
-                if flow["source_endpoint"] and bus_context is None
+                if bus_context is None
                 else None
             )
             terminal_network = (
@@ -3078,7 +3337,11 @@ class ProceduralPlanner:
                 source_dependency = ""
                 source_block_id = str(flow["target_block"])
             else:
-                source_chests = flow["source"]["output_chests"]
+                source_chests = (
+                    [flow["source_chest"]]
+                    if flow.get("source_chest") is not None
+                    else flow["source"]["output_chests"]
+                )
                 available_chests = [
                     value
                     for value in source_chests
@@ -3196,39 +3459,36 @@ class ProceduralPlanner:
                 ]
             else:
                 belt_targets = [target]
-                alternate_target = flow["port"]["alternate_position"]
-                if _tile(alternate_target) not in {
-                    _tile(value) for value in belt_targets
-                }:
-                    belt_targets.append(alternate_target)
-                route_positions = list(flow["port"]["route_positions"])
-                sampled_positions = [
-                    route_positions[index]
-                    for index in sorted(
-                        {
-                            0,
-                            len(route_positions) // 4,
-                            len(route_positions) // 2,
-                            (len(route_positions) * 3) // 4,
-                            len(route_positions) - 1,
-                        }
-                    )
-                ]
-                belt_targets.extend(
-                    position
-                    for position in sampled_positions
-                    if _tile(position)
-                    not in {_tile(value) for value in belt_targets}
-                )
             target_candidates: list[tuple[Position, Position]] = []
             for belt_target in belt_targets:
                 for dx, dy in ((-1, 0), (0, -1), (0, 1), (1, 0)):
                     approach = belt_target.offset(dx, dy)
-                    if _tile(approach) not in occupied:
+                    if (
+                        _tile(approach) not in occupied
+                        and _tile(approach) not in routing_blocked
+                    ):
                         target_candidates.append((approach, belt_target))
                 if not terminal_network:
                     target_candidates.append((belt_target, belt_target))
+            target_candidates = sorted(
+                {
+                    (
+                        _tile(candidate_target),
+                        _tile(belt_target),
+                    ): (candidate_target, belt_target)
+                    for candidate_target, belt_target in target_candidates
+                }.values(),
+                key=lambda value: (
+                    _distance(source_position, value[0]),
+                    _distance(value[0], value[1]),
+                    value[0].y,
+                    value[0].x,
+                    value[1].y,
+                    value[1].x,
+                ),
+            )[:4]
             selected_route = None
+            selected_route_score: tuple[Any, ...] | None = None
             own_reserved = source_reservations.get(source_key, set())
             own_target_reserved = target_reservations.get(port_key, set())
             incompatible_belt_exits = {
@@ -3272,7 +3532,7 @@ class ProceduralPlanner:
                     escape_dx = max(-1, min(1, start_tile[0] - source_tile[0]))
                     escape_dy = max(-1, min(1, start_tile[1] - source_tile[1]))
                     escape_length = (
-                        4
+                        6
                         if flow["source_endpoint"]
                         else max(5, column_spacing - 11)
                         if (escape_dx, escape_dy) == (1, 0)
@@ -3290,12 +3550,37 @@ class ProceduralPlanner:
                         if flow["source_endpoint"]
                         else own_reserved
                     )
+                    compatible_source_reservation = (
+                        mergeable_endpoint_reservations.get(
+                            str(flow["item"]),
+                            set(),
+                        )
+                        if flow["source_endpoint"]
+                        else set()
+                    )
                     path_blocked = (
                         (
                             routing_blocked
-                            - (allowed_escape - occupied)
-                            - (usable_source_reservation - occupied)
-                            - (own_target_reserved - occupied)
+                            - (
+                                allowed_escape
+                                - occupied
+                                - machine_footprint_tiles
+                            )
+                            - (
+                                usable_source_reservation
+                                - occupied
+                                - machine_footprint_tiles
+                            )
+                            - (
+                                compatible_source_reservation
+                                - occupied
+                                - machine_footprint_tiles
+                            )
+                            - (
+                                own_target_reserved
+                                - occupied
+                                - machine_footprint_tiles
+                            )
                             - {
                                 _tile(candidate_target),
                                 _tile(start),
@@ -3305,12 +3590,25 @@ class ProceduralPlanner:
                         | site_blocked
                         | incompatible_belt_exits
                     )
-                    preferred_variants = (
-                        (1, 0)
-                        if not flow["source_endpoint"]
-                        and depth_by_block[str(flow["target_block"])] == maximum_depth
-                        else (0,)
-                    )
+                    if flow["source_endpoint"]:
+                        horizontal_distance = abs(
+                            candidate_target.x - start.x
+                        )
+                        vertical_distance = abs(
+                            candidate_target.y - start.y
+                        )
+                        preferred_variants = (
+                            (0, 6, 5, 4, 3)
+                            if vertical_distance >= horizontal_distance
+                            else (0, 4, 3, 6, 5)
+                        )
+                    else:
+                        preferred_variants = (
+                            (1, 0)
+                            if depth_by_block[str(flow["target_block"])]
+                            == maximum_depth
+                            else (0,)
+                        )
                     route_limit = _maximum_route_tiles(
                         start,
                         candidate_target,
@@ -3322,8 +3620,13 @@ class ProceduralPlanner:
                             + route_variant * index * 97
                         ) & 0x7FFFFFFF
                         seeded_variant = (mixed_seed >> (index % 11)) % 7
-                        preferred_variants = (
-                            seeded_variant,
+                        preferred_variants = tuple(
+                            dict.fromkeys(
+                                (
+                                    seeded_variant,
+                                    *preferred_variants,
+                                )
+                            )
                         )
                     candidate_path: list[Position] = []
                     for candidate_variant in preferred_variants:
@@ -3352,6 +3655,7 @@ class ProceduralPlanner:
                                 entity_by_position.get(_tile(position)) is None
                                 or _tile(position) == _tile(candidate_target)
                             )
+                            and _tile(position) not in machine_footprint_tiles
                             and _tile(position) not in site_blocked
                             and _tile(position) != _tile(inserter_position)
                             and _tile(position) not in incompatible_belt_exits
@@ -3359,6 +3663,8 @@ class ProceduralPlanner:
                                 _tile(position) not in all_source_reserved
                                 or _tile(position) in allowed_escape
                                 or _tile(position) in usable_source_reservation
+                                or _tile(position)
+                                in compatible_source_reservation
                             )
                             and (
                                 _tile(position) not in all_target_reserved
@@ -3396,15 +3702,42 @@ class ProceduralPlanner:
                             }
                         )
                         continue
-                    selected_route = (
+                    candidate_route = (
                         belt_target,
                         inserter_position,
                         direction,
                         candidate_path,
                         underground_route,
                     )
-                    break
-                if selected_route is not None:
+                    route_step_count = (
+                        len(underground_route.steps)
+                        if underground_route is not None
+                        else len(candidate_path)
+                    )
+                    downstream_action_count = len(
+                        terminal_network.get(
+                            _tile(belt_target),
+                            (belt_target, ()),
+                        )[1]
+                    )
+                    candidate_score = (
+                        route_step_count + downstream_action_count,
+                        route_step_count,
+                        _tile(candidate_target)[1],
+                        _tile(candidate_target)[0],
+                        _tile(inserter_position)[1],
+                        _tile(inserter_position)[0],
+                        int(direction),
+                    )
+                    if (
+                        selected_route_score is None
+                        or candidate_score < selected_route_score
+                    ):
+                        selected_route = candidate_route
+                        selected_route_score = candidate_score
+                    if not terminal_network:
+                        break
+                if selected_route is not None and not terminal_network:
                     break
             if selected_route is None:
                 neighbor_state = {
@@ -3449,6 +3782,9 @@ class ProceduralPlanner:
                 depends_on=dependencies,
                 block_id=source_block_id,
                 flow_id=flow_id,
+                filter_item=(
+                    str(flow["item"]) if flow["source_endpoint"] else ""
+                ),
             )
             route_actions.append(source_action)
             previous_action = source_action
@@ -4185,10 +4521,10 @@ class ProceduralPlanner:
                 raise ValueError(
                     f"{recipe.name} uses unsupported recipe category {recipe.category}"
                 )
-            if len(recipe.ingredients) > 5:
+            if len(recipe.ingredients) > 8:
                 raise ValueError(
                     f"{recipe.name} has {len(recipe.ingredients)} ingredients; "
-                    "at most five are supported"
+                    "at most eight are supported"
                 )
             if any(ingredient.type != "item" for ingredient in recipe.ingredients):
                 raise ValueError(f"{recipe.name} has fluid ingredients")
@@ -4236,11 +4572,15 @@ class ProceduralPlanner:
                 reverse=True,
             )
             port_capacities = (
-                120.0 * 2,
-                60.0,
-                120.0 * 2,
-                60.0,
-                120.0,
+                (120.0,) * len(ingredient_rates)
+                if len(ingredient_rates) > 5
+                else (
+                    120.0 * 2,
+                    60.0,
+                    120.0 * 2,
+                    60.0,
+                    120.0,
+                )
             )
             handling_count = max(
                 (
@@ -4526,6 +4866,29 @@ def _site_blocker_tiles(
     return blocked
 
 
+def _site_belt_exit_tiles(
+    values: Iterable[dict[str, Any]],
+) -> set[tuple[int, int]]:
+    exits: set[tuple[int, int]] = set()
+    for value in values:
+        if str(value.get("type", "")) not in {
+            "transport-belt",
+            "underground-belt",
+            "loader",
+            "loader-1x1",
+            "splitter",
+        }:
+            continue
+        offset = _belt_direction_offset(
+            int(value.get("direction", Direction.NORTH))
+        )
+        if offset is None:
+            continue
+        for tile in _site_blocker_tiles((value,)):
+            exits.add((tile[0] + offset[0], tile[1] + offset[1]))
+    return exits
+
+
 def _distance(left: Position, right: Position) -> float:
     return math.hypot(left.x - right.x, left.y - right.y)
 
@@ -4542,13 +4905,72 @@ def _direction_between(left: tuple[int, int], right: tuple[int, int]) -> int:
     return Direction.NORTH
 
 
+def _material_flow_verification_timing(
+    actions: Iterable[PlanAction],
+    flows: Iterable[MaterialFlow],
+    catalog: PrototypeCatalog,
+) -> tuple[int, int]:
+    action_by_id = {action.id: action for action in actions}
+    default_belt_speed = 0.03125
+    transport_belt = catalog.entities.get("transport-belt")
+    if transport_belt is not None and transport_belt.belt_speed > 0:
+        default_belt_speed = transport_belt.belt_speed
+    longest_transit_ticks = 0
+    for flow in flows:
+        belt_steps: list[tuple[Position, float]] = []
+        for action_id in flow.action_ids:
+            action = action_by_id.get(action_id)
+            if action is None:
+                continue
+            entity_name = str(action.payload.get("entity", ""))
+            entity = catalog.entities.get(entity_name)
+            entity_type = entity.type if entity is not None else entity_name
+            if entity_type not in {
+                "transport-belt",
+                "underground-belt",
+                "loader",
+                "loader-1x1",
+            }:
+                continue
+            speed = (
+                entity.belt_speed
+                if entity is not None and entity.belt_speed > 0
+                else default_belt_speed
+            )
+            belt_steps.append(
+                (
+                    Position.from_dict(action.payload.get("position")),
+                    speed,
+                )
+            )
+        if not belt_steps:
+            continue
+        transit_ticks = math.ceil(1 / belt_steps[0][1])
+        for (left, left_speed), (right, right_speed) in zip(
+            belt_steps,
+            belt_steps[1:],
+        ):
+            distance_tiles = max(
+                abs(right.x - left.x),
+                abs(right.y - left.y),
+            )
+            transit_ticks += math.ceil(
+                distance_tiles / min(left_speed, right_speed)
+            )
+        longest_transit_ticks = max(longest_transit_ticks, transit_ticks)
+    warmup_ticks = max(3600, longest_transit_ticks + 600)
+    window_ticks = 7200
+    deadline_ticks = max(21600, warmup_ticks + window_ticks * 2)
+    return warmup_ticks, deadline_ticks
+
+
 def _maximum_route_tiles(start: Position, goal: Position) -> int:
     start_tile = _tile(start)
     goal_tile = _tile(goal)
     manhattan = abs(goal_tile[0] - start_tile[0]) + abs(
         goal_tile[1] - start_tile[1]
     )
-    return max(manhattan + 24, math.ceil(manhattan * 1.85) + 1)
+    return max(manhattan + 24, math.ceil(manhattan * 2.0) + 1)
 
 
 def _maximum_fluid_route_tiles(start: Position, goal: Position) -> int:
@@ -4560,6 +4982,18 @@ def _maximum_fluid_route_tiles(start: Position, goal: Position) -> int:
     return max(manhattan + 24, math.ceil(manhattan * 2.25) + 1)
 
 
+def _route_search_margin(
+    start_tile: tuple[int, int],
+    goal_tile: tuple[int, int],
+    max_length: int,
+) -> int:
+    direct_steps = abs(goal_tile[0] - start_tile[0]) + abs(
+        goal_tile[1] - start_tile[1]
+    )
+    detour_steps = max(0, max_length - direct_steps - 1)
+    return max(64, min(192, detour_steps // 2 + 16))
+
+
 def _bounded_pipe_path(
     start: Position,
     goal: Position,
@@ -4568,12 +5002,14 @@ def _bounded_pipe_path(
     max_length: int,
     *,
     max_underground_distance: int,
+    underground_mouth_blocked: set[tuple[int, int]] | None = None,
 ) -> tuple[
     list[Position],
     set[tuple[tuple[int, int], tuple[int, int]]],
 ]:
     start_tile = _tile(start)
     goal_tile = _tile(goal)
+    forbidden_mouths = underground_mouth_blocked or set()
     if not underground_crossings:
         return (
             _bounded_path(start, goal, blocked, max_length),
@@ -4581,7 +5017,11 @@ def _bounded_pipe_path(
         )
     if start_tile == goal_tile:
         return [Position(*start_tile)], set()
-    margin = 64
+    margin = _route_search_margin(
+        start_tile,
+        goal_tile,
+        max_length,
+    )
     min_x = min(start_tile[0], goal_tile[0]) - margin
     max_x = max(start_tile[0], goal_tile[0]) + margin
     min_y = min(start_tile[1], goal_tile[1]) - margin
@@ -4668,6 +5108,7 @@ def _bounded_pipe_path(
             first_crossing = (x + dx * 2, y + dy * 2)
             if (
                 adjacent not in blocked
+                and adjacent not in forbidden_mouths
                 and first_crossing in underground_crossings
             ):
                 for crossing_distance in range(
@@ -4691,6 +5132,7 @@ def _bounded_pipe_path(
                     if (
                         mouth_distance > max_underground_distance
                         or right_mouth in blocked
+                        or right_mouth in forbidden_mouths
                         or departure in blocked
                         or not in_bounds(departure)
                     ):
@@ -4761,7 +5203,11 @@ def _bounded_path(
     )
     if direct_steps + 1 > max_length:
         return []
-    margin = 64
+    margin = _route_search_margin(
+        start_tile,
+        goal_tile,
+        max_length,
+    )
     min_x = min(start_tile[0], goal_tile[0]) - margin
     max_x = max(start_tile[0], goal_tile[0]) + margin
     min_y = min(start_tile[1], goal_tile[1]) - margin
@@ -4781,7 +5227,7 @@ def _bounded_path(
     previous: dict[tuple[int, int], tuple[int, int]] = {}
     expansions = 0
     max_expansions = (
-        max(4096, min(16384, max_length * 32))
+        max(4096, min(32768, max_length * 48))
         if prefer_goal
         else None
     )
@@ -4832,21 +5278,31 @@ def _bounded_path(
     return []
 
 
-def _bounded_path_with_underground(
+def _bounded_path_with_underground_once(
     start: Position,
     goal: Position,
     blocked: set[tuple[int, int]],
     max_length: int,
     max_span: int = 5,
     tunnel_occupancy: set[tuple[int, int, int]] | None = None,
+    endpoint_occupancy: set[tuple[int, int, int]] | None = None,
+    goal_tiles: set[tuple[int, int]] | None = None,
 ) -> UndergroundRoute | None:
     start_tile = _tile(start)
-    goal_tile = _tile(goal)
+    targets = set(goal_tiles or {_tile(goal)})
+    if not targets:
+        return None
+    occupied_tunnels = tunnel_occupancy or set()
+    occupied_endpoints = endpoint_occupancy or set()
     margin = 64
-    minimum_x = min(start_tile[0], goal_tile[0]) - margin
-    maximum_x = max(start_tile[0], goal_tile[0]) + margin
-    minimum_y = min(start_tile[1], goal_tile[1]) - margin
-    maximum_y = max(start_tile[1], goal_tile[1]) + margin
+    minimum_x = min(start_tile[0], *(tile[0] for tile in targets)) - margin
+    maximum_x = max(start_tile[0], *(tile[0] for tile in targets)) + margin
+    minimum_y = min(start_tile[1], *(tile[1] for tile in targets)) - margin
+    maximum_y = max(start_tile[1], *(tile[1] for tile in targets)) + margin
+    goal_min_x = min(tile[0] for tile in targets)
+    goal_max_x = max(tile[0] for tile in targets)
+    goal_min_y = min(tile[1] for tile in targets)
+    goal_max_y = max(tile[1] for tile in targets)
     direction_specs = (
         (1, 0, Direction.EAST),
         (0, 1, Direction.SOUTH),
@@ -4865,33 +5321,22 @@ def _bounded_path_with_underground(
     ] = {}
 
     def heuristic(tile: tuple[int, int]) -> int:
-        manhattan = abs(goal_tile[0] - tile[0]) + abs(
-            goal_tile[1] - tile[1]
-        )
+        delta_x = max(goal_min_x - tile[0], 0, tile[0] - goal_max_x)
+        delta_y = max(goal_min_y - tile[1], 0, tile[1] - goal_max_y)
+        manhattan = delta_x + delta_y
         return math.ceil((2 * manhattan) / max_span)
 
-    queue: list[tuple[int, int, int, int, int]] = [
+    start_heuristic = heuristic(start_tile)
+    queue: list[tuple[int, int, int, int, int, int]] = [
         (
-            heuristic(start_tile),
+            start_heuristic,
+            start_heuristic,
             0,
             start_tile[0],
             start_tile[1],
             -1,
         )
     ]
-
-    def path_contains_tile(
-        state: tuple[int, int, int],
-        tile: tuple[int, int],
-    ) -> bool:
-        current = state
-        while True:
-            if (current[0], current[1]) == tile:
-                return True
-            parent = previous.get(current)
-            if parent is None:
-                return False
-            current = parent[0]
 
     def tunnel_conflicts(
         state: tuple[int, int, int],
@@ -4910,45 +5355,25 @@ def _bounded_path_with_underground(
             )
             for value in range(minimum, maximum + 1)
         }
-        if candidate_tiles & (tunnel_occupancy or set()):
+        if candidate_tiles & occupied_tunnels:
             return True
-        current = state
-        while True:
-            parent_record = previous.get(current)
-            if parent_record is None:
-                return False
-            parent, transition, _ = parent_record
-            if transition == "underground":
-                parent_tile = (parent[0], parent[1])
-                current_tile = (current[0], current[1])
-                existing_axis = (
-                    0 if parent_tile[1] == current_tile[1] else 1
-                )
-                if existing_axis == axis:
-                    existing_minimum = min(
-                        parent_tile[axis],
-                        current_tile[axis],
-                    )
-                    existing_maximum = max(
-                        parent_tile[axis],
-                        current_tile[axis],
-                    )
-                    existing_fixed = parent_tile[1 - axis]
-                    if (
-                        existing_fixed == fixed
-                        and existing_minimum <= maximum
-                        and minimum <= existing_maximum
-                    ):
-                        return True
-            current = parent
+        return False
 
     goal_state: tuple[int, int, int] | None = None
+    expansions = 0
+    max_expansions = max(
+        4096,
+        min(131072, max_length * 192),
+    )
     while queue:
-        _, cost, x, y, forced_direction = heapq.heappop(queue)
+        _, _, cost, x, y, forced_direction = heapq.heappop(queue)
         current = (x, y, forced_direction)
         if cost != costs.get(current):
             continue
-        if (x, y) == goal_tile:
+        expansions += 1
+        if expansions > max_expansions:
+            return None
+        if (x, y) in targets:
             goal_state = current
             break
         if cost >= max_length:
@@ -4976,14 +5401,19 @@ def _bounded_path_with_underground(
             )
         for dx, dy, _ in normal_specs:
             candidate_tile = (x + dx, y + dy)
+            parent_record = previous.get(current)
+            if (
+                parent_record is not None
+                and candidate_tile
+                == (parent_record[0][0], parent_record[0][1])
+            ):
+                continue
             if not (
                 minimum_x <= candidate_tile[0] <= maximum_x
                 and minimum_y <= candidate_tile[1] <= maximum_y
             ):
                 continue
-            if candidate_tile in blocked and candidate_tile != goal_tile:
-                continue
-            if path_contains_tile(current, candidate_tile):
+            if candidate_tile in blocked and candidate_tile not in targets:
                 continue
             candidate = (
                 candidate_tile[0],
@@ -5001,6 +5431,7 @@ def _bounded_path_with_underground(
                 queue,
                 (
                     next_cost + heuristic(candidate_tile),
+                    heuristic(candidate_tile),
                     next_cost,
                     candidate_tile[0],
                     candidate_tile[1],
@@ -5010,27 +5441,31 @@ def _bounded_path_with_underground(
 
         if forced_direction != -1:
             continue
-        if (x, y) == start_tile:
-            continue
         for dx, dy, direction in direction_specs:
             parent_record = previous.get(current)
-            if parent_record is None:
-                continue
-            parent = parent_record[0]
-            if (parent[0], parent[1]) != (x - dx, y - dy):
-                continue
+            if (x, y) != start_tile:
+                if parent_record is None:
+                    continue
+                parent = parent_record[0]
+                if (parent[0], parent[1]) != (x - dx, y - dy):
+                    continue
             for span in range(2, max_span + 1):
                 exit_tile = (x + dx * span, y + dy * span)
+                axis = 0 if dy == 0 else 1
                 if not (
                     minimum_x <= exit_tile[0] <= maximum_x
                     and minimum_y <= exit_tile[1] <= maximum_y
                 ):
                     continue
-                if exit_tile == goal_tile:
+                if exit_tile in targets:
                     continue
-                if exit_tile in blocked and exit_tile != goal_tile:
+                if exit_tile in blocked and exit_tile not in targets:
                     continue
-                if path_contains_tile(current, exit_tile):
+                if (
+                    (x, y, axis) in occupied_endpoints
+                    or (exit_tile[0], exit_tile[1], axis)
+                    in occupied_endpoints
+                ):
                     continue
                 if tunnel_conflicts(current, (x, y), exit_tile):
                     continue
@@ -5061,6 +5496,7 @@ def _bounded_path_with_underground(
                     queue,
                     (
                         next_cost + heuristic(exit_tile),
+                        heuristic(exit_tile),
                         next_cost,
                         exit_tile[0],
                         exit_tile[1],
@@ -5099,6 +5535,113 @@ def _bounded_path_with_underground(
             direction,
         )
     return UndergroundRoute(tuple(steps))
+
+
+def _bounded_path_with_underground(
+    start: Position,
+    goal: Position,
+    blocked: set[tuple[int, int]],
+    max_length: int,
+    max_span: int = 5,
+    tunnel_occupancy: set[tuple[int, int, int]] | None = None,
+    endpoint_occupancy: set[tuple[int, int, int]] | None = None,
+) -> UndergroundRoute | None:
+    return _bounded_path_with_underground_targets(
+        start,
+        {_tile(goal)},
+        blocked,
+        max_length,
+        max_span=max_span,
+        tunnel_occupancy=tunnel_occupancy,
+        endpoint_occupancy=endpoint_occupancy,
+    )
+
+
+def _bounded_path_with_underground_to_any(
+    start: Position,
+    goals: set[tuple[int, int]],
+    blocked: set[tuple[int, int]],
+    max_length: int,
+    max_span: int = 5,
+    tunnel_occupancy: set[tuple[int, int, int]] | None = None,
+    endpoint_occupancy: set[tuple[int, int, int]] | None = None,
+) -> UndergroundRoute | None:
+    return _bounded_path_with_underground_targets(
+        start,
+        goals,
+        blocked,
+        max_length,
+        max_span=max_span,
+        tunnel_occupancy=tunnel_occupancy,
+        endpoint_occupancy=endpoint_occupancy,
+    )
+
+
+def _bounded_path_with_underground_targets(
+    start: Position,
+    goals: set[tuple[int, int]],
+    blocked: set[tuple[int, int]],
+    max_length: int,
+    *,
+    max_span: int,
+    tunnel_occupancy: set[tuple[int, int, int]] | None,
+    endpoint_occupancy: set[tuple[int, int, int]] | None,
+) -> UndergroundRoute | None:
+    targets = set(goals)
+    if not targets:
+        return None
+    retry_blocked = set(blocked)
+    start_tile = _tile(start)
+    representative = Position(*min(targets, key=lambda tile: (tile[1], tile[0])))
+
+    for _ in range(8):
+        route = _bounded_path_with_underground_once(
+            start,
+            representative,
+            retry_blocked,
+            max_length,
+            max_span=max_span,
+            tunnel_occupancy=tunnel_occupancy,
+            endpoint_occupancy=endpoint_occupancy,
+            goal_tiles=targets,
+        )
+        if route is None:
+            return None
+
+        positions = tuple(_tile(step.position) for step in route.steps)
+        first_index: dict[tuple[int, int], int] = {}
+        loop: tuple[int, int] | None = None
+        for index, position in enumerate(positions):
+            if position in first_index:
+                loop = (first_index[position], index)
+                break
+            first_index[position] = index
+        if loop is None:
+            return route
+
+        counts: dict[tuple[int, int], int] = {}
+        for position in positions:
+            counts[position] = counts.get(position, 0) + 1
+        loop_start, loop_end = loop
+        candidates = [
+            _tile(step.position)
+            for step in route.steps[loop_start + 1 : loop_end]
+            if step.entity == "transport-belt"
+            and _tile(step.position) != start_tile
+            and _tile(step.position) not in targets
+            and counts[_tile(step.position)] == 1
+        ]
+        if not candidates:
+            candidates = [
+                position
+                for position in positions[loop_start + 1 : loop_end]
+                if position != start_tile and position not in targets
+            ]
+        if not candidates:
+            return None
+        retry_blocked.add(candidates[len(candidates) // 2])
+
+    return None
 
 
 def _underground_tunnel_occupancy(
@@ -5229,13 +5772,39 @@ def _bounded_path_via(
     sign_y = 1 if goal_y >= start_y else -1
     mid_x = (start_x + goal_x) // 2
     mid_y = (start_y + goal_y) // 2
+    direct_steps = abs(goal_x - start_x) + abs(goal_y - start_y)
+    detour_budget = max(0, max_length - direct_steps - 1)
+    perimeter_offset = max(
+        1,
+        min(
+            _route_search_margin(
+                (start_x, start_y),
+                (goal_x, goal_y),
+                max_length,
+            )
+            - 16,
+            detour_budget // 2,
+        ),
+    )
     waypoints = {
         1: (goal_x - sign_x * 8, start_y),
         2: (start_x, goal_y - sign_y * 8),
-        3: (mid_x, min(start_y, goal_y) - 32),
-        4: (mid_x, max(start_y, goal_y) + 32),
-        5: (min(start_x, goal_x) - 32, mid_y),
-        6: (max(start_x, goal_x) + 32, mid_y),
+        3: (
+            mid_x,
+            min(start_y, goal_y) - perimeter_offset,
+        ),
+        4: (
+            mid_x,
+            max(start_y, goal_y) + perimeter_offset,
+        ),
+        5: (
+            min(start_x, goal_x) - perimeter_offset,
+            mid_y,
+        ),
+        6: (
+            max(start_x, goal_x) + perimeter_offset,
+            mid_y,
+        ),
     }
     waypoint = waypoints[variant]
     if waypoint in blocked:
@@ -5382,6 +5951,33 @@ def _make_work_packages(
     package_count: int,
 ) -> list[WorkPackage]:
     _validate_action_dependencies(actions)
+    dependency_depths = {action.id: 0 for action in actions}
+    remaining_dependencies = {
+        action.id: len(action.depends_on)
+        for action in actions
+    }
+    dependents: dict[str, list[str]] = defaultdict(list)
+    for action in actions:
+        for dependency in action.depends_on:
+            dependents[dependency].append(action.id)
+    ready_ids = sorted(
+        action_id
+        for action_id, count in remaining_dependencies.items()
+        if count == 0
+    )
+    while ready_ids:
+        next_ready_ids: list[str] = []
+        for action_id in ready_ids:
+            for dependent_id in sorted(dependents[action_id]):
+                dependency_depths[dependent_id] = max(
+                    dependency_depths[dependent_id],
+                    dependency_depths[action_id] + 1,
+                )
+                remaining_dependencies[dependent_id] -= 1
+                if remaining_dependencies[dependent_id] == 0:
+                    next_ready_ids.append(dependent_id)
+        ready_ids = sorted(next_ready_ids)
+
     anchor_actions = [
         action
         for action in actions
@@ -5396,6 +5992,7 @@ def _make_work_packages(
         if action.type in {
             "build",
             "set_recipe",
+            "gather_resource",
             "register_input",
             "register_supply",
             "set_station_name",
@@ -5421,6 +6018,11 @@ def _make_work_packages(
         else:
             unassigned.append(action)
 
+    if block_groups and len(block_groups) < count:
+        block_groups = {}
+        unassigned = []
+    if block_groups:
+        count = min(count, len(block_groups))
     groups: list[list[PlanAction]] = [[] for _ in range(count)]
     if block_groups:
         ordered_blocks = sorted(
@@ -5438,9 +6040,36 @@ def _make_work_packages(
                 block_id,
             ),
         )
+        prefix_weights = [0]
+        for block_id in ordered_blocks:
+            prefix_weights.append(
+                prefix_weights[-1] + len(block_groups[block_id])
+            )
+        boundaries = [0]
         for package_index in range(count):
-            start = math.floor(package_index * len(ordered_blocks) / count)
-            end = math.floor((package_index + 1) * len(ordered_blocks) / count)
+            start = boundaries[-1]
+            if package_index == count - 1:
+                end = len(ordered_blocks)
+            else:
+                remaining_packages = count - package_index - 1
+                minimum_end = start + 1
+                maximum_end = len(ordered_blocks) - remaining_packages
+                target_weight = (
+                    prefix_weights[-1]
+                    * (package_index + 1)
+                    / count
+                )
+                end = min(
+                    range(minimum_end, maximum_end + 1),
+                    key=lambda candidate: (
+                        abs(
+                            prefix_weights[candidate]
+                            - target_weight
+                        ),
+                        candidate,
+                    ),
+                )
+            boundaries.append(end)
             for block_id in ordered_blocks[start:end]:
                 groups[package_index].extend(block_groups[block_id])
         for action in unassigned:
@@ -5506,6 +6135,7 @@ def _make_work_packages(
                 )
             ready.sort(
                 key=lambda action: (
+                    dependency_depths[action.id],
                     sum(
                         dependency not in group_ids
                         for dependency in action.depends_on
@@ -5537,7 +6167,7 @@ def _make_work_packages(
         batches: list[tuple[str, ...]] = []
         current: list[str] = []
         current_counts: Counter[str] = Counter()
-        current_external_dependencies: tuple[str, ...] = ()
+        current_requires_external_dependencies = False
         for action in ordered:
             external_dependencies = tuple(
                 sorted(
@@ -5546,12 +6176,19 @@ def _make_work_packages(
                     if dependency not in group_ids
                 )
             )
-            if current and external_dependencies != current_external_dependencies:
+            requires_external_dependencies = bool(external_dependencies)
+            if (
+                current
+                and requires_external_dependencies
+                != current_requires_external_dependencies
+            ):
                 batches.append(tuple(current))
                 current = []
                 current_counts.clear()
             if not current:
-                current_external_dependencies = external_dependencies
+                current_requires_external_dependencies = (
+                    requires_external_dependencies
+                )
             item = str(action.payload.get("item") or action.payload.get("entity"))
             candidate_counts = current_counts.copy()
             if action.type == "build":
@@ -5570,7 +6207,9 @@ def _make_work_packages(
                 batches.append(tuple(current))
                 current = []
                 current_counts.clear()
-                current_external_dependencies = external_dependencies
+                current_requires_external_dependencies = (
+                    requires_external_dependencies
+                )
             current.append(action.id)
             if action.type == "build":
                 current_counts[item] += 1
@@ -5877,6 +6516,11 @@ def _solid_candidate_anchors(
     blocked = _site_blocker_tiles(
         goal.constraints.get("site_blockers") or []
     )
+    blocked.update(
+        _site_belt_exit_tiles(
+            goal.constraints.get("site_blockers") or []
+        )
+    )
     allocated_ids = {
         allocation.endpoint_id
         for allocation in allocations
@@ -5922,6 +6566,17 @@ def _solid_candidate_anchors(
             if footprint_left <= x <= footprint_right
             and footprint_top <= y <= footprint_bottom
         )
+        clearance_margin = 64
+        clearance_blocker_count = sum(
+            1
+            for x, y in blocked
+            if footprint_left - clearance_margin
+            <= x
+            <= footprint_right + clearance_margin
+            and footprint_top - clearance_margin
+            <= y
+            <= footprint_bottom + clearance_margin
+        )
         source_distance = sum(
             min(
                 (
@@ -5938,6 +6593,7 @@ def _solid_candidate_anchors(
         layout_center = candidate.offset(machine_span / 2, 0)
         return (
             float(blocker_count),
+            float(clearance_blocker_count),
             source_distance + _distance(layout_center, power_anchor),
             _distance(candidate, anchor),
             candidate.y,
@@ -6034,6 +6690,34 @@ def _validate_actions_in_bounds(
             raise ValueError(
                 f"action {action.id} lies outside approved construction bounds"
             )
+
+
+def _construction_boundary_tiles(
+    bounds: Any,
+) -> set[tuple[int, int]]:
+    if not isinstance(bounds, dict):
+        return set()
+    area = dict(bounds.get("area") or bounds)
+    try:
+        left = math.floor(float(area["left_top_x"])) - 1
+        top = math.floor(float(area["left_top_y"])) - 1
+        right = math.ceil(float(area["right_bottom_x"]))
+        bottom = math.ceil(float(area["right_bottom_y"]))
+    except (KeyError, TypeError, ValueError):
+        return set()
+    if right <= left or bottom <= top:
+        return set()
+    boundary = {
+        (x, y)
+        for x in range(left, right + 1)
+        for y in (top, bottom)
+    }
+    boundary.update(
+        (x, y)
+        for x in (left, right)
+        for y in range(top + 1, bottom)
+    )
+    return boundary
 
 
 def _select_anchor(goal: GoalSpec, snapshot: WorldSnapshot) -> Position:

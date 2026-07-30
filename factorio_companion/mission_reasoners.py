@@ -67,6 +67,18 @@ MISSION_READ_TOOLS = [
         "Inspect bounded rail, signal, stop, train, and ore-patch context.",
     ),
     _read_tool("inspect_verification", "Inspect the latest structural or throughput verification failure."),
+    _read_tool(
+        "inspect_catalog",
+        "Inspect the bound legacy catalog, stock ledger, and next incomplete targets.",
+    ),
+    _read_tool(
+        "inspect_architecture",
+        "Inspect deterministic factory architecture quotes and the approved selection.",
+    ),
+    _read_tool(
+        "inspect_modules",
+        "Inspect typed module templates and authoritative module instances.",
+    ),
 ]
 
 

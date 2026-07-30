@@ -4,6 +4,9 @@ from pathlib import Path
 
 from factorio_companion.copilot_models import (
     Alert,
+    ArchitectureQuote,
+    CatalogProfile,
+    FactoryArchitecture,
     GoalSpec,
     Observation,
     PlanRevision,
@@ -12,6 +15,12 @@ from factorio_companion.copilot_models import (
     StrategyCandidate,
 )
 from factorio_companion.state_store import CompanionStateStore
+from factorio_companion.models import Position
+from factorio_companion.world_state import (
+    BootstrapState,
+    SurveySector,
+    WorldProfile,
+)
 
 
 class StateStoreTests(unittest.TestCase):
@@ -91,6 +100,118 @@ class StateStoreTests(unittest.TestCase):
         self.assertEqual(
             self.store.mission_summary("mission-1")["payload"]["stage_id"],
             "stage-1",
+        )
+
+    def test_schema_five_persists_campaign_profiles_quotes_and_planning(self):
+        profile = CatalogProfile(
+            "base-1.0-normal",
+            "1.0.0",
+            "2.0.77",
+            "normal",
+            (),
+        )
+        quote = ArchitectureQuote(
+            FactoryArchitecture.HYBRID_RAIL,
+            True,
+            100,
+            4096,
+            200,
+            2.0,
+        )
+        self.store.save_catalog_profile(profile)
+        self.store.save_architecture_quotes(
+            "mission-1",
+            "capability-1",
+            (quote,),
+        )
+        self.store.save_catalog_planning(
+            "mission-1",
+            profile.manifest_hash,
+            {"selected": "hybrid-rail"},
+        )
+        loaded_profile = self.store.load_catalog_profile(
+            profile.id,
+            profile.manifest_hash,
+        )
+        self.assertEqual(loaded_profile.id, profile.id)
+        self.assertEqual(
+            loaded_profile.manifest_hash,
+            profile.manifest_hash,
+        )
+        self.assertEqual(
+            self.store.architecture_quotes(
+                "mission-1",
+                "capability-1",
+            ),
+            [quote],
+        )
+        self.assertEqual(
+            self.store.catalog_planning("mission-1")["payload"]["selected"],
+            "hybrid-rail",
+        )
+        version = self.store.connection.execute(
+            "PRAGMA user_version"
+        ).fetchone()[0]
+        self.assertEqual(version, 5)
+
+    def test_world_state_is_cached_without_becoming_authoritative(self):
+        profile = WorldProfile.from_dict(
+            {
+                "surface": "nauvis",
+                "force": "player",
+                "seed": 424242,
+                "game_version": "2.0.77",
+                "base_version": "2.0.77",
+                "enemy_bases_enabled": False,
+                "peaceful_mode": False,
+                "active_mods": {"base": "2.0.77"},
+            }
+        )
+        sector = SurveySector(
+            "sector-1",
+            "nauvis",
+            "player",
+            Position(0, 0),
+            96,
+            {"left": -96, "top": -96, "right": 96, "bottom": 96},
+            ("patch-1",),
+            120,
+            coverage_complete=False,
+            status="provisional",
+        )
+        bootstrap = BootstrapState(
+            "bootstrap-1",
+            1,
+            "player",
+            "nauvis",
+            Position(0, 0),
+            profile.profile_fingerprint,
+            initial_inventory={"burner-mining-drill": 1},
+            synthetic_start=True,
+        )
+
+        self.store.save_world_profile(profile)
+        self.store.save_survey_sector(
+            sector,
+            profile.profile_fingerprint,
+        )
+        self.store.save_bootstrap_state(bootstrap)
+
+        self.assertEqual(
+            self.store.load_world_profile(
+                profile.profile_fingerprint
+            ),
+            profile,
+        )
+        self.assertEqual(
+            self.store.cached_survey_sectors(
+                profile.profile_fingerprint
+            ),
+            [sector],
+        )
+        self.assertEqual(
+            self.store.load_bootstrap_state("bootstrap-1"),
+            bootstrap,
         )
 
 

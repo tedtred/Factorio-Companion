@@ -5,18 +5,30 @@ import json
 from typing import Any, Protocol
 
 from .copilot_models import (
+    ArchitectureQuote,
     CapabilitySnapshot,
+    CatalogLedger,
+    CatalogProfile,
+    FactoryArchitecture,
     FluidEndpoint,
     InputEndpoint,
     MissionState,
     Observation,
     PlanRevision,
+    ModuleTemplate,
+    RailNetworkSpec,
     ResearchPlan,
     TechnologySpec,
 )
 from .models import BridgeEvent, BuildPlan, WorldSnapshot
 from .rcon import RconClient, RconError
 from .tasks import CompanionTask, TaskStep
+from .world_state import (
+    BootstrapState,
+    ResourcePatch,
+    SurveySector,
+    WorldProfile,
+)
 
 
 class RconExecutor(Protocol):
@@ -187,7 +199,7 @@ class FactorioBridge:
         force: str,
         center: dict[str, float],
         radius: int = 96,
-        resource_sample_limit: int = 256,
+        resource_sample_limit: int = 512,
     ) -> dict[str, Any]:
         return self._request(
             {
@@ -198,10 +210,152 @@ class FactorioBridge:
                 "radius": radius,
                 "resource_sample_limit": max(
                     16,
-                    min(256, int(resource_sample_limit)),
+                    min(512, int(resource_sample_limit)),
                 ),
             }
         ).get("site_context", {})
+
+    def world_profile(
+        self,
+        surface: str = "nauvis",
+        force: str = "player",
+    ) -> WorldProfile:
+        response = self._request(
+            {
+                "action": "world_profile",
+                "surface": surface,
+                "force": force,
+            }
+        )
+        return WorldProfile.from_dict(
+            dict(response.get("world_profile") or {})
+        )
+
+    def record_world_survey(
+        self,
+        surface: str,
+        force: str,
+        center: dict[str, float],
+        radius: int,
+        *,
+        sector_id: str = "",
+        observer_worker_id: str = "",
+    ) -> tuple[SurveySector, tuple[ResourcePatch, ...]]:
+        response = self._request(
+            {
+                "action": "world_survey",
+                "surface": surface,
+                "force": force,
+                "center": center,
+                "radius": max(16, min(384, int(radius))),
+                "sector_id": sector_id,
+                "observer_worker_id": observer_worker_id,
+            }
+        )
+        sector = SurveySector.from_dict(
+            dict(response.get("survey_sector") or {})
+        )
+        patches = tuple(
+            ResourcePatch.from_dict(value)
+            for value in response.get("resource_patches", [])
+        )
+        return sector, patches
+
+    def survey_sectors(
+        self,
+        *,
+        surface: str = "",
+        force: str = "",
+        page_size: int = 100,
+        max_items: int | None = None,
+    ) -> list[SurveySector]:
+        payload: dict[str, Any] = {"limit": page_size}
+        if surface:
+            payload["surface"] = surface
+        if force:
+            payload["force"] = force
+        return [
+            SurveySector.from_dict(value)
+            for value in self._collect_pages(
+                "survey_sectors",
+                "survey_sectors",
+                payload,
+                max_items=max_items,
+            )
+        ]
+
+    def resource_patches(
+        self,
+        *,
+        surface: str = "",
+        force: str = "",
+        resource: str = "",
+        page_size: int = 100,
+        max_items: int | None = None,
+    ) -> list[ResourcePatch]:
+        payload: dict[str, Any] = {"limit": page_size}
+        if surface:
+            payload["surface"] = surface
+        if force:
+            payload["force"] = force
+        if resource:
+            payload["resource"] = resource
+        return [
+            ResourcePatch.from_dict(value)
+            for value in self._collect_pages(
+                "resource_patches",
+                "resource_patches",
+                payload,
+                max_items=max_items,
+            )
+        ]
+
+    def begin_bootstrap(
+        self,
+        player_index: int,
+        surface: str,
+        force: str,
+        *,
+        origin: dict[str, float] | None = None,
+        initial_inventory: dict[str, int] | None = None,
+        synthetic_start: bool = False,
+    ) -> BootstrapState:
+        response = self._request(
+            {
+                "action": "begin_bootstrap",
+                "player_index": player_index,
+                "surface": surface,
+                "force": force,
+                "origin": origin,
+                "initial_inventory": initial_inventory or {},
+                "synthetic_start": synthetic_start,
+            },
+            idempotency_key=(
+                f"bootstrap:{player_index}:{force}:{surface}"
+            ),
+        )
+        state = BootstrapState.from_dict(
+            dict(response.get("bootstrap_state") or {})
+        )
+        if state is None:
+            raise BridgeError("bridge returned no bootstrap state")
+        return state
+
+    def bootstrap_state(
+        self,
+        player_index: int,
+        surface: str,
+        force: str,
+    ) -> BootstrapState | None:
+        response = self._request(
+            {
+                "action": "bootstrap_state",
+                "player_index": player_index,
+                "surface": surface,
+                "force": force,
+            }
+        )
+        return BootstrapState.from_dict(response.get("bootstrap_state"))
 
     def rail_services(
         self,
@@ -222,6 +376,157 @@ class FactorioBridge:
             "rail_services",
             payload,
         )
+
+    def catalog_profile(
+        self,
+        *,
+        mission_id: str = "",
+        profile_hash: str = "",
+        page_size: int = 100,
+    ) -> CatalogProfile:
+        payload: dict[str, Any] = {
+            "action": "catalog_profile",
+            "limit": page_size,
+        }
+        if mission_id:
+            payload["mission_id"] = mission_id
+        if profile_hash:
+            payload["profile_hash"] = profile_hash
+        cursor: str | int | None = None
+        profile: dict[str, Any] | None = None
+        entries: list[dict[str, Any]] = []
+        while True:
+            request = dict(payload)
+            if cursor not in {None, ""}:
+                request["cursor"] = cursor
+            response = self._request(request)
+            current = dict(response.get("catalog_profile") or {})
+            if profile is None:
+                profile = current
+            entries.extend(
+                dict(value) for value in current.get("entries", [])
+            )
+            cursor = response.get("next_cursor")
+            if cursor in {None, ""}:
+                break
+        if profile is None:
+            raise BridgeError("bridge returned no catalog profile")
+        profile["entries"] = entries
+        return CatalogProfile.from_dict(profile)
+
+    def catalog_status(
+        self,
+        mission_id: str,
+        *,
+        page_size: int = 100,
+    ) -> CatalogLedger:
+        cursor: str | int | None = None
+        status: dict[str, Any] | None = None
+        targets: list[dict[str, Any]] = []
+        while True:
+            payload: dict[str, Any] = {
+                "action": "catalog_status",
+                "mission_id": mission_id,
+                "limit": page_size,
+            }
+            if cursor not in {None, ""}:
+                payload["cursor"] = cursor
+            response = self._request(payload)
+            current = dict(response.get("catalog_status") or {})
+            if status is None:
+                status = current
+            targets.extend(
+                dict(value) for value in current.get("targets", [])
+            )
+            cursor = response.get("next_cursor")
+            if cursor in {None, ""}:
+                break
+        if status is None:
+            raise BridgeError("bridge returned no catalog status")
+        status["targets"] = targets
+        ledger = CatalogLedger.from_dict(status)
+        if ledger is None:
+            raise BridgeError("bridge returned an empty catalog ledger")
+        return ledger
+
+    def architecture_quotes(
+        self,
+        mission_id: str,
+        *,
+        page_size: int = 100,
+    ) -> list[ArchitectureQuote]:
+        return [
+            ArchitectureQuote.from_dict(value)
+            for value in self._collect_pages(
+                "architecture_quotes",
+                "architecture_quotes",
+                {"mission_id": mission_id, "limit": page_size},
+            )
+        ]
+
+    def select_architecture(
+        self,
+        mission_id: str,
+        architecture: FactoryArchitecture | str,
+        *,
+        player_index: int = 0,
+    ) -> dict[str, Any]:
+        selected = (
+            architecture.value
+            if isinstance(architecture, FactoryArchitecture)
+            else FactoryArchitecture(str(architecture)).value
+        )
+        payload: dict[str, Any] = {
+            "action": "select_architecture",
+            "mission_id": mission_id,
+            "architecture": selected,
+        }
+        if player_index:
+            payload["player_index"] = player_index
+        return self._request(
+            payload,
+            idempotency_key=(
+                f"mission-architecture:{mission_id}:{selected}"
+            ),
+        )
+
+    def module_templates(
+        self,
+        *,
+        page_size: int = 100,
+    ) -> list[ModuleTemplate]:
+        return [
+            ModuleTemplate.from_dict(value)
+            for value in self._collect_pages(
+                "module_templates",
+                "module_templates",
+                {"limit": page_size},
+            )
+        ]
+
+    def rail_networks(
+        self,
+        *,
+        force: str = "",
+        surface: str = "",
+        mission_id: str = "",
+        page_size: int = 100,
+    ) -> list[RailNetworkSpec]:
+        payload: dict[str, Any] = {"limit": page_size}
+        if force:
+            payload["force"] = force
+        if surface:
+            payload["surface"] = surface
+        if mission_id:
+            payload["mission_id"] = mission_id
+        return [
+            RailNetworkSpec.from_dict(value)
+            for value in self._collect_pages(
+                "rail_networks",
+                "rail_networks",
+                payload,
+            )
+        ]
 
     def technologies(
         self,
@@ -291,6 +596,9 @@ class FactorioBridge:
         self,
         mission: MissionState,
         research_plans: tuple[ResearchPlan, ...] | list[ResearchPlan] = (),
+        *,
+        catalog_profile: CatalogProfile | None = None,
+        module_templates: tuple[ModuleTemplate, ...] | list[ModuleTemplate] = (),
     ) -> dict[str, Any]:
         return self._request(
             {
@@ -299,6 +607,14 @@ class FactorioBridge:
                 "research_plans": {
                     plan.id: plan.to_dict() for plan in research_plans
                 },
+                "catalog_profile": (
+                    catalog_profile.to_dict()
+                    if catalog_profile is not None
+                    else None
+                ),
+                "module_templates": [
+                    template.to_dict() for template in module_templates
+                ],
             },
             idempotency_key=(
                 f"mission:{mission.spec.id}:{mission.revision}:"
@@ -368,10 +684,17 @@ class FactorioBridge:
             idempotency_key=f"task:{task.id}:{task.current_step}:{task.status.value}",
         )
 
-    def tasks(self, status: str | None = None) -> list[CompanionTask]:
+    def tasks(
+        self,
+        status: str | None = None,
+        *,
+        runtime_summary: bool = False,
+    ) -> list[CompanionTask]:
         payload: dict[str, Any] = {"action": "tasks"}
         if status:
             payload["status"] = status
+        if runtime_summary:
+            payload["runtime_summary"] = True
         return [
             CompanionTask.from_dict(task)
             for task in self._collect_pages("tasks", "tasks", {**payload, "limit": 100})
@@ -384,14 +707,24 @@ class FactorioBridge:
             idempotency_key=action_key,
         )
 
-    def work_package_step(self, task_id: str, package_id: str) -> dict[str, Any]:
-        return self._request(
-            {
-                "action": "work_package_step",
-                "task_id": task_id,
-                "package_id": package_id,
-            },
-        )
+    def work_package_step(
+        self,
+        task_id: str,
+        package_id: str,
+        *,
+        compact: bool = False,
+        max_actions: int = 1,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "action": "work_package_step",
+            "task_id": task_id,
+            "package_id": package_id,
+        }
+        if compact:
+            payload["compact"] = True
+        if max_actions > 1:
+            payload["max_actions"] = min(32, int(max_actions))
+        return self._request(payload)
 
     def say(
         self,
@@ -447,8 +780,15 @@ class FactorioBridge:
         action: str,
         result_key: str,
         payload: dict[str, Any],
+        *,
+        max_items: int | None = None,
     ) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
+        bounded_max = (
+            max(1, int(max_items))
+            if max_items is not None
+            else None
+        )
         cursor: str | int | None = payload.get("cursor")
         while True:
             request = dict(payload)
@@ -457,6 +797,8 @@ class FactorioBridge:
                 request["cursor"] = cursor
             response = self._request(request)
             items.extend(dict(item) for item in response.get(result_key, []))
+            if bounded_max is not None and len(items) >= bounded_max:
+                return items[:bounded_max]
             cursor = response.get("next_cursor")
             if cursor in {None, ""}:
                 return items

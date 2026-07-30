@@ -112,6 +112,16 @@ OPENAI_DECISION_TOOLS = [
                         "factory_campaign",
                         "production_campaign",
                         "rail_outpost",
+                        "legacy_catalog_campaign",
+                    ],
+                },
+                "architecture": {
+                    "type": "string",
+                    "enum": [
+                        "auto",
+                        "hybrid-rail",
+                        "rail-city-block",
+                        "main-bus",
                     ],
                 },
                 "completion_target": {"type": "string"},
@@ -125,6 +135,7 @@ OPENAI_DECISION_TOOLS = [
                 "title",
                 "objective",
                 "mission_kind",
+                "architecture",
                 "completion_target",
                 "completion_amount",
                 "surface",
@@ -239,6 +250,7 @@ class ReasonerDecision:
     completion_amount: float = 0.0
     mission_surface: str = ""
     allow_research: bool = True
+    mission_architecture: str = "auto"
 
     @classmethod
     def from_dict(cls, data: dict) -> "ReasonerDecision":
@@ -260,6 +272,11 @@ class ReasonerDecision:
             completion_amount=float(data.get("completion_amount", 0.0)),
             mission_surface=str(data.get("mission_surface", "")),
             allow_research=bool(data.get("allow_research", True)),
+            mission_architecture=str(
+                data.get("mission_architecture")
+                or data.get("architecture")
+                or "auto"
+            ),
         )
 
 
@@ -287,8 +304,11 @@ class RuleBasedReasoner:
         if _is_mission_request(lowered):
             target = "rocket-launch" if _mentions_rocket_launch(lowered) else ""
             rail_outpost = _mentions_rail_outpost(lowered)
+            legacy_campaign = _mentions_legacy_catalog_campaign(lowered)
             kind = (
-                "rocket_launch"
+                "legacy_catalog_campaign"
+                if legacy_campaign
+                else "rocket_launch"
                 if target
                 else "rail_outpost"
                 if rail_outpost
@@ -305,7 +325,9 @@ class RuleBasedReasoner:
                 ),
                 skill="",
                 title=(
-                    "Launch a rocket"
+                    "Base 1.0 autonomous factory campaign"
+                    if legacy_campaign
+                    else "Launch a rocket"
                     if target
                     else "North ore rail outpost"
                     if rail_outpost
@@ -317,6 +339,7 @@ class RuleBasedReasoner:
                 completion_target=target,
                 completion_amount=1.0 if target else 0.0,
                 allow_research=True,
+                mission_architecture=_architecture_from_text(lowered),
             )
 
         skill = choose_skill(text)
@@ -621,6 +644,7 @@ def _decision_from_tool_call(name: str, arguments: str) -> dict:
             "completion_amount": args.get("completion_amount", 0),
             "mission_surface": args.get("surface", ""),
             "allow_research": args.get("allow_research", True),
+            "mission_architecture": args.get("architecture", "auto"),
             "confidence": args.get("confidence", 0),
         }
     if name == "choose_factory_skill":
@@ -704,7 +728,41 @@ def _mentions_rail_outpost(text: str) -> bool:
     )
 
 
+def _mentions_legacy_catalog_campaign(text: str) -> bool:
+    catalog_terms = (
+        "every craftable item",
+        "all craftable items",
+        "every item",
+        "complete catalog",
+        "legacy catalog",
+        "factorio 1.0",
+        "base 1.0",
+    )
+    campaign_terms = (
+        "complete base",
+        "autonomous factory",
+        "factory campaign",
+        "research every",
+        "research all",
+    )
+    return any(term in text for term in catalog_terms) or (
+        "factory" in text and any(term in text for term in campaign_terms)
+    )
+
+
+def _architecture_from_text(text: str) -> str:
+    if "city block" in text or "city-block" in text:
+        return "rail-city-block"
+    if "main bus" in text:
+        return "main-bus"
+    if "hybrid rail" in text or "hybrid-rail" in text:
+        return "hybrid-rail"
+    return "auto"
+
+
 def _is_mission_request(text: str) -> bool:
+    if _mentions_legacy_catalog_campaign(text):
+        return True
     if _mentions_rocket_launch(text):
         return True
     if _mentions_rail_outpost(text):

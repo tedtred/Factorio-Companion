@@ -10,11 +10,23 @@ from factorio_companion.copilot_models import (
     MissionSpec,
     MissionStage,
     MissionState,
+    PlanAction,
     PlanSketch,
 )
-from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
-from factorio_companion.procedural_planner import PrototypeCatalog
-from factorio_companion.rail_planner import RailOutpostCapabilityPlanner
+from factorio_companion.models import Direction, PlayerSnapshot, Position, WorldSnapshot
+from factorio_companion.procedural_planner import (
+    BeltRouteStep,
+    PrototypeCatalog,
+)
+from factorio_companion.rail_planner import (
+    RailPlanningError,
+    RailOutpostCapabilityPlanner,
+    _bounded_path_to_belt_network,
+    _existing_underground_interference,
+    _foreign_belt_egress_tiles,
+    _rail_underground_occupancy,
+    _validate_underground_endpoint_clearance,
+)
 
 
 def _catalog() -> PrototypeCatalog:
@@ -37,6 +49,11 @@ def _catalog() -> PrototypeCatalog:
             },
         },
         {"name": "transport-belt", "type": "transport-belt"},
+        {
+            "name": "underground-belt",
+            "item": "underground-belt",
+            "type": "underground-belt",
+        },
         {"name": "fast-inserter", "type": "inserter"},
         {"name": "steel-chest", "type": "container"},
         {
@@ -46,9 +63,7 @@ def _catalog() -> PrototypeCatalog:
             "max_wire_distance": 9,
         },
     ]
-    items = {
-        row.get("item", row["name"]) for row in entity_rows
-    } | {"coal"}
+    items = {row.get("item", row["name"]) for row in entity_rows} | {"coal"}
     return PrototypeCatalog.from_dict(
         {
             "items": [
@@ -170,9 +185,10 @@ def _mission() -> tuple[MissionState, MissionStage]:
             "rail": 4000,
             "train-stop": 8,
             "locomotive": 8,
-            "cargo-wagon": 4,
+            "cargo-wagon": 8,
             "electric-mining-drill": 160,
             "transport-belt": 5000,
+            "underground-belt": 500,
             "fast-inserter": 500,
             "steel-chest": 200,
             "medium-electric-pole": 1000,
@@ -238,6 +254,51 @@ def _sketch(
     )
 
 
+def test_belt_network_routing_never_enters_against_output_direction():
+    network = {(0, 0): int(Direction.EAST)}
+
+    route = _bounded_path_to_belt_network(
+        Position(2, 0),
+        network,
+        set(network),
+        32,
+    )
+
+    assert route
+    assert (math.floor(route[-1].x), math.floor(route[-1].y)) == (0, 0)
+    assert (math.floor(route[-2].x), math.floor(route[-2].y)) != (1, 0)
+
+
+def test_underground_clearance_rejects_opposing_auto_pair_ranges():
+    actions = tuple(
+        PlanAction(
+            id=f"belt-{index}",
+            type="build",
+            description="test underground endpoint",
+            payload={
+                "entity": "underground-belt",
+                "position": {"x": 0.5, "y": y},
+                "direction": direction,
+                "belt_to_ground_type": endpoint_type,
+            },
+        )
+        for index, (y, direction, endpoint_type) in enumerate(
+            (
+                (-5.5, Direction.NORTH, "output"),
+                (-0.5, Direction.NORTH, "input"),
+                (1.5, Direction.SOUTH, "input"),
+                (5.5, Direction.SOUTH, "output"),
+            )
+        )
+    )
+
+    with unittest.TestCase().assertRaisesRegex(
+        RailPlanningError,
+        "auto-pairing clearance conflict",
+    ):
+        _validate_underground_endpoint_clearance(actions, max_span=5)
+
+
 def test_rail_outpost_compiles_two_dedicated_services_deterministically():
     catalog = _catalog()
     mission, stage = _mission()
@@ -267,11 +328,62 @@ def test_rail_outpost_compiles_two_dedicated_services_deterministically():
     assert all(service["minimum_rate_per_minute"] == 720 for service in services)
     assert len(left.work_packages) == 2
     assert left.required_items["locomotive"] == 4
-    assert left.required_items["cargo-wagon"] == 4
+    assert left.required_items["cargo-wagon"] == 8
     assert left.required_items["coal"] == 200
     assert left.required_items["electric-mining-drill"] == 64
-    assert left.required_items["fast-inserter"] == 128
-    assert left.required_items["steel-chest"] == 80
+    assert left.required_items["fast-inserter"] == 224
+    assert left.required_items["steel-chest"] == 144
+    assert left.required_items["underground-belt"] >= 16
+    assert len(
+        [
+            action
+            for action in left.actions
+            if action.payload.get("entity") == "underground-belt"
+            and "loading-crossing" in action.description
+        ]
+    ) == 16
+    build_entities_by_position: dict[tuple[float, float], list[str]] = {}
+    for action in left.actions:
+        if action.type != "build":
+            continue
+        position = action.payload["position"]
+        build_entities_by_position.setdefault(
+            (float(position["x"]), float(position["y"])),
+            [],
+        ).append(str(action.payload["entity"]))
+    assert all(
+        len(entities) == 1
+        or set(entities).issubset(
+            {"straight-rail", "locomotive", "cargo-wagon"}
+        )
+        for entities in build_entities_by_position.values()
+    )
+    action_by_id = {action.id: action for action in left.actions}
+    drill_action_ids = {
+        action.id
+        for action in left.actions
+        if action.payload.get("entity") == "electric-mining-drill"
+    }
+    mine_belts = [
+        action
+        for action in left.actions
+        if action.payload.get("entity")
+        in {"transport-belt", "underground-belt"}
+        and "mine-to-loader" in action.description
+    ]
+    assert all(
+        not (set(action.depends_on) & drill_action_ids)
+        for action in mine_belts
+    )
+    assert any(
+        any(
+            action_by_id[dependency].payload.get("entity")
+            in {"transport-belt", "underground-belt"}
+            for dependency in action.depends_on
+        )
+        for action in left.actions
+        if action.id in drill_action_ids
+    )
     action_types = {action.type for action in left.actions}
     assert {
         "set_station_name",
@@ -283,26 +395,35 @@ def test_rail_outpost_compiles_two_dedicated_services_deterministically():
         action for action in left.actions if action.type == "configure_train"
     ]
     assert len(configure_actions) == 2
-    assert {
-        action.payload["item"] for action in configure_actions
-    } == {"iron-ore", "copper-ore"}
+    assert {action.payload["item"] for action in configure_actions} == {
+        "iron-ore",
+        "copper-ore",
+    }
     assert all(
-        action.payload["expected_cargo_wagons"] == 2
+        action.payload["expected_cargo_wagons"] == 4 for action in configure_actions
+    )
+    assert all(
+        action.payload["loading_wait_condition"] == "item_count"
+        and action.payload["loading_item_count"] == 1800
+        and action.payload["unloading_wait_condition"] == "empty"
+        and "inactivity_ticks" not in action.payload
         for action in configure_actions
     )
     assert all(
-        action.payload["inactivity_ticks"] == 60
-        for action in configure_actions
+        service["loading_wait_condition"] == "item_count"
+        and service["loading_item_count"] == 1800
+        and service["unloading_wait_condition"] == "empty"
+        for service in services
     )
     managed_outputs = [
-        action
-        for action in left.actions
-        if action.type == "register_input"
+        action for action in left.actions if action.type == "register_input"
     ]
-    assert len(managed_outputs) == 32
+    assert len(managed_outputs) == 64
+    assert len(
+        {action.payload["endpoint_id"] for action in managed_outputs}
+    ) == len(managed_outputs)
     assert all(
-        action.payload["rate_per_minute"] == 56.25
-        for action in managed_outputs
+        action.payload["rate_per_minute"] == 28.125 for action in managed_outputs
     )
     for configuration in configure_actions:
         block_id = configuration.payload["block_id"]
@@ -322,30 +443,134 @@ def test_rail_outpost_compiles_two_dedicated_services_deterministically():
             if action.payload.get("block_id") == block_id
             and "loading-buffer-to-wagon" in action.description
         ]
-        assert len(cargo_positions) == 2
-        assert len(loading_inserters) == 24
+        assert len(cargo_positions) == 4
+        assert len(loading_inserters) == 40
         for cargo_position in cargo_positions:
             matches = [
                 Position.from_dict(action.payload["position"])
                 for action in loading_inserters
-                if abs(
-                    float(action.payload["position"]["y"])
-                    - cargo_position.y
-                )
-                <= 2.5
+                if abs(float(action.payload["position"]["y"]) - cargo_position.y) <= 2.5
             ]
-            assert len(matches) == 12
+            assert len(matches) == 10
             assert {position.x for position in matches} == {
                 cargo_position.x - 1.5,
                 cargo_position.x + 1.5,
             }
             assert all(
-                sum(position.x == side_x for position in matches) == 6
+                sum(position.x == side_x for position in matches) == 5
                 for side_x in (
                     cargo_position.x - 1.5,
                     cargo_position.x + 1.5,
                 )
             )
+        approach_positions = [
+            Position.from_dict(action.payload["position"])
+            for action in left.actions
+            if action.payload.get("block_id") == block_id
+            and "loading-approach" in action.description
+        ]
+        approach_rows = sorted({position.y for position in approach_positions})
+        assert approach_rows == sorted(
+            row
+            for cargo_position in cargo_positions
+            for row in (
+                cargo_position.y - 2.5,
+                cargo_position.y + 3.5,
+            )
+        )
+        source_is_west = all(
+            position.x < cargo_positions[0].x
+            for position in approach_positions
+        )
+        assert source_is_west or all(
+            position.x > cargo_positions[0].x
+            for position in approach_positions
+        )
+        outer_targets = tuple(
+            (
+                min(
+                    (
+                        candidate
+                        for candidate in approach_positions
+                        if candidate.y == row
+                    ),
+                    key=lambda candidate: candidate.x,
+                )
+                if source_is_west
+                else max(
+                    (
+                        candidate
+                        for candidate in approach_positions
+                        if candidate.y == row
+                    ),
+                    key=lambda candidate: candidate.x,
+                )
+            )
+            for row in approach_rows
+        )
+        expected_targets = (
+            *sorted(
+                (
+                    target
+                    for target in outer_targets
+                    if target.x < cargo_positions[0].x
+                ),
+                key=lambda target: (-target.y, target.x),
+            ),
+            *sorted(
+                (
+                    target
+                    for target in outer_targets
+                    if target.x > cargo_positions[0].x
+                ),
+                key=lambda target: (target.y, target.x),
+            ),
+        )
+        assert len(expected_targets) == 8
+        direction_offsets = {
+            0: (0, -1),
+            4: (1, 0),
+            8: (0, 1),
+            12: (-1, 0),
+        }
+        service_id = configuration.payload["service_id"]
+        route_actions_by_flow = {
+            flow_id: [
+                action
+                for action in left.actions
+                if action.payload.get("flow_id") == flow_id
+            ]
+            for flow_id in sorted(
+                {
+                    str(action.payload.get("flow_id"))
+                    for action in left.actions
+                    if str(action.payload.get("flow_id", "")).startswith(
+                        f"{service_id}-feeder-"
+                    )
+                }
+            )
+        }
+        assert len(route_actions_by_flow) == 8
+        for target in expected_targets:
+            route_actions = next(
+                (
+                    actions
+                    for actions in route_actions_by_flow.values()
+                    if any(
+                        (
+                            float(action.payload["position"]["x"])
+                            + direction_offsets[action.payload["direction"]][0]
+                            == target.x
+                            and float(action.payload["position"]["y"])
+                            + direction_offsets[action.payload["direction"]][1]
+                            == target.y
+                        )
+                        for action in actions
+                    )
+                ),
+                [],
+            )
+            assert route_actions
     for configuration in configure_actions:
         block_id = configuration.payload["block_id"]
         block_actions = [
@@ -362,14 +587,11 @@ def test_rail_outpost_compiles_two_dedicated_services_deterministically():
             if dependency in block_ids
         }
         terminal_ids = {
-            action.id
-            for action in block_actions
-            if action.id not in upstream_ids
+            action.id for action in block_actions if action.id not in upstream_ids
         }
         assert terminal_ids.issubset(configuration.depends_on)
         assert any(
-            action.type == "register_input"
-            and action.id in configuration.depends_on
+            action.type == "register_input" and action.id in configuration.depends_on
             for action in block_actions
         )
         assert any(
@@ -381,12 +603,9 @@ def test_rail_outpost_compiles_two_dedicated_services_deterministically():
     stop_actions = [
         action
         for action in left.actions
-        if action.type == "build"
-        and action.payload.get("entity") == "train-stop"
+        if action.type == "build" and action.payload.get("entity") == "train-stop"
     ]
-    assert {
-        action.payload["direction"] for action in stop_actions
-    } == {0, 8}
+    assert {action.payload["direction"] for action in stop_actions} == {0, 8}
     for action in stop_actions:
         line_x = float(
             next(
@@ -394,8 +613,7 @@ def test_rail_outpost_compiles_two_dedicated_services_deterministically():
                 for candidate in left.actions
                 if candidate.type == "build"
                 and candidate.payload.get("entity") == "straight-rail"
-                and candidate.payload.get("block_id")
-                == action.payload["block_id"]
+                and candidate.payload.get("block_id") == action.payload["block_id"]
             )
         )
         offset = float(action.payload["position"]["x"]) - line_x
@@ -422,6 +640,212 @@ def test_rail_outpost_uses_live_mining_productivity_for_drill_count():
     ).compile(_sketch(mission, stage, productive), productive)
 
     assert plan.required_items["electric-mining-drill"] == 44
+
+
+def test_rail_outpost_selects_a_sufficient_remote_patch():
+    catalog = _catalog()
+    mission, stage = _mission()
+    source = _snapshot()
+
+    def bank(center_x: float, center_y: float) -> list[dict]:
+        return [
+            {
+                "amount": 1_000_000,
+                "position": {
+                    "x": center_x - 14 + column * 4,
+                    "y": center_y - 8 + row * 4,
+                },
+            }
+            for row in range(5)
+            for column in range(8)
+        ]
+
+    clusters = []
+    samples_by_name = {}
+    for item, center_x in (
+        ("iron-ore", -42.0),
+        ("copper-ore", 42.0),
+    ):
+        local = bank(center_x, -125)
+        remote = bank(center_x, -425)
+        samples_by_name[item] = [*local, *remote]
+        for label, center_y in (("local", -125), ("remote", -425)):
+            clusters.append(
+                {
+                    "id": f"{item}-{label}",
+                    "name": item,
+                    "center": {"x": center_x, "y": center_y},
+                    "minimum_x": center_x - 14,
+                    "maximum_x": center_x + 14,
+                    "minimum_y": center_y - 8,
+                    "maximum_y": center_y + 8,
+                    "entity_count": 40,
+                }
+            )
+    planner = RailOutpostCapabilityPlanner(
+        mission,
+        stage,
+        replace(
+            source,
+            site_context={
+                **source.site_context,
+                "resource_patch_clusters": clusters,
+                "resource_samples_by_name": samples_by_name,
+            },
+        ),
+        catalog,
+    )
+    selected = planner._select_resource_patches(
+        {"copper-ore": 900.0, "iron-ore": 900.0},
+        Position(0, 0),
+    )
+    assert {item: patch["id"] for item, patch in selected.items()} == {
+        "copper-ore": "copper-ore-remote",
+        "iron-ore": "iron-ore-remote",
+    }
+
+
+def test_rail_corridor_search_expands_beyond_preferred_offsets():
+    catalog = _catalog()
+    mission, stage = _mission()
+    planner = RailOutpostCapabilityPlanner(
+        mission,
+        stage,
+        _snapshot(),
+        catalog,
+    )
+    patches = {
+        str(value["name"]): value
+        for value in _snapshot().site_context["resource_patches"]
+    }
+    copper_x = float(patches["copper-ore"]["center"]["x"])
+    preferred = {
+        _odd
+        for offset in (
+            0,
+            -4,
+            4,
+            -8,
+            8,
+            -12,
+            12,
+            -16,
+            16,
+            -24,
+            24,
+            -32,
+            32,
+        )
+        for _odd in [int(round(copper_x + offset)) | 1]
+    }
+    blocked = {(value, -80) for value in preferred}
+
+    services = planner._service_geometries(
+        {"copper-ore": 900.0, "iron-ore": 900.0},
+        patches,
+        Position(0, 0),
+        mission.envelope.expansion_zones[0],
+        blocked,
+    )
+
+    copper = next(value for value in services if value.item == "copper-ore")
+    assert copper.line_x not in preferred
+
+
+def test_rail_corridor_prefers_source_side_before_earlier_station_row():
+    catalog = _catalog()
+    mission, stage = _mission()
+    planner = RailOutpostCapabilityPlanner(
+        mission,
+        stage,
+        _snapshot(),
+        catalog,
+    )
+    patches = {
+        str(value["name"]): value
+        for value in _snapshot().site_context["resource_patches"]
+    }
+    copper_patch = patches["copper-ore"]
+    preferred_x = float(copper_patch["maximum_x"]) + 26
+    preferred_line = planner._line_candidates(
+        float(copper_patch["center"]["x"]),
+        mission.envelope.expansion_zones[0],
+        preferred_x=preferred_x,
+        secondary_x=float(copper_patch["minimum_x"]) - 26,
+    )[0]
+    first_loading_row = math.ceil(
+        float(copper_patch["maximum_y"]) + 15
+    )
+    if first_loading_row % 2 == 0:
+        first_loading_row += 1
+
+    services = planner._service_geometries(
+        {"copper-ore": 900.0, "iron-ore": 900.0},
+        patches,
+        Position(0, 0),
+        mission.envelope.expansion_zones[0],
+        {(preferred_line + 10, first_loading_row + 10)},
+    )
+
+    copper = next(value for value in services if value.item == "copper-ore")
+    assert copper.line_x == preferred_line
+    assert copper.loading_stop_y != first_loading_row
+
+
+def test_rail_rates_above_one_unload_bank_compile_parallel_services():
+    catalog = _catalog()
+    mission, stage = _mission()
+    planner = RailOutpostCapabilityPlanner(
+        mission,
+        stage,
+        _snapshot(),
+        catalog,
+    )
+    patches = {
+        str(value["name"]): value
+        for value in _snapshot().site_context["resource_patches"]
+    }
+
+    services = planner._service_geometries(
+        {"copper-ore": 900.0, "iron-ore": 5000.0},
+        patches,
+        Position(0, 0),
+        mission.envelope.expansion_zones[0],
+        set(),
+    )
+
+    iron = [service for service in services if service.item == "iron-ore"]
+    copper = [service for service in services if service.item == "copper-ore"]
+    assert len(iron) == 2
+    assert len(copper) == 1
+    assert sum(service.target_rate for service in iron) == 5000
+    assert all(service.target_rate == 2500 for service in iron)
+    assert len({service.line_x for service in services}) == 3
+    assert all(
+        abs(left.line_x - right.line_x)
+        >= planner.minimum_parallel_line_spacing
+        for index, left in enumerate(services)
+        for right in services[index + 1 :]
+    )
+    assert all(
+        service.target_rate / planner.output_endpoints_per_service
+        <= planner.maximum_endpoint_rate
+        for service in services
+    )
+    routed = planner._services_for_routing(services, patches)
+    routed_iron = [
+        service for service in routed if service.item == "iron-ore"
+    ]
+    iron_center = Position.from_dict(patches["iron-ore"]["center"]).x
+    assert [abs(service.line_x - iron_center) for service in routed_iron] == sorted(
+        (abs(service.line_x - iron_center) for service in routed_iron),
+        reverse=True,
+    )
+    assert [service.item for service in routed] == [
+        "copper-ore",
+        "iron-ore",
+        "iron-ore",
+    ]
 
 
 def test_sparse_resource_bank_routes_without_power_pole_collisions():
@@ -480,8 +904,7 @@ def test_sparse_resource_bank_routes_without_power_pole_collisions():
     belt_tiles = {
         action_tile(action)
         for action in plan.actions
-        if action.type == "build"
-        and action.payload.get("entity") == "transport-belt"
+        if action.type == "build" and action.payload.get("entity") == "transport-belt"
     }
     pole_tiles = {
         action_tile(action)
@@ -496,18 +919,100 @@ def test_sparse_resource_bank_routes_without_power_pole_collisions():
         if action.type == "build"
         and action.payload.get("entity") == "medium-electric-pole"
     ]
+    pole_tiles = {
+        (
+            math.floor(position.x),
+            math.floor(position.y),
+        )
+        for position in pole_positions
+    }
     for action in plan.actions:
         if (
             action.type != "build"
-            or action.payload.get("entity") != "fast-inserter"
+            or action.payload.get("entity") != "electric-mining-drill"
         ):
             continue
         position = Position.from_dict(action.payload["position"])
+        direction = int(action.payload["direction"])
+        offset = {
+            Direction.NORTH: (0, -2),
+            Direction.EAST: (2, 0),
+            Direction.SOUTH: (0, 2),
+            Direction.WEST: (-2, 0),
+        }[direction]
+        assert (
+            math.floor(position.x + offset[0]),
+            math.floor(position.y + offset[1]),
+        ) not in pole_tiles
+    for action in plan.actions:
+        if action.type != "build" or action.payload.get("entity") != "fast-inserter":
+            continue
+        position = Position.from_dict(action.payload["position"])
         assert any(
-            abs(position.x - pole.x) <= 3.5
-            and abs(position.y - pole.y) <= 3.5
+            abs(position.x - pole.x) <= 3.5 and abs(position.y - pole.y) <= 3.5
             for pole in pole_positions
         ), f"{action.id} is outside live electric-pole supply coverage"
+
+
+def test_foreign_belt_outputs_and_underground_pair_ranges_are_reserved():
+    context = {
+        "blockers": [
+            {
+                "type": "transport-belt",
+                "position": {"x": 3.5, "y": 4.5},
+                "direction": Direction.SOUTH,
+            },
+            {
+                "type": "underground-belt",
+                "position": {"x": 10.5, "y": 20.5},
+                "direction": Direction.EAST,
+                "belt_to_ground_type": "input",
+            },
+        ]
+    }
+
+    assert (3, 5) in _foreign_belt_egress_tiles(context)
+    interference = _existing_underground_interference(
+        context,
+        max_span=5,
+    )
+    assert {(x, 20, 0) for x in range(5, 16)}.issubset(interference)
+    assert (10, 15, 1) not in interference
+
+
+def test_planned_underground_endpoints_reserve_auto_pair_clearance():
+    first = (
+        BeltRouteStep(
+            Position(0.5, 0.5),
+            "underground-belt",
+            "input",
+            Direction.EAST,
+        ),
+        BeltRouteStep(
+            Position(5.5, 0.5),
+            "underground-belt",
+            "output",
+            Direction.EAST,
+        ),
+    )
+    second = (
+        BeltRouteStep(
+            Position(7.5, 0.5),
+            "underground-belt",
+            "input",
+            Direction.EAST,
+        ),
+        BeltRouteStep(
+            Position(12.5, 0.5),
+            "underground-belt",
+            "output",
+            Direction.EAST,
+        ),
+    )
+
+    assert _rail_underground_occupancy(first) & _rail_underground_occupancy(
+        second
+    )
 
 
 def load_tests(_loader, _tests, _pattern):
@@ -516,6 +1021,10 @@ def load_tests(_loader, _tests, _pattern):
         for test in (
             test_rail_outpost_compiles_two_dedicated_services_deterministically,
             test_rail_outpost_uses_live_mining_productivity_for_drill_count,
+            test_rail_corridor_prefers_source_side_before_earlier_station_row,
+            test_rail_rates_above_one_unload_bank_compile_parallel_services,
             test_sparse_resource_bank_routes_without_power_pole_collisions,
+            test_foreign_belt_outputs_and_underground_pair_ranges_are_reserved,
+            test_planned_underground_endpoints_reserve_auto_pair_clearance,
         )
     )

@@ -56,8 +56,22 @@ Unacknowledged events remain in Factorio save data and are replayed after a serv
 - `fluid_inputs`: paginated registered tank and pipe-connection contracts.
 - `site_context`: bounded item/fluid endpoints, blockers, resources, water,
   electric poles, rails, signals, and train stops near a build site.
+- `world_profile`: stable map seed, generation controls, active mods, enemy
+  setting, surface, force, and profile fingerprint.
+- `world_survey`: persist one bounded sector and merge observed resource
+  patches. Coverage is provisional unless the named physical worker is at the
+  sector center.
+- `survey_sectors` and `resource_patches`: paginated authoritative survey
+  records.
+- `bootstrap_state`: the authoritative fresh-world bootstrap checkpoint.
 - `rail_services`: paginated authoritative train bindings, schedules, delivery
   counts, and measured service state.
+- `catalog_profile` and `catalog_status`: paginated legacy mappings, stock
+  targets, behavior checks, research progress, and launch ledger.
+- `architecture_quotes` and `module_templates`: bounded deterministic factory
+  architecture candidates and versioned 32x32 module contracts.
+- `rail_networks`: paginated mission rail standards, services, stops, and
+  approved delivery contracts.
 - `missions`: paginated authoritative mission, stage, grant, budget, research,
   and active-plan summaries.
 - `plans` and `tasks`: paginated save-state records.
@@ -105,6 +119,8 @@ drafted -> awaiting_approval -> active -> paused_strategy -> active -> complete
   envelope hash, risk, surface, expansion-zone positions, material quote, power
   quote, and area quote all fit the active grant.
 - `cancel_mission` cancels active mission work and revokes the grant.
+- `select_architecture` requests a new schema-2 mission envelope before
+  approval. An approved architecture is immutable.
 
 Research lifecycle events update the capability fingerprint and produce durable
 mission events. Future technology can guide sequencing, but an executable plan is
@@ -162,10 +178,13 @@ service and at least 80% of the approved delivery quote before completing.
 
 ## Save Migration
 
-`ensure_storage` upgrades older saves to schema version 6 in place. Existing IDs,
+`ensure_storage` upgrades older saves to schema version 8 in place. Existing IDs,
 actions, revision hashes, and approval grants are retained. Mission, grant,
 research, item/fluid input, topology, package, verification, path-request, and
 action-result collections are defaulted without rewriting older plan revisions.
-Rail service and delivery collections are likewise defaulted without changing
-existing mission or plan hashes.
+Catalog profiles and ledgers, architecture quotes, module instances, rail
+networks, services, and deliveries are likewise defaulted without changing
+existing mission or plan hashes. World profiles, survey sectors, resource
+patches, and bootstrap records are added as empty collections; migration never
+invents observations for an older save.
 Legacy workers are adopted as owner `0` until replaced by per-player workers.

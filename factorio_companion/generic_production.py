@@ -15,14 +15,12 @@ from .copilot_models import (
     PlanAction,
     PlanRevision,
     PlanSketch,
-    ProductionBlock,
     ValidationIssue,
 )
 from .foreman_tools import reject_geometry_payload
 from .models import Direction, Position, WorldSnapshot
 from .procedural_planner import (
     FluidRouteRequest,
-    MachineSpec,
     ProductionNode,
     PrototypeCatalog,
     RecipeSpec,
@@ -773,9 +771,9 @@ class GenericProductionCompiler:
             selected_legs: set[tuple[int, int]] = set()
             for direction in (
                 Direction.NORTH,
-                Direction.EAST,
-                Direction.SOUTH,
                 Direction.WEST,
+                Direction.SOUTH,
+                Direction.EAST,
             ):
                 candidate_legs: set[tuple[int, int]] = set()
                 valid = True
@@ -901,18 +899,17 @@ class GenericProductionCompiler:
             raise ValueError(
                 f"{recipe.name} has probabilistic or alternate output"
             )
-        if product.temperature is not None or product.catalyst_amount > 0:
+        if product.temperature is not None:
             raise ValueError(
-                f"{recipe.name} has temperature or catalyst mechanics"
+                f"{recipe.name} has temperature mechanics"
             )
         for ingredient in recipe.ingredients:
             if (
                 ingredient.minimum_temperature is not None
                 or ingredient.maximum_temperature is not None
-                or ingredient.catalyst_amount > 0
             ):
                 raise ValueError(
-                    f"{recipe.name} has temperature or catalyst mechanics"
+                    f"{recipe.name} has temperature mechanics"
                 )
 
 

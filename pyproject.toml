@@ -12,6 +12,12 @@ readme = "README.md"
 [project.scripts]
 factorio-companion = "factorio_companion.service:main"
 
+[project.optional-dependencies]
+blueprint = ["factorio-draftsman==3.3.1"]
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["factorio_companion*"]
+
+[tool.setuptools.package-data]
+factorio_companion = ["data/*.json"]

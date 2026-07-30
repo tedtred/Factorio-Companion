@@ -195,6 +195,38 @@ class CopilotModelTests(unittest.TestCase):
             )
         )
 
+    def test_fluid_registration_compiles_to_a_worker_step(self):
+        plan = PlanRevision(
+            plan_id="plan-fluid",
+            revision=1,
+            goal=self.goal(),
+            title="Register lubricant",
+            summary="Plan",
+            actions=(
+                PlanAction(
+                    id="register-lubricant",
+                    type="register_fluid",
+                    description="Register lubricant output.",
+                    payload={
+                        "endpoint_id": "fluid-lubricant",
+                        "entity": "storage-tank",
+                        "fluid": "lubricant",
+                        "rate_per_minute": 300,
+                        "position": {"x": 10, "y": 20},
+                    },
+                ),
+            ),
+            anchor=Position(10, 20),
+        )
+
+        task = plan.to_task()
+
+        self.assertIn(StepType.MOVE, {step.type for step in task.steps})
+        self.assertIn(
+            StepType.REGISTER_FLUID,
+            {step.type for step in task.steps},
+        )
+
     def test_package_plan_hash_and_lifecycle_bind_execution_contracts(self):
         endpoint = InputEndpoint(
             "input-iron",

@@ -3,6 +3,9 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * *"
 
 jobs:
   unit:
@@ -58,6 +61,82 @@ jobs:
         with:
           name: headless-generic-production
           path: artifacts/headless-generic-production
+
+  headless-legacy-campaign-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Pull pinned Base Factorio runtime
+        run: docker pull factoriotools/factorio:2.0.77
+      - name: Stage the Base 1.0 catalog campaign without shortcuts
+        run: >-
+          python scripts/run_headless_legacy_campaign.py
+          --stage-only
+          --architecture hybrid-rail
+          --speed 64
+      - name: Upload campaign contract artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: headless-legacy-campaign-contract
+          path: artifacts/headless-legacy-campaign
+
+  headless-fresh-world:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Pull pinned Base Factorio runtime
+        run: docker pull factoriotools/factorio:2.0.77
+      - name: Certify a normal enemy-free fresh world
+        run: >-
+          python scripts/run_headless_fresh_campaign.py
+          --seed 424242
+          --speed 64
+      - name: Upload fresh-world artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: headless-fresh-world
+          path: artifacts/headless-fresh-campaign
+
+  headless-fresh-world-seeds:
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [1, 42, 2020077, 8675309]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Pull pinned Base Factorio runtime
+        run: docker pull factoriotools/factorio:2.0.77
+      - name: Certify generated world seed ${{ matrix.seed }}
+        run: >-
+          python scripts/run_headless_fresh_campaign.py
+          --seed ${{ matrix.seed }}
+          --speed 64
+          --artifact-dir
+          artifacts/headless-fresh-campaign-${{ matrix.seed }}
+      - name: Upload generated-world artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: headless-fresh-world-${{ matrix.seed }}
+          path: artifacts/headless-fresh-campaign-${{ matrix.seed }}
 
   headless-rail-outpost:
     runs-on: ubuntu-latest

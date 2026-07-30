@@ -84,3 +84,25 @@ starvation diagnostics survive save reloads.
 During an OpenAI outage, already compiled work and approved research continue.
 Monitoring, status, and cancellation also remain available. The mission pauses
 only when it reaches a boundary that needs a new strategic decision.
+
+## Base 1.0 Catalog Campaign
+
+The schema-2 campaign envelope binds the selected architecture, hashed legacy
+catalog, module-template versions, rail standard, finite research closure,
+stock policy, zones, and deterministic budgets. Changing architecture before
+approval restages both civilian and linked military envelopes with new hashes;
+executing construction is never redesigned.
+
+The checked-in normal-mode catalog contains 190 craftable Factorio 1.0 items
+mapped to real Base 2.0 prototypes. The primary grant owns 151 civilian targets.
+A separately approved linked mission owns 39 military targets and may consume
+shared science without deploying weapons or engaging enemies. Long-tail items
+are scheduled through repeatable batch-mall stages rather than one permanently
+dedicated assembler per item.
+
+Auto architecture ranking uses deterministic transport distance, footprint,
+material cost, expansion headroom, and the stable tie-break order
+`hybrid-rail`, `rail-city-block`, `main-bus`. Hybrid rail is the full campaign
+target; the other two architectures currently carry contract and slice
+coverage. Exact progress and unresolved physical gates are maintained in
+[base-1.0-campaign.md](base-1.0-campaign.md).

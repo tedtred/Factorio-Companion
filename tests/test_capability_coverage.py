@@ -3,6 +3,7 @@ import unittest
 from factorio_companion.capability_coverage import (
     GENERIC_PRODUCTION_CAPABILITY,
     classify_capability_coverage,
+    generic_recipe_supported,
 )
 from factorio_companion.copilot_models import TechnologySpec
 
@@ -82,6 +83,18 @@ CATALOG = {
 
 
 class CapabilityCoverageTests(unittest.TestCase):
+    def test_generic_recipe_selector_ignores_sorted_entity_records(self):
+        recipe = next(
+            value
+            for value in CATALOG["recipes"]
+            if value["name"] == "electronic-circuit"
+        )
+
+        supported, reason = generic_recipe_supported(recipe, CATALOG)
+
+        self.assertTrue(supported)
+        self.assertEqual(reason, "")
+
     def test_classifies_every_recipe_and_entity_without_silent_fallback(self):
         technologies = (
             TechnologySpec(

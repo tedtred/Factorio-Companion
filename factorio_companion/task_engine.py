@@ -297,17 +297,6 @@ class TaskEngine:
         catalog = None
         if self.catalog_provider:
             catalog = PrototypeCatalog.from_dict(self.catalog_provider(player.force))
-        use_generic = (
-            catalog is not None
-            and _catalog_requires_generic_production(
-                catalog,
-                goal.target_item,
-                {
-                    str(value.get("item", ""))
-                    for value in input_endpoints
-                },
-            )
-        )
         goal = GoalSpec(
             id=f"fc-goal-{event.id}",
             text=decision.goal or str(event.payload.get("text", "")),
@@ -331,6 +320,17 @@ class TaskEngine:
                 ),
                 **(decision.constraints or {}),
             },
+        )
+        use_generic = (
+            catalog is not None
+            and _catalog_requires_generic_production(
+                catalog,
+                goal.target_item,
+                {
+                    str(value.get("item", ""))
+                    for value in input_endpoints
+                },
+            )
         )
         validator = getattr(self.bridge, "validate_plan", None)
         plan = None

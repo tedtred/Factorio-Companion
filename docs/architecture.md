@@ -110,6 +110,39 @@ dependencies, and ordered verification targets. Schema-3 subplans additionally
 bind the mission, stage, envelope hash, deterministic quote, selected strategy,
 and capability fingerprint.
 
+## Blueprint Compilation Boundary
+
+Every new mission subplan is converted to a neutral `BlueprintIR` before it is
+sent to Factorio. The IR contains entities, tiles, wires, typed ports, recipe
+configuration, collision boxes, and source action IDs. A sparse spatial index
+performs deterministic overlap queries without allocating a dense world grid.
+Versioned templates can be rotated and translated, and the cache key binds the
+template version, live capability fingerprint, world profile, and deterministic
+inputs.
+
+The native codec can emit and inspect Factorio blueprint strings for diagnostics.
+Draftsman is available through the optional `blueprint` dependency and is loaded
+only when requested. It is a secondary validation/export backend; live Factorio
+placement checks remain authoritative. The model never receives blueprint
+coordinates and cannot use either backend to bypass plan validation or approval.
+The rationale and external project review are recorded in
+[blueprint-tooling.md](blueprint-tooling.md).
+
+## Fresh-World State
+
+Save schema 8 adds authoritative world profiles, survey sectors, resource
+patches, and bootstrap records. A world profile binds the map seed, map
+generation controls, active mod versions, surface, and force into a stable
+fingerprint. Survey sectors without a companion worker at their center are
+stored as provisional; only a same-force, same-surface physical observer can
+mark coverage complete.
+
+SQLite schema 5 caches those typed summaries for comparisons and traces. It
+cannot approve work or recover authoritative bootstrap progress. The fresh-world
+headless path uses normal Base map generation with enemy bases disabled and an
+inert marker that prevents the legacy test helper from initializing or mutating
+the map.
+
 The capability registry includes observation, generic item/fluid production,
 electric mining,
 smelting, Nauvis solid assembly, science labs, basic fluid chemistry, sulfuric
@@ -129,6 +162,28 @@ headless-tested. Coverage classifies every pinned official recipe and placeable
 entity; CI rejects an unclassified prototype. Shared-network rail reuse, curved
 or elevated routing, the full progression campaign, retrofits, and planetary
 strategies remain integration frontiers.
+
+## Modular Campaign Architecture
+
+Campaign envelopes select one immutable `FactoryArchitecture` before approval:
+
+- `hybrid-rail`: compact 64x64 production districts, 16-tile service
+  corridors, local belts and pipes, and remote-resource railheads.
+- `rail-city-block`: 128x128 blocks with a 96x96 buildable interior and a
+  right-hand two-track perimeter.
+- `main-bus`: a 24-tile, twelve-lane/two-pipe spine with 32x32 branches and a
+  remote-resource railhead.
+
+All architectures share versioned 32x32 `ModuleTemplate` cells with cardinal
+item, fluid, power, and rail ports. `ArchitectureQuote` ranks feasible
+candidates deterministically and `ModuleInstance` records the selected cell,
+slot, footprint, and reserved expansion margin in Factorio save state.
+
+The catalog and mission contract layers are implemented. Some current domain
+compilers still place directly inside approved zones instead of snapping every
+action to module ports; replacing those residual layouts is a named release
+gate, not an implicit fallback. The detailed boundary is in
+[base-1.0-campaign.md](base-1.0-campaign.md).
 
 ## Risk And Revisions
 

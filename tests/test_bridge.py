@@ -3,11 +3,13 @@ import unittest
 
 from factorio_companion.bridge import FactorioBridge, _extract_json_object
 from factorio_companion.copilot_models import (
+    CatalogProfile,
     MissionEnvelope,
     MissionSpec,
     MissionStage,
     MissionState,
     GoalSpec,
+    ModuleTemplate,
     PlanRevision,
 )
 from factorio_companion.models import BuildPlan, EntityGhost, Position
@@ -158,6 +160,213 @@ class BridgeTests(unittest.TestCase):
         payload = json.loads(rcon.commands[-1].removeprefix("/fcbridge "))
         self.assertEqual(payload["action"], "work_package_step")
         self.assertNotIn("idempotency_key", payload)
+        self.assertNotIn("compact", payload)
+
+        bridge.work_package_step("task-1", "package-1", compact=True)
+        payload = json.loads(rcon.commands[-1].removeprefix("/fcbridge "))
+        self.assertTrue(payload["compact"])
+
+        bridge.work_package_step(
+            "task-1",
+            "package-1",
+            compact=True,
+            max_actions=16,
+        )
+        payload = json.loads(rcon.commands[-1].removeprefix("/fcbridge "))
+        self.assertEqual(payload["max_actions"], 16)
+
+    def test_site_context_requests_the_full_bounded_resource_sample_budget(self):
+        class SiteRcon(FakeRcon):
+            def execute(self, command):
+                self.commands.append(command)
+                return '{"ok":true,"site_context":{"resource_samples":[]}}'
+
+        rcon = SiteRcon()
+        FactorioBridge(rcon).site_context(
+            "nauvis",
+            "player",
+            {"x": 0, "y": 0},
+        )
+
+        payload = json.loads(rcon.commands[0].removeprefix("/fcbridge "))
+        self.assertEqual(payload["resource_sample_limit"], 512)
+
+    def test_reads_world_profile_and_records_bounded_survey(self):
+        class WorldRcon(FakeRcon):
+            def execute(self, command):
+                self.commands.append(command)
+                payload = json.loads(command.removeprefix("/fcbridge "))
+                if payload["action"] == "world_profile":
+                    return json.dumps(
+                        {
+                            "ok": True,
+                            "world_profile": {
+                                "surface": "nauvis",
+                                "force": "player",
+                                "seed": 424242,
+                                "game_version": "2.0.77",
+                                "base_version": "2.0.77",
+                                "enemy_bases_enabled": False,
+                                "peaceful_mode": False,
+                                "profile_fingerprint": "world-1",
+                            },
+                        }
+                    )
+                return json.dumps(
+                    {
+                        "ok": True,
+                        "survey_sector": {
+                            "id": "spawn",
+                            "surface": "nauvis",
+                            "force": "player",
+                            "center": {"x": 0, "y": 0},
+                            "radius": 512,
+                            "bounds": {
+                                "left_top_x": -512,
+                                "left_top_y": -512,
+                                "right_bottom_x": 512,
+                                "right_bottom_y": 512,
+                            },
+                            "patch_ids": ["patch-1"],
+                            "surveyed_tick": 10,
+                            "observer_worker_id": "worker-1",
+                        },
+                        "resource_patches": [
+                            {
+                                "id": "patch-1",
+                                "resource": "iron-ore",
+                                "surface": "nauvis",
+                                "force": "player",
+                                "center": {"x": 10, "y": 20},
+                                "bounding_box": {},
+                                "observed_amount": 1000,
+                                "observed_entities": 12,
+                                "first_seen_tick": 10,
+                                "last_seen_tick": 10,
+                            }
+                        ],
+                    }
+                )
+
+        rcon = WorldRcon()
+        bridge = FactorioBridge(rcon)
+        profile = bridge.world_profile()
+        sector, patches = bridge.record_world_survey(
+            "nauvis",
+            "player",
+            {"x": 0, "y": 0},
+            900,
+            sector_id="spawn",
+            observer_worker_id="worker-1",
+        )
+
+        self.assertEqual(profile.seed, 424242)
+        self.assertFalse(profile.enemy_bases_enabled)
+        self.assertEqual(sector.id, "spawn")
+        self.assertEqual(patches[0].resource, "iron-ore")
+        survey_payload = json.loads(
+            rcon.commands[-1].removeprefix("/fcbridge ")
+        )
+        self.assertEqual(survey_payload["radius"], 384)
+        self.assertEqual(
+            survey_payload["observer_worker_id"],
+            "worker-1",
+        )
+
+    def test_paginates_world_state_and_begins_revision_safe_bootstrap(self):
+        class WorldStateRcon(FakeRcon):
+            def execute(self, command):
+                self.commands.append(command)
+                payload = json.loads(command.removeprefix("/fcbridge "))
+                action = payload["action"]
+                if action == "survey_sectors":
+                    suffix = "2" if "cursor" in payload else "1"
+                    result = {
+                        "ok": True,
+                        "survey_sectors": [
+                            {
+                                "id": f"sector-{suffix}",
+                                "surface": "nauvis",
+                                "force": "player",
+                                "center": {"x": 0, "y": 0},
+                                "radius": 64,
+                                "bounds": {},
+                                "patch_ids": [],
+                                "surveyed_tick": 1,
+                            }
+                        ],
+                    }
+                    if suffix == "1":
+                        result["next_cursor"] = 1
+                    return json.dumps(result)
+                if action == "resource_patches":
+                    return json.dumps(
+                        {
+                            "ok": True,
+                            "resource_patches": [
+                                {
+                                    "id": "patch-1",
+                                    "resource": "copper-ore",
+                                    "surface": "nauvis",
+                                    "force": "player",
+                                    "center": {"x": 1, "y": 2},
+                                    "bounding_box": {},
+                                    "observed_amount": 20,
+                                    "observed_entities": 2,
+                                    "first_seen_tick": 1,
+                                    "last_seen_tick": 1,
+                                }
+                            ],
+                        }
+                    )
+                bootstrap = {
+                    "id": "bootstrap-1",
+                    "owner_player": 1,
+                    "force": "player",
+                    "surface": "nauvis",
+                    "origin": {"x": 0, "y": 0},
+                    "world_profile_fingerprint": "world-1",
+                    "initial_inventory": {
+                        "burner-mining-drill": 1,
+                    },
+                    "synthetic_start": True,
+                }
+                return json.dumps(
+                    {"ok": True, "bootstrap_state": bootstrap}
+                )
+
+        rcon = WorldStateRcon()
+        bridge = FactorioBridge(rcon)
+        self.assertEqual(
+            [sector.id for sector in bridge.survey_sectors()],
+            ["sector-1", "sector-2"],
+        )
+        bounded_rcon = WorldStateRcon()
+        bounded = FactorioBridge(bounded_rcon).survey_sectors(
+            max_items=1
+        )
+        self.assertEqual([sector.id for sector in bounded], ["sector-1"])
+        self.assertEqual(len(bounded_rcon.commands), 1)
+        self.assertEqual(
+            bridge.resource_patches(resource="copper-ore")[0].resource,
+            "copper-ore",
+        )
+        state = bridge.begin_bootstrap(
+            1,
+            "nauvis",
+            "player",
+            origin={"x": 0, "y": 0},
+            initial_inventory={"burner-mining-drill": 1},
+            synthetic_start=True,
+        )
+        self.assertTrue(state.synthetic_start)
+        bootstrap_payload = json.loads(
+            rcon.commands[-1].removeprefix("/fcbridge ")
+        )
+        self.assertEqual(
+            bootstrap_payload["idempotency_key"],
+            "bootstrap:1:player:nauvis",
+        )
 
     def test_reads_paginated_authoritative_rail_services(self):
         class RailRcon(FakeRcon):
@@ -246,6 +455,61 @@ class BridgeTests(unittest.TestCase):
             envelope.envelope_hash,
         )
         self.assertIn(envelope.envelope_hash, payload["idempotency_key"])
+
+    def test_stages_campaign_assets_with_the_mission_revision(self):
+        class MissionRcon(FakeRcon):
+            def execute(self, command):
+                self.commands.append(command)
+                return '{"ok":true,"status":"awaiting_approval"}'
+
+        profile = CatalogProfile(
+            "base-1.0-normal",
+            "1.0.0",
+            "2.0.77",
+            "normal",
+            (),
+        )
+        template = ModuleTemplate(
+            "module-production-32-v1",
+            1,
+            "production",
+            32,
+            32,
+            2,
+            (),
+            (),
+        )
+        mission = MissionState(
+            MissionSpec(
+                "campaign",
+                "Build everything.",
+                "Campaign",
+                1,
+                "player",
+            ),
+            MissionEnvelope(
+                "campaign",
+                1,
+                "player",
+                ("nauvis",),
+                (),
+            ),
+        )
+        rcon = MissionRcon()
+        FactorioBridge(rcon).stage_mission(
+            mission,
+            catalog_profile=profile,
+            module_templates=(template,),
+        )
+        payload = json.loads(rcon.commands[0].removeprefix("/fcbridge "))
+        self.assertEqual(
+            payload["catalog_profile"]["manifest_hash"],
+            profile.manifest_hash,
+        )
+        self.assertEqual(
+            payload["module_templates"][0]["id"],
+            template.id,
+        )
 
 
 if __name__ == "__main__":

@@ -6,10 +6,14 @@ import time
 from dataclasses import replace
 
 from .alerts import AlertEngine
+from .blueprint_ir import (
+    DraftsmanBlueprintAdapter,
+    PlanBlueprintCompiler,
+)
 from .bridge import BridgeError, FactorioBridge
 from .capability_coverage import classify_capability_coverage
 from .config import Settings
-from .copilot_models import Observation, PlanSketch
+from .copilot_models import Observation, PlanRevision, PlanSketch
 from .foreman_tools import (
     ForemanToolRegistry,
     ForemanToolSpec,
@@ -28,6 +32,7 @@ from .mission_reasoners import (
 from .planner import BlueSciencePlanner
 from .procedural_planner import ProceduralPlanner, PrototypeCatalog
 from .rail_planner import RailOutpostCapabilityPlanner
+from .rail_network import RailNetworkPlanner, RailServiceRequest
 from .reasoners import OPENAI_OBSERVATION_TOOLS, Reasoner, create_reasoner
 from .state_store import CompanionStateStore
 from .task_engine import TaskEngine
@@ -202,6 +207,60 @@ def build_service(settings: Settings) -> CompanionService:
     )
     state_store = CompanionStateStore(settings.state_path)
 
+    def inspect_world_state(
+        player_index: int,
+        force: str,
+        surface: str,
+        *,
+        limit: int = 100,
+    ) -> dict:
+        bounded_limit = max(1, min(200, int(limit)))
+        profile = bridge.world_profile(surface, force)
+        sectors = bridge.survey_sectors(
+            surface=surface,
+            force=force,
+            page_size=min(100, bounded_limit),
+            max_items=bounded_limit,
+        )
+        patches = bridge.resource_patches(
+            surface=surface,
+            force=force,
+            page_size=min(100, bounded_limit),
+            max_items=bounded_limit,
+        )
+        bootstrap = bridge.bootstrap_state(
+            player_index,
+            surface,
+            force,
+        )
+        state_store.save_world_profile(profile)
+        for sector in sectors:
+            state_store.save_survey_sector(
+                sector,
+                profile.profile_fingerprint,
+            )
+        if bootstrap is not None:
+            state_store.save_bootstrap_state(bootstrap)
+        return {
+            "ok": True,
+            "world_profile": profile.to_dict(),
+            "bootstrap_state": (
+                bootstrap.to_dict() if bootstrap is not None else None
+            ),
+            "survey_sectors": [
+                sector.to_dict() for sector in sectors
+            ],
+            "resource_patches": [
+                patch.to_dict() for patch in patches
+            ],
+            "result_limit": bounded_limit,
+            "possibly_truncated": (
+                len(sectors) >= bounded_limit
+                or len(patches) >= bounded_limit
+            ),
+            "factorio_authoritative": True,
+        }
+
     def execute_observation_tool(name: str, arguments: dict) -> dict:
         result = bridge.execute_observation_tool(name, arguments)
         state_store.save_observation(Observation.from_dict(result))
@@ -239,6 +298,96 @@ def build_service(settings: Settings) -> CompanionService:
                 "ok": True,
                 "capabilities": bridge.capabilities(force).to_dict(),
             }
+        if name == "inspect_catalog":
+            mission = next(
+                (
+                    value
+                    for value in bridge.missions(force=force)
+                    if value.spec.id == mission_id
+                ),
+                None,
+            )
+            if mission is None or not mission.spec.catalog_profile_hash:
+                return {
+                    "ok": False,
+                    "error": "mission has no bound catalog profile",
+                }
+            profile = bridge.catalog_profile(mission_id=mission_id)
+            ledger = bridge.catalog_status(mission_id)
+            completed = set(ledger.completed_items)
+            pending = [
+                target.to_dict()
+                for target in ledger.targets
+                if (target.catalog_id or target.item) not in completed
+            ]
+            return {
+                "ok": True,
+                "profile": {
+                    "id": profile.id,
+                    "manifest_hash": profile.manifest_hash,
+                    "source_game_version": profile.source_game_version,
+                    "runtime_game_version": profile.runtime_game_version,
+                    "entry_count": len(profile.entries),
+                    "finite_technology_count": len(
+                        profile.finite_technologies
+                    ),
+                },
+                "ledger": {
+                    "status": ledger.status,
+                    "completed": len(ledger.completed_items),
+                    "total": len(ledger.targets),
+                    "launch_count": ledger.launch_count,
+                    "next_targets": pending[:50],
+                    "truncated": len(pending) > 50,
+                },
+            }
+        if name == "inspect_architecture":
+            mission = next(
+                (
+                    value
+                    for value in bridge.missions(force=force)
+                    if value.spec.id == mission_id
+                ),
+                None,
+            )
+            return {
+                "ok": mission is not None,
+                "selected": (
+                    mission.spec.architecture.value if mission else ""
+                ),
+                "envelope_hash": (
+                    mission.envelope.envelope_hash if mission else ""
+                ),
+                "quotes": [
+                    value.to_dict()
+                    for value in bridge.architecture_quotes(mission_id)
+                ][:10],
+            }
+        if name == "inspect_modules":
+            mission = next(
+                (
+                    value
+                    for value in bridge.missions(force=force)
+                    if value.spec.id == mission_id
+                ),
+                None,
+            )
+            return {
+                "ok": mission is not None,
+                "templates": [
+                    value.to_dict()
+                    for value in bridge.module_templates()
+                ][:50],
+                "instances": [
+                    value.to_dict()
+                    for value in (
+                        mission.module_instances if mission else ()
+                    )
+                ][:100],
+                "instances_truncated": bool(
+                    mission and len(mission.module_instances) > 100
+                ),
+            }
         if name in {"inspect_production", "inspect_logistics"}:
             category = (
                 "production"
@@ -271,9 +420,16 @@ def build_service(settings: Settings) -> CompanionService:
                 player.position.to_dict() if player else {"x": 0, "y": 0},
                 512,
             )
+            world_state = inspect_world_state(
+                owner,
+                force,
+                surface,
+                limit=100,
+            )
             if name == "inspect_rail_network":
                 return {
                     "ok": True,
+                    "world_state": world_state,
                     "resource_patches": site_context.get(
                         "resource_patches",
                         [],
@@ -287,6 +443,14 @@ def build_service(settings: Settings) -> CompanionService:
                         surface=surface,
                         mission_id=mission_id,
                     ),
+                    "rail_networks": [
+                        value.to_dict()
+                        for value in bridge.rail_networks(
+                            force=force,
+                            surface=surface,
+                            mission_id=mission_id,
+                        )
+                    ][:25],
                     "power_poles": site_context.get("power_poles", []),
                     "blockers_total": site_context.get(
                         "blockers_total",
@@ -300,6 +464,7 @@ def build_service(settings: Settings) -> CompanionService:
             return {
                 "ok": True,
                 "site_context": site_context,
+                "world_state": world_state,
             }
         if name == "inspect_verification":
             mission = next(
@@ -438,6 +603,125 @@ def build_service(settings: Settings) -> CompanionService:
                 )
             ],
         },
+    )
+    tool_registry.register(
+        ForemanToolSpec(
+            "inspect_world_state",
+            (
+                "Inspect the authoritative map profile, physical/provisional "
+                "survey sectors, merged resource patches, and fresh-world "
+                "bootstrap checkpoint. Results are bounded and Factorio "
+                "remains authoritative."
+            ),
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "player_index": {"type": "integer"},
+                    "force": {"type": "string"},
+                    "surface": {"type": "string"},
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 200,
+                    },
+                },
+                "required": [
+                    "player_index",
+                    "force",
+                    "surface",
+                    "limit",
+                ],
+            },
+            permission=ToolPermission.READ,
+            group="shared",
+            requires_capability_fingerprint=False,
+        ),
+        lambda arguments, _context: inspect_world_state(
+            int(arguments.get("player_index", 0)),
+            str(arguments.get("force", "player")),
+            str(arguments.get("surface", "nauvis")),
+            limit=int(arguments.get("limit", 100)),
+        ),
+    )
+
+    def inspect_plan_blueprint(arguments: dict, _context) -> dict:
+        plan_id = str(arguments.get("plan_id", ""))
+        raw_plan = next(
+            (
+                value
+                for value in bridge.plans()
+                if str(value.get("id") or value.get("plan_id") or "")
+                == plan_id
+            ),
+            None,
+        )
+        if raw_plan is None:
+            return {"ok": False, "error": f"plan not found: {plan_id}"}
+        plan = PlanRevision.from_dict(raw_plan)
+        capabilities = bridge.capabilities(plan.goal.force)
+        catalog = PrototypeCatalog.from_dict(
+            bridge.prototype_catalog(plan.goal.force)
+        )
+        blueprint_ir = PlanBlueprintCompiler().compile(
+            plan,
+            catalog,
+            capability_fingerprint=capabilities.fingerprint,
+            available_entities=(
+                *capabilities.entities,
+                *capabilities.machines,
+            ),
+            available_recipes=capabilities.recipes,
+        )
+        report = blueprint_ir.validate(
+            catalog,
+            available_entities=(
+                *capabilities.entities,
+                *capabilities.machines,
+            ),
+            available_recipes=capabilities.recipes,
+        )
+        bounds = blueprint_ir.bounds
+        draftsman = DraftsmanBlueprintAdapter()
+        return {
+            "ok": report.valid,
+            "plan_id": plan.plan_id,
+            "revision_hash": plan.revision_hash,
+            "blueprint_ir_fingerprint": blueprint_ir.fingerprint,
+            "capability_fingerprint": capabilities.fingerprint,
+            "entity_count": len(blueprint_ir.entities),
+            "tile_count": len(blueprint_ir.tiles),
+            "port_count": len(blueprint_ir.ports),
+            "bounds": bounds.to_dict() if bounds is not None else None,
+            "validation": report.to_dict(),
+            "backends": {
+                "native": True,
+                "draftsman": draftsman.available,
+                "draftsman_version": draftsman.version(),
+            },
+            "factorio_authoritative": True,
+        }
+
+    tool_registry.register(
+        ForemanToolSpec(
+            "inspect_plan_blueprint",
+            (
+                "Inspect the deterministic backend-neutral geometry summary "
+                "and static validation report for one already compiled plan. "
+                "Factorio validation remains authoritative."
+            ),
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "plan_id": {"type": "string"},
+                },
+                "required": ["plan_id"],
+            },
+            permission=ToolPermission.READ,
+            group="shared",
+        ),
+        inspect_plan_blueprint,
     )
 
     topology_block_schema = {
@@ -786,6 +1070,83 @@ def build_service(settings: Settings) -> CompanionService:
             requires_capability_fingerprint=True,
         ),
         quote_rail_outpost,
+    )
+
+    def quote_rail_service(arguments: dict, _context) -> dict:
+        request = RailServiceRequest(
+            id=str(arguments.get("service_id", "rail-service")),
+            material_kind=str(arguments.get("material_kind", "item")),
+            material_name=str(arguments.get("material_name", "")),
+            source_id=str(arguments.get("source_id", "")),
+            target_id=str(arguments.get("target_id", "")),
+            target_rate_per_minute=float(
+                arguments.get("target_rate_per_minute", 0)
+            ),
+            route_distance_tiles=float(
+                arguments.get("route_distance_tiles", 0)
+            ),
+            round_trip_minutes=float(
+                arguments.get("round_trip_minutes", 0)
+            ),
+            stack_size=max(1, int(arguments.get("stack_size", 1))),
+            force_rail=bool(arguments.get("force_rail", False)),
+        )
+        return {
+            "ok": True,
+            "quote": RailNetworkPlanner().quote(request).to_dict(),
+            "standard": {
+                "handedness": "right",
+                "tracks": 2,
+                "signal_spacing": 64,
+                "item_train": "1-4",
+                "fluid_train": "1-2",
+                "mixed_cargo": False,
+            },
+        }
+
+    tool_registry.register(
+        ForemanToolSpec(
+            "quote_rail_service",
+            (
+                "Quote one deterministic long-range item or fluid rail "
+                "service using the campaign train and signaling standard."
+            ),
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "service_id": {"type": "string"},
+                    "material_kind": {
+                        "type": "string",
+                        "enum": ["item", "fluid"],
+                    },
+                    "material_name": {"type": "string"},
+                    "source_id": {"type": "string"},
+                    "target_id": {"type": "string"},
+                    "target_rate_per_minute": {"type": "number"},
+                    "route_distance_tiles": {"type": "number"},
+                    "round_trip_minutes": {"type": "number"},
+                    "stack_size": {"type": "integer"},
+                    "force_rail": {"type": "boolean"},
+                },
+                "required": [
+                    "service_id",
+                    "material_kind",
+                    "material_name",
+                    "source_id",
+                    "target_id",
+                    "target_rate_per_minute",
+                    "route_distance_tiles",
+                    "round_trip_minutes",
+                    "stack_size",
+                    "force_rail",
+                ],
+            },
+            permission=ToolPermission.ANALYZE,
+            group="analysis",
+            requires_capability_fingerprint=False,
+        ),
+        quote_rail_service,
     )
 
     def validate_topology(arguments: dict, context) -> dict:

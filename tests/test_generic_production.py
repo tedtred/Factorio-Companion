@@ -13,6 +13,7 @@ from factorio_companion.generic_production import (
     GenericProductionCompiler,
     validate_generic_topology,
 )
+from factorio_companion.mission_engine import GenericProductionCapabilityPlanner
 from factorio_companion.models import (
     Direction,
     PlayerSnapshot,
@@ -208,6 +209,132 @@ class GenericProductionTests(unittest.TestCase):
             )
         )
         self.assertEqual(len(first.work_packages), 2)
+
+    def test_capability_adapter_uses_fluid_aware_source_requirements(self):
+        catalog = PrototypeCatalog.from_dict(CATALOG)
+        planner = object.__new__(GenericProductionCapabilityPlanner)
+        planner.snapshot = self.snapshot()
+        planner.compiler = GenericProductionCompiler(
+            catalog,
+            ProceduralPlanner(catalog),
+        )
+
+        requirements = planner._item_source_requirements(
+            "electric-engine-unit",
+            6,
+            {"engine-unit", "electronic-circuit"},
+        )
+
+        self.assertEqual(
+            requirements,
+            {"electronic-circuit": 12, "engine-unit": 6},
+        )
+
+    def test_eight_input_catalog_cell_uses_radial_ports(self):
+        ingredients = [
+            {"name": f"part-{index}", "amount": 1, "type": "item"}
+            for index in range(1, 9)
+        ]
+        catalog_payload = {
+            "recipes": [
+                {
+                    "name": "complex-machine",
+                    "energy": 1,
+                    "categories": ["crafting"],
+                    "ingredients": ingredients,
+                    "products": [
+                        {
+                            "name": "complex-machine",
+                            "amount": 1,
+                            "type": "item",
+                        }
+                    ],
+                }
+            ],
+            "machines": CATALOG["machines"],
+        }
+        source_slots = (
+            ((-1, -23), (-1, -22), (-1, -21), Direction.SOUTH),
+            ((0, -23), (0, -22), (0, -21), Direction.SOUTH),
+            ((1, -23), (1, -22), (1, -21), Direction.SOUTH),
+            ((-1, 23), (-1, 22), (-1, 21), Direction.NORTH),
+            ((0, 23), (0, 22), (0, 21), Direction.NORTH),
+            ((1, 23), (1, 22), (1, 21), Direction.NORTH),
+            ((-23, -1), (-22, -1), (-21, -1), Direction.EAST),
+            ((-23, 0), (-22, 0), (-21, 0), Direction.EAST),
+        )
+        endpoints = []
+        for index, ingredient in enumerate(ingredients):
+            chest, inserter, belt, direction = source_slots[index]
+            endpoints.append(
+                InputEndpoint(
+                    f"source-{index + 1}",
+                    ingredient["name"],
+                    120,
+                    100 + index,
+                    Position(*chest),
+                    direction,
+                    "player",
+                    "nauvis",
+                    1,
+                    egress_direction=direction,
+                    egress_inserter_position=Position(*inserter),
+                    egress_belt_position=Position(*belt),
+                ).to_dict()
+            )
+        snapshot = WorldSnapshot(
+            tick=1,
+            players=[
+                PlayerSnapshot(
+                    1,
+                    "ted",
+                    "player",
+                    "nauvis",
+                    Position(-16, 0),
+                )
+            ],
+            input_endpoints=endpoints,
+            site_context={
+                "power_poles": [
+                    {
+                        "name": "medium-electric-pole",
+                        "position": {"x": 20, "y": 20},
+                    }
+                ]
+            },
+        )
+        catalog = PrototypeCatalog.from_dict(catalog_payload)
+        plan = GenericProductionCompiler(
+            catalog,
+            ProceduralPlanner(catalog),
+        ).compile(
+            GoalSpec(
+                "complex-machine",
+                "Make one complex machine per minute",
+                "Complex machine",
+                1,
+                "player",
+                "nauvis",
+                target_item="complex-machine",
+                target_rate=1,
+                constraints={"require_input_endpoints": True},
+            ),
+            snapshot,
+        )
+
+        block = next(
+            value
+            for value in plan.production_blocks
+            if value.recipe == "complex-machine"
+        )
+        self.assertEqual(len(block.port_assignments), 8)
+        self.assertTrue(
+            all(
+                str(value.get("kind", "")).startswith("radial-")
+                for value in block.port_assignments
+            )
+        )
+        self.assertEqual(len(plan.material_flows), 8)
 
     def test_topology_validator_uses_live_source_ids(self):
         capabilities = CapabilitySnapshot(

@@ -3,16 +3,16 @@ local mission_api = {}
 local COMMAND_NAME = "fc"
 local BRIDGE_COMMAND_NAME = "fcbridge"
 local MAX_EVENTS_PER_POLL = 50
-local MAX_PLAN_GHOSTS = 5000
+local MAX_PLAN_GHOSTS = 16384
 local MAX_SNAPSHOT_ENTITIES = 400
-local MAX_SITE_CONTEXT_ENTITIES = 20000
-local MAX_SITE_CONTEXT_RESOURCE_SAMPLES = 1024
-local MAX_SITE_CONTEXT_RESOURCE_SAMPLES_PER_NAME = 256
+local MAX_SITE_CONTEXT_ENTITIES = 30000
+local MAX_SITE_CONTEXT_RESOURCE_SAMPLES = 2048
+local MAX_SITE_CONTEXT_RESOURCE_SAMPLES_PER_NAME = 512
 local MAX_WATER_ROW_RUNS = 8192
 local WORKER_REACH_DISTANCE = 12
 local WORKER_APPROACH_MARGIN = 4
 local WORKER_SUPPLY_ARRIVAL_DISTANCE = 2.5
-local SCHEMA_VERSION = 6
+local SCHEMA_VERSION = 8
 local DEFAULT_MAX_WORKERS_PER_PLAYER_SURFACE = 2
 local MAX_IDEMPOTENCY_RECORDS = 2000
 local GUI_TOGGLE = "fc_toggle_button"
@@ -29,6 +29,9 @@ mission_api.GUI_FLUID_ENDPOINT_ITEM = "fc_fluid_endpoint_item"
 mission_api.GUI_FLUID_ENDPOINT_RATE = "fc_fluid_endpoint_rate"
 mission_api.GUI_FLUID_ENDPOINT_ADD = "fc_fluid_endpoint_add"
 mission_api.GUI_FLUID_ENDPOINT_REMOVE = "fc_fluid_endpoint_remove"
+mission_api.GUI_ARCHITECTURE_PREFIX = "fc_mission_architecture__"
+mission_api.GUI_ARCHITECTURE_APPLY_PREFIX =
+  "fc_mission_architecture_apply__"
 local clear_plan_preview
 local render_plan_preview
 local toggle_companion_gui
@@ -90,8 +93,22 @@ local function ensure_storage()
   state.fluid_endpoints = state.fluid_endpoints or {}
   state.fluid_rate_allocations = state.fluid_rate_allocations or {}
   state.topology_drafts = state.topology_drafts or {}
+  state.catalog_profiles = state.catalog_profiles or {}
+  state.catalog_ledgers = state.catalog_ledgers or {}
+  state.architecture_quotes = state.architecture_quotes or {}
+  state.module_templates = state.module_templates or {}
+  state.module_instances = state.module_instances or {}
+  state.rail_networks = state.rail_networks or {}
   state.rail_services = state.rail_services or {}
   state.rail_deliveries = state.rail_deliveries or {}
+  state.world_profiles = state.world_profiles or {}
+  state.survey_sectors = state.survey_sectors or {}
+  state.resource_patches = state.resource_patches or {}
+  state.bootstrap_states = state.bootstrap_states or {}
+  state.fixture_rail_feeder_repairs =
+    state.fixture_rail_feeder_repairs or {}
+  state.fixture_intermediate_flow_repairs =
+    state.fixture_intermediate_flow_repairs or {}
   state.workers = state.workers or {}
   state.reservations = state.reservations or {}
   state.executed_actions = state.executed_actions or {}
@@ -111,6 +128,8 @@ local function ensure_storage()
   state.next_plan_sequence = state.next_plan_sequence or 1
   state.next_worker_sequence = state.next_worker_sequence or 1
   state.next_mission_sequence = state.next_mission_sequence or 1
+  state.next_resource_patch_sequence =
+    state.next_resource_patch_sequence or 1
   state.last_service_tick = state.last_service_tick or nil
   if state.schema_version < 2 then
     for key, worker in pairs(state.workers) do
@@ -177,6 +196,40 @@ local function ensure_storage()
       mission.fluid_allocations = mission.fluid_allocations or {}
     end
     state.schema_version = 6
+  end
+  if state.schema_version < 7 then
+    state.catalog_profiles = state.catalog_profiles or {}
+    state.catalog_ledgers = state.catalog_ledgers or {}
+    state.architecture_quotes = state.architecture_quotes or {}
+    state.module_templates = state.module_templates or {}
+    state.module_instances = state.module_instances or {}
+    state.rail_networks = state.rail_networks or {}
+    for mission_id, mission in pairs(state.missions) do
+      mission.catalog_ledger = mission.catalog_ledger or nil
+      mission.architecture_quotes = mission.architecture_quotes or {}
+      mission.module_instances = mission.module_instances or {}
+      mission.rail_network_ids = mission.rail_network_ids or {}
+      mission.requested_architecture =
+        mission.requested_architecture or ""
+      if mission.catalog_ledger ~= nil then
+        state.catalog_ledgers[mission_id] = mission.catalog_ledger
+      end
+      for _, instance in ipairs(mission.module_instances) do
+        if trim(instance.id) ~= "" then
+          state.module_instances[tostring(instance.id)] = instance
+        end
+      end
+    end
+    state.schema_version = 7
+  end
+  if state.schema_version < 8 then
+    state.world_profiles = state.world_profiles or {}
+    state.survey_sectors = state.survey_sectors or {}
+    state.resource_patches = state.resource_patches or {}
+    state.bootstrap_states = state.bootstrap_states or {}
+    state.next_resource_patch_sequence =
+      state.next_resource_patch_sequence or 1
+    state.schema_version = 8
   end
   return state
 end
@@ -416,6 +469,49 @@ local function task_summary(task)
     mission_stage_id = task.mission_stage_id or "",
     mission_envelope_hash = task.mission_envelope_hash or ""
   }
+end
+
+mission_api.runtime_work_package_summary = function(package)
+  local batches = package.supply_batches or {}
+  local current_batch = tonumber(package.current_batch) or 0
+  local current_action = tonumber(package.current_action) or 0
+  local completed_actions = current_action
+  for index = 1, math.min(current_batch, #batches) do
+    completed_actions = completed_actions + #(batches[index] or {})
+  end
+  local action_count = #(package.action_ids or {})
+  if package.status == "complete" then
+    completed_actions = action_count
+  end
+  return {
+    id = package.id,
+    status = package.status,
+    blocker = package.blocker,
+    assigned_worker = package.assigned_worker,
+    current_batch = current_batch,
+    current_action = current_action,
+    supply_batch_count = #batches,
+    action_count = action_count,
+    completed_action_count = math.min(action_count, completed_actions),
+    batch_supplied = package.batch_supplied == true,
+    supplied_tick = package.supplied_tick,
+    completed_tick = package.completed_tick
+  }
+end
+
+mission_api.runtime_task_summary = function(task)
+  local summary = task_summary(task)
+  summary.goal = task.goal or ""
+  summary.steps = task.steps or {}
+  summary.required_items = task.required_items or {}
+  summary.work_packages = {}
+  for _, package in ipairs(task.work_packages or {}) do
+    table.insert(
+      summary.work_packages,
+      mission_api.runtime_work_package_summary(package)
+    )
+  end
+  return summary
 end
 
 local function task_details_text(task)
@@ -877,6 +973,62 @@ mission_api.list_text = function(player)
   if count == 0 then
     table.insert(lines, " - none yet")
   end
+  return table.concat(lines, "\n")
+end
+
+mission_api.owned_mission = function(player, mission_id, unapproved_only)
+  local state = ensure_storage()
+  if trim(mission_id) ~= "" then
+    local mission = state.missions[trim(mission_id)]
+    if mission ~= nil and
+      (mission_api.owner(mission) == player.index or player.admin) then
+      return mission
+    end
+    return nil
+  end
+  local selected
+  for _, mission in pairs(state.missions) do
+    local owned = mission_api.owner(mission) == player.index or player.admin
+    local unapproved = mission.status == "drafted" or
+      mission.status == "awaiting_approval"
+    if owned and (not unapproved_only or unapproved) and
+      (selected == nil or
+        (tonumber(mission.created_tick) or 0) >
+          (tonumber(selected.created_tick) or 0)) then
+      selected = mission
+    end
+  end
+  return selected
+end
+
+mission_api.catalog_text = function(mission)
+  if mission == nil then
+    return "No matching companion mission."
+  end
+  local spec = mission.spec or {}
+  local ledger = mission.catalog_ledger
+  local lines = {
+    "Catalog mission " .. tostring(mission.id or spec.id or "") .. ":",
+    " - profile " .. tostring(spec.catalog_profile or "none") ..
+      " [" .. tostring(spec.catalog_profile_hash or "") .. "]",
+    " - architecture " .. tostring(spec.architecture or "not selected")
+  }
+  if ledger == nil then
+    table.insert(lines, " - no catalog ledger")
+    return table.concat(lines, "\n")
+  end
+  table.insert(
+    lines,
+    " - " .. tostring(#(ledger.completed_items or {})) .. "/" ..
+      tostring(#(ledger.targets or {})) .. " targets complete; status " ..
+      tostring(ledger.status or "pending")
+  )
+  table.insert(
+    lines,
+    " - " .. tostring(#(ledger.researched_technologies or {})) ..
+      " finite technologies recorded; launches " ..
+      tostring(ledger.launch_count or 0)
+  )
   return table.concat(lines, "\n")
 end
 
@@ -1370,9 +1522,10 @@ local function handle_fc(command)
   end
 
   if action == "mission" then
-    local mission_action, mission_id = split_first(rest)
+    local mission_action, mission_parameters = split_first(rest)
     mission_action = string.lower(mission_action)
-    mission_id = trim(mission_id)
+    mission_parameters = trim(mission_parameters)
+    local mission_id = mission_parameters
     if mission_action == "approve" and mission_id ~= "" then
       mission_api.approve(player, mission_id)
     elseif mission_action == "cancel" and mission_id ~= "" then
@@ -1391,8 +1544,42 @@ local function handle_fc(command)
             tostring(mission.blocker or "")
         )
       end
+    elseif mission_action == "architecture" then
+      local architecture, requested_mission_id =
+        split_first(mission_parameters)
+      local mission = mission_api.owned_mission(
+        player,
+        requested_mission_id,
+        true
+      )
+      local ok, result = mission_api.request_architecture(
+        mission,
+        architecture,
+        player.index
+      )
+      if ok then
+        print_to_player(
+          player,
+          "Requested " .. result ..
+            " architecture. The companion will stage a new hashed mission revision."
+        )
+      else
+        print_to_player(player, tostring(result))
+      end
+    elseif mission_action == "catalog" then
+      local mission = mission_api.owned_mission(
+        player,
+        mission_parameters,
+        false
+      )
+      print_to_player(player, mission_api.catalog_text(mission))
     else
-      print_to_player(player, "Usage: /fc mission approve|cancel|status <mission-id>")
+      print_to_player(
+        player,
+        "Usage: /fc mission approve|cancel|status <mission-id> | " ..
+          "architecture <auto|hybrid-rail|rail-city-block|main-bus> " ..
+          "[mission-id] | catalog [mission-id]"
+      )
     end
     return
   end
@@ -1848,8 +2035,59 @@ local function input_endpoint_summaries(force_name, surface_name, player_index)
         120,
         math.max(0, tonumber(endpoint.rate_per_minute) or 0)
       )
+      local egress_available = true
+      local egress_inserter_position =
+        table_to_position(endpoint.egress_inserter_position)
+      local egress_belt_position =
+        table_to_position(endpoint.egress_belt_position)
+      if egress_inserter_position ~= nil or egress_belt_position ~= nil then
+        if egress_inserter_position == nil or egress_belt_position == nil then
+          egress_available = false
+        else
+          egress_available = entity.surface.can_place_entity({
+            name = "inserter",
+            position = egress_inserter_position,
+            direction = tonumber(endpoint.egress_direction) or
+              defines.direction.east,
+            force = entity.force
+          }) and entity.surface.can_place_entity({
+            name = "transport-belt",
+            position = egress_belt_position,
+            direction = tonumber(endpoint.egress_direction) or
+              defines.direction.east,
+            force = entity.force
+          })
+          local offset = ({
+            [defines.direction.north] = {x = 0, y = -1},
+            [defines.direction.east] = {x = 1, y = 0},
+            [defines.direction.south] = {x = 0, y = 1},
+            [defines.direction.west] = {x = -1, y = 0}
+          })[
+            tonumber(endpoint.egress_direction) or defines.direction.east
+          ]
+          if egress_available and offset ~= nil then
+            for distance = 3, 6 do
+              if not entity.surface.can_place_entity({
+                name = "transport-belt",
+                position = {
+                  x = entity.position.x + offset.x * distance,
+                  y = entity.position.y + offset.y * distance
+                },
+                direction = tonumber(endpoint.egress_direction) or
+                  defines.direction.east,
+                force = entity.force
+              }) then
+                egress_available = false
+                break
+              end
+            end
+          end
+        end
+      end
       summary.allocated_rate_per_minute = allocated
-      summary.available_rate_per_minute = math.max(0, capacity - allocated)
+      summary.egress_available = egress_available
+      summary.available_rate_per_minute =
+        egress_available and math.max(0, capacity - allocated) or 0
       table.insert(result, summary)
     end
   end
@@ -1919,7 +2157,7 @@ local function site_context_summary(
   radius,
   resource_sample_limit
 )
-  radius = math.max(16, math.min(256, tonumber(radius) or 96))
+  radius = math.max(16, math.min(384, tonumber(radius) or 96))
   resource_sample_limit = math.max(
     16,
     math.min(
@@ -1938,6 +2176,7 @@ local function site_context_summary(
   local resource_totals = {}
   local resource_samples = {}
   local resource_samples_by_name = {}
+  local gatherables = {}
   local water_samples = {}
   local water_rows = {}
   local water_coverage_complete = true
@@ -1970,6 +2209,109 @@ local function site_context_summary(
     end
     return tostring(left.unit_number or "") < tostring(right.unit_number or "")
   end)
+  local function fish_shore_candidates(entity)
+    local candidates = {}
+    local offsets = {}
+    for dx = -10, 10 do
+      for dy = -10, 10 do
+        local distance_squared = dx * dx + dy * dy
+        if distance_squared > 0 and distance_squared <= 100 then
+          table.insert(offsets, {
+            dx = dx,
+            dy = dy,
+            distance_squared = distance_squared
+          })
+        end
+      end
+    end
+    table.sort(offsets, function(left, right)
+      if left.distance_squared ~= right.distance_squared then
+        return left.distance_squared < right.distance_squared
+      end
+      if left.dy ~= right.dy then
+        return left.dy < right.dy
+      end
+      return left.dx < right.dx
+    end)
+    local chest_names = {}
+    for _, name in ipairs({"steel-chest", "iron-chest", "wooden-chest"}) do
+      if prototypes.entity[name] ~= nil then
+        table.insert(chest_names, name)
+      end
+    end
+    local egress_vectors = {
+      {dx = 0, dy = -1, direction = defines.direction.north},
+      {dx = 1, dy = 0, direction = defines.direction.east},
+      {dx = 0, dy = 1, direction = defines.direction.south},
+      {dx = -1, dy = 0, direction = defines.direction.west}
+    }
+    for _, offset in ipairs(offsets) do
+      local chest_position = {
+        x = math.floor(entity.position.x) + offset.dx + 0.5,
+        y = math.floor(entity.position.y) + offset.dy + 0.5
+      }
+      for _, chest_name in ipairs(chest_names) do
+        if surface.can_place_entity({
+          name = chest_name,
+          position = chest_position,
+          force = force,
+          build_check_type = defines.build_check_type.manual
+        }) then
+          for _, vector in ipairs(egress_vectors) do
+            local inserter_position = {
+              x = chest_position.x + vector.dx,
+              y = chest_position.y + vector.dy
+            }
+            local belt_position = {
+              x = chest_position.x + vector.dx * 2,
+              y = chest_position.y + vector.dy * 2
+            }
+            local corridor_clear = surface.can_place_entity({
+              name = "inserter",
+              position = inserter_position,
+              direction = vector.direction,
+              force = force,
+              build_check_type = defines.build_check_type.manual
+            }) and surface.can_place_entity({
+              name = "transport-belt",
+              position = belt_position,
+              direction = vector.direction,
+              force = force,
+              build_check_type = defines.build_check_type.manual
+            })
+            for distance_index = 3, 6 do
+              local corridor_position = {
+                x = chest_position.x + vector.dx * distance_index,
+                y = chest_position.y + vector.dy * distance_index
+              }
+              corridor_clear = corridor_clear and surface.can_place_entity({
+                name = "transport-belt",
+                position = corridor_position,
+                direction = vector.direction,
+                force = force,
+                build_check_type = defines.build_check_type.manual
+              })
+            end
+            if corridor_clear then
+              table.insert(candidates, {
+                chest_name = chest_name,
+                position = position_to_table(chest_position),
+                egress_direction = vector.direction,
+                egress_inserter_position =
+                  position_to_table(inserter_position),
+                egress_belt_position = position_to_table(belt_position),
+                gather_distance = math.sqrt(offset.distance_squared)
+              })
+              if #candidates >= 8 then
+                return candidates
+              end
+            end
+          end
+        end
+      end
+    end
+    return candidates
+  end
   for _, entity in ipairs(surface.find_entities_filtered({
     area = area,
     type = "electric-pole",
@@ -1979,6 +2321,15 @@ local function site_context_summary(
       break
     end
     if entity.valid then
+      local copper_connection_count = 0
+      pcall(function()
+        local connector = entity.get_wire_connector(
+          defines.wire_connector_id.pole_copper,
+          false
+        )
+        copper_connection_count = connector and
+          tonumber(connector.connection_count) or 0
+      end)
       table.insert(power_poles, {
         name = entity.name,
         unit_number = entity.unit_number,
@@ -1988,7 +2339,8 @@ local function site_context_summary(
           entity,
           "electric_network_id",
           nil
-        )
+        ),
+        copper_connection_count = copper_connection_count
       })
     end
   end
@@ -2010,12 +2362,35 @@ local function site_context_summary(
           type = entity.type,
           unit_number = entity.unit_number,
           position = position_to_table(entity.position),
+          electric_network_id = mission_api.safe_property(
+            entity,
+            "electric_network_id",
+            nil
+          ),
           energy = tonumber(mission_api.safe_property(entity, "energy", 0)) or 0
         })
       end
     end
   end
   for _, entity in ipairs(entities) do
+    if entity.valid and entity.type == "fish" and
+      #gatherables < MAX_SITE_CONTEXT_ENTITIES then
+      table.insert(gatherables, {
+        id = string.format(
+          "%s:%.3f:%.3f",
+          entity.name,
+          entity.position.x,
+          entity.position.y
+        ),
+        name = entity.name,
+        type = entity.type,
+        unit_number = entity.unit_number,
+        position = position_to_table(entity.position),
+        item = "raw-fish",
+        amount = 1,
+        shore_candidates = fish_shore_candidates(entity)
+      })
+    end
     if entity.valid and entity.force == force then
       if entity.type == "straight-rail" or
         entity.type == "curved-rail-a" or
@@ -2120,7 +2495,8 @@ local function site_context_summary(
     end
     if entity.valid and entity.type ~= "electric-pole" and
       entity.type ~= "character" and entity.type ~= "resource" and
-      entity.type ~= "item-entity" and entity.type ~= "corpse" then
+      entity.type ~= "item-entity" and entity.type ~= "corpse" and
+      entity.type ~= "fish" then
       blocker_total = blocker_total + 1
       if #blockers < MAX_SITE_CONTEXT_ENTITIES then
         table.insert(blockers, {
@@ -2129,7 +2505,10 @@ local function site_context_summary(
           unit_number = entity.unit_number,
           force = entity.force and entity.force.name or nil,
           position = position_to_table(entity.position),
-          bounding_box = bounding_box_to_table(entity.bounding_box)
+          bounding_box = bounding_box_to_table(entity.bounding_box),
+          direction = entity.direction,
+          belt_to_ground_type = entity.type == "underground-belt" and
+            mission_api.safe_property(entity, "belt_to_ground_type", nil) or nil
         })
       end
     end
@@ -2142,6 +2521,15 @@ local function site_context_summary(
     if left.name ~= right.name then
       return left.name < right.name
     end
+    local left_dx = left.position.x - center.x
+    local left_dy = left.position.y - center.y
+    local right_dx = right.position.x - center.x
+    local right_dy = right.position.y - center.y
+    local left_distance = left_dx * left_dx + left_dy * left_dy
+    local right_distance = right_dx * right_dx + right_dy * right_dy
+    if left_distance ~= right_distance then
+      return left_distance < right_distance
+    end
     if left.position.y ~= right.position.y then
       return left.position.y < right.position.y
     end
@@ -2153,6 +2541,16 @@ local function site_context_summary(
   for _, entity in ipairs(resources) do
     if entity.valid then
       local name = tostring(entity.name)
+      local placeable_entities = {}
+      if prototypes.entity["electric-mining-drill"] ~= nil then
+        placeable_entities["electric-mining-drill"] =
+          surface.can_place_entity({
+            name = "electric-mining-drill",
+            position = entity.position,
+            force = force,
+            build_check_type = defines.build_check_type.manual
+          })
+      end
       local aggregate = resource_totals[name]
       if aggregate == nil then
         aggregate = {
@@ -2176,14 +2574,16 @@ local function site_context_summary(
         table.insert(resource_samples, {
           name = name,
           amount = tonumber(entity.amount) or 0,
-          position = position_to_table(entity.position)
+          position = position_to_table(entity.position),
+          placeable_entities = placeable_entities
         })
       end
       resource_samples_by_name[name] = resource_samples_by_name[name] or {}
       if #resource_samples_by_name[name] < resource_sample_limit then
         table.insert(resource_samples_by_name[name], {
           amount = tonumber(entity.amount) or 0,
-          position = position_to_table(entity.position)
+          position = position_to_table(entity.position),
+          placeable_entities = placeable_entities
         })
       end
     end
@@ -2209,6 +2609,97 @@ local function site_context_summary(
       right_bottom_y = aggregate.maximum_y
     }
     table.insert(resource_patches, aggregate)
+  end
+  local resource_patch_clusters = {}
+  for _, name in ipairs(sorted_keys(resource_samples_by_name)) do
+    local samples = resource_samples_by_name[name] or {}
+    local visited = {}
+    for start_index = 1, #samples do
+      if not visited[start_index] then
+        local queue = {start_index}
+        local queue_index = 1
+        visited[start_index] = true
+        local cluster = {
+          name = name,
+          entity_count = 0,
+          amount = 0,
+          minimum_x = nil,
+          minimum_y = nil,
+          maximum_x = nil,
+          maximum_y = nil
+        }
+        while queue_index <= #queue do
+          local sample_index = queue[queue_index]
+          queue_index = queue_index + 1
+          local sample = samples[sample_index]
+          local position = table_to_position(sample.position)
+          if position ~= nil then
+            cluster.entity_count = cluster.entity_count + 1
+            cluster.amount = cluster.amount +
+              (tonumber(sample.amount) or 0)
+            cluster.minimum_x = math.min(
+              cluster.minimum_x or position.x,
+              position.x
+            )
+            cluster.minimum_y = math.min(
+              cluster.minimum_y or position.y,
+              position.y
+            )
+            cluster.maximum_x = math.max(
+              cluster.maximum_x or position.x,
+              position.x
+            )
+            cluster.maximum_y = math.max(
+              cluster.maximum_y or position.y,
+              position.y
+            )
+            for candidate_index = 1, #samples do
+              if not visited[candidate_index] then
+                local candidate = table_to_position(
+                  samples[candidate_index].position
+                )
+                if candidate ~= nil and
+                  math.abs(candidate.x - position.x) <=
+                    12 and
+                  math.abs(candidate.y - position.y) <=
+                    12 then
+                  visited[candidate_index] = true
+                  table.insert(queue, candidate_index)
+                end
+              end
+            end
+          end
+        end
+        if cluster.entity_count > 0 then
+          cluster.center = {
+            x = (cluster.minimum_x + cluster.maximum_x) / 2,
+            y = (cluster.minimum_y + cluster.maximum_y) / 2
+          }
+          cluster.bounding_box = {
+            left_top_x = cluster.minimum_x,
+            left_top_y = cluster.minimum_y,
+            right_bottom_x = cluster.maximum_x,
+            right_bottom_y = cluster.maximum_y
+          }
+          table.insert(resource_patch_clusters, cluster)
+        end
+      end
+    end
+  end
+  table.sort(resource_patch_clusters, function(left, right)
+    if left.name ~= right.name then
+      return left.name < right.name
+    end
+    if left.center.y ~= right.center.y then
+      return left.center.y < right.center.y
+    end
+    return left.center.x < right.center.x
+  end)
+  local patch_counts = {}
+  for _, patch in ipairs(resource_patch_clusters) do
+    patch_counts[patch.name] = (patch_counts[patch.name] or 0) + 1
+    patch.id = patch.name .. "-patch-" ..
+      string.format("%03d", patch_counts[patch.name])
   end
   local tile_step = math.max(4, math.floor(radius / 32))
   for x = math.floor(center.x - radius), math.ceil(center.x + radius), tile_step do
@@ -2333,6 +2824,7 @@ local function site_context_summary(
     power_poles = power_poles,
     power_producers = power_producers,
     resource_patches = resource_patches,
+    resource_patch_clusters = resource_patch_clusters,
     resource_samples = resource_samples,
     resource_samples_by_name = resource_samples_by_name,
     resource_sample_limit = resource_sample_limit,
@@ -2340,6 +2832,7 @@ local function site_context_summary(
       resource_sample_count > #resource_samples,
     resource_samples_truncated_by_name =
       resource_samples_truncated_by_name,
+    gatherables = gatherables,
     water_samples = water_samples,
     water_sample_step = tile_step,
     water_rows = water_rows,
@@ -2407,6 +2900,499 @@ local function bridge_site_context(payload)
       payload.radius,
       payload.resource_sample_limit
     )
+  }
+end
+
+mission_api.world_state_key = function(force_name, surface_name)
+  return tostring(force_name) .. ":" .. tostring(surface_name)
+end
+
+mission_api.bootstrap_state_key = function(
+  player_index,
+  force_name,
+  surface_name
+)
+  return tostring(player_index or 0) .. ":" ..
+    mission_api.world_state_key(force_name, surface_name)
+end
+
+mission_api.stable_text_hash = function(value)
+  local hash = 5381
+  for index = 1, #value do
+    hash = (hash * 33 + string.byte(value, index)) % 2147483647
+  end
+  return string.format("fc-world-v1-%08x", hash)
+end
+
+mission_api.map_setting_value = function(value)
+  if type(value) == "number" then
+    return tonumber(string.format("%.12g", value))
+  end
+  if type(value) == "boolean" or type(value) == "string" then
+    return value
+  end
+  return tostring(value or "")
+end
+
+mission_api.world_profile_summary = function(force, surface)
+  local ok_settings, map_gen_settings = pcall(function()
+    return surface.map_gen_settings
+  end)
+  map_gen_settings = ok_settings and map_gen_settings or {}
+  local controls = {}
+  for name, control in pairs(map_gen_settings.autoplace_controls or {}) do
+    controls[tostring(name)] = {
+      frequency = mission_api.map_setting_value(control.frequency),
+      size = mission_api.map_setting_value(control.size),
+      richness = mission_api.map_setting_value(control.richness)
+    }
+  end
+  local mods = {}
+  for name, version in pairs(script.active_mods or {}) do
+    mods[tostring(name)] = tostring(version)
+  end
+  local enemy_control = controls["enemy-base"] or {}
+  local function control_enabled(value)
+    if value == nil then
+      return true
+    end
+    if type(value) == "number" then
+      return value > 0
+    end
+    local normalized = string.lower(tostring(value))
+    return normalized ~= "none" and normalized ~= "0" and
+      normalized ~= "false"
+  end
+  local enemy_bases_enabled =
+    control_enabled(enemy_control.frequency) and
+    control_enabled(enemy_control.size)
+  local signature_parts = {
+    tostring(surface.name),
+    tostring(force.name),
+    tostring(map_gen_settings.seed or 0),
+    tostring(script.active_mods.base or ""),
+    tostring(map_gen_settings.width or 0),
+    tostring(map_gen_settings.height or 0),
+    tostring(map_gen_settings.starting_area or ""),
+    tostring(map_gen_settings.peaceful_mode == true),
+    tostring(enemy_bases_enabled)
+  }
+  for _, name in ipairs(sorted_keys(controls)) do
+    local control = controls[name]
+    table.insert(
+      signature_parts,
+      name .. "=" .. tostring(control.frequency) .. "," ..
+        tostring(control.size) .. "," .. tostring(control.richness)
+    )
+  end
+  for _, name in ipairs(sorted_keys(mods)) do
+    table.insert(signature_parts, name .. "@" .. mods[name])
+  end
+  local profile = {
+    surface = surface.name,
+    force = force.name,
+    seed = tonumber(map_gen_settings.seed) or 0,
+    game_version = tostring(script.active_mods.base or ""),
+    base_version = tostring(script.active_mods.base or ""),
+    enemy_bases_enabled = enemy_bases_enabled,
+    peaceful_mode = map_gen_settings.peaceful_mode == true,
+    width = tonumber(map_gen_settings.width) or 0,
+    height = tonumber(map_gen_settings.height) or 0,
+    starting_area = tostring(map_gen_settings.starting_area or ""),
+    autoplace_controls = controls,
+    active_mods = mods,
+    tick = game.tick,
+    profile_fingerprint = mission_api.stable_text_hash(
+      table.concat(signature_parts, "|")
+    )
+  }
+  ensure_storage().world_profiles[
+    mission_api.world_state_key(force.name, surface.name)
+  ] = profile
+  return profile
+end
+
+mission_api.bridge_world_profile = function(payload)
+  local force = get_force(payload.force)
+  local surface = get_surface(payload.surface)
+  return {
+    ok = true,
+    world_profile = mission_api.world_profile_summary(force, surface)
+  }
+end
+
+mission_api.patch_bounds = function(patch)
+  local bounds = patch.bounding_box or {}
+  return {
+    left_top_x = tonumber(bounds.left_top_x) or
+      tonumber(bounds.minimum_x) or 0,
+    left_top_y = tonumber(bounds.left_top_y) or
+      tonumber(bounds.minimum_y) or 0,
+    right_bottom_x = tonumber(bounds.right_bottom_x) or
+      tonumber(bounds.maximum_x) or 0,
+    right_bottom_y = tonumber(bounds.right_bottom_y) or
+      tonumber(bounds.maximum_y) or 0
+  }
+end
+
+mission_api.patch_bounds_touch = function(left, right, margin)
+  local a = mission_api.patch_bounds(left)
+  local b = mission_api.patch_bounds(right)
+  local distance = tonumber(margin) or 0
+  return not (
+    a.right_bottom_x + distance < b.left_top_x or
+    b.right_bottom_x + distance < a.left_top_x or
+    a.right_bottom_y + distance < b.left_top_y or
+    b.right_bottom_y + distance < a.left_top_y
+  )
+end
+
+mission_api.merge_patch_observation = function(
+  state,
+  force,
+  surface,
+  sector_id,
+  observed,
+  physically_observed
+)
+  local key = mission_api.world_state_key(force.name, surface.name)
+  state.resource_patches[key] = state.resource_patches[key] or {}
+  local patches = state.resource_patches[key]
+  local resource_name = tostring(observed.name or "")
+  local selected = nil
+  for _, patch_id in ipairs(sorted_keys(patches)) do
+    local candidate = patches[patch_id]
+    if tostring(candidate.resource or "") == resource_name and
+      mission_api.patch_bounds_touch(candidate, observed, 12) then
+      selected = candidate
+      break
+    end
+  end
+  if selected == nil then
+    local patch_id = "fc-patch-" ..
+      string.format("%08d", state.next_resource_patch_sequence)
+    state.next_resource_patch_sequence =
+      state.next_resource_patch_sequence + 1
+    selected = {
+      id = patch_id,
+      resource = resource_name,
+      surface = surface.name,
+      force = force.name,
+      first_seen_tick = game.tick,
+      last_seen_tick = game.tick,
+      observed_amount = 0,
+      observed_entities = 0,
+      sector_ids = {},
+      observations = {},
+      status = physically_observed and "active" or "provisional"
+    }
+    patches[patch_id] = selected
+  end
+  selected.observations = selected.observations or {}
+  selected.observations[sector_id] = {
+    amount = tonumber(observed.amount) or 0,
+    entity_count = tonumber(observed.entity_count) or 0,
+    bounding_box = mission_api.patch_bounds(observed),
+    tick = game.tick,
+    physically_observed = physically_observed
+  }
+  selected.last_seen_tick = game.tick
+  selected.observed_amount = math.max(
+    tonumber(selected.observed_amount) or 0,
+    tonumber(observed.amount) or 0
+  )
+  selected.observed_entities = math.max(
+    tonumber(selected.observed_entities) or 0,
+    tonumber(observed.entity_count) or 0
+  )
+  if physically_observed then
+    selected.status = "active"
+  end
+  local bounds = mission_api.patch_bounds(observed)
+  local existing = selected.bounding_box and
+    mission_api.patch_bounds(selected) or bounds
+  selected.bounding_box = {
+    left_top_x = math.min(existing.left_top_x, bounds.left_top_x),
+    left_top_y = math.min(existing.left_top_y, bounds.left_top_y),
+    right_bottom_x = math.max(
+      existing.right_bottom_x,
+      bounds.right_bottom_x
+    ),
+    right_bottom_y = math.max(
+      existing.right_bottom_y,
+      bounds.right_bottom_y
+    )
+  }
+  selected.center = {
+    x = (
+      selected.bounding_box.left_top_x +
+      selected.bounding_box.right_bottom_x
+    ) / 2,
+    y = (
+      selected.bounding_box.left_top_y +
+      selected.bounding_box.right_bottom_y
+    ) / 2
+  }
+  local sector_ids = {}
+  for known_sector_id, _ in pairs(selected.observations) do
+    table.insert(sector_ids, known_sector_id)
+  end
+  table.sort(sector_ids)
+  selected.sector_ids = sector_ids
+  return selected
+end
+
+mission_api.bridge_world_survey = function(payload)
+  local state = ensure_storage()
+  local force = get_force(payload.force)
+  local surface = get_surface(payload.surface)
+  local center = table_to_position(payload.center) or {x = 0, y = 0}
+  local radius = math.max(
+    16,
+    math.min(384, math.floor(tonumber(payload.radius) or 96))
+  )
+  local observer_worker_id = trim(payload.observer_worker_id)
+  local physically_observed = false
+  if observer_worker_id ~= "" then
+    local record = state.workers[observer_worker_id]
+    local worker = record and resolve_entity(record, "character") or nil
+    if worker == nil or not worker.valid then
+      return {ok = false, error = "survey observer worker is missing"}
+    end
+    if worker.force.name ~= force.name or
+      worker.surface.name ~= surface.name then
+      return {
+        ok = false,
+        error = "survey observer worker is on another force or surface"
+      }
+    end
+    if distance(worker.position, center) > 8 then
+      return {
+        ok = false,
+        error = "survey observer worker has not reached the sector center"
+      }
+    end
+    physically_observed = true
+  end
+  local sector_id = trim(payload.sector_id)
+  if sector_id == "" then
+    sector_id = surface.name .. ":" ..
+      tostring(math.floor(center.x)) .. ":" ..
+      tostring(math.floor(center.y)) .. ":" .. tostring(radius)
+  end
+  local context = site_context_summary(
+    force,
+    surface,
+    center,
+    radius,
+    payload.resource_sample_limit
+  )
+  local patch_ids = {}
+  local touched_patches = {}
+  for _, observed in ipairs(context.resource_patch_clusters or {}) do
+    local patch = mission_api.merge_patch_observation(
+      state,
+      force,
+      surface,
+      sector_id,
+      observed,
+      physically_observed
+    )
+    table.insert(patch_ids, patch.id)
+    table.insert(touched_patches, patch)
+  end
+  table.sort(patch_ids)
+  table.sort(touched_patches, function(left, right)
+    return tostring(left.id) < tostring(right.id)
+  end)
+  local key = mission_api.world_state_key(force.name, surface.name)
+  state.survey_sectors[key] = state.survey_sectors[key] or {}
+  local sector = {
+    id = sector_id,
+    surface = surface.name,
+    force = force.name,
+    center = position_to_table(center),
+    radius = radius,
+    bounds = {
+      left_top_x = center.x - radius,
+      left_top_y = center.y - radius,
+      right_bottom_x = center.x + radius,
+      right_bottom_y = center.y + radius
+    },
+    patch_ids = patch_ids,
+    surveyed_tick = game.tick,
+    observer_worker_id = observer_worker_id,
+    blockers_total = tonumber(context.blockers_total) or 0,
+    water_found = #(context.water_samples or {}) > 0,
+    coverage_complete = physically_observed and
+      not context.resource_samples_truncated and
+      context.water_coverage_complete ~= false,
+    status = physically_observed and "complete" or "provisional"
+  }
+  state.survey_sectors[key][sector_id] = sector
+  add_event("world_sector_surveyed", {
+    sector_id = sector_id,
+    force = force.name,
+    surface = surface.name,
+    physically_observed = physically_observed,
+    patch_ids = patch_ids
+  })
+  return {
+    ok = true,
+    survey_sector = sector,
+    resource_patches = touched_patches
+  }
+end
+
+mission_api.bridge_survey_sectors = function(payload)
+  local state = ensure_storage()
+  local requested_force = trim(payload.force)
+  local requested_surface = trim(payload.surface)
+  local sectors = {}
+  for _, by_id in pairs(state.survey_sectors) do
+    for _, sector in pairs(by_id) do
+      if (requested_force == "" or sector.force == requested_force) and
+        (requested_surface == "" or sector.surface == requested_surface) then
+        table.insert(sectors, sector)
+      end
+    end
+  end
+  table.sort(sectors, function(left, right)
+    return tostring(left.id) < tostring(right.id)
+  end)
+  local first, last, next_cursor = page_bounds(payload, #sectors)
+  local page = {}
+  for index = first, last do
+    table.insert(page, sectors[index])
+  end
+  return {
+    ok = true,
+    survey_sectors = page,
+    next_cursor = next_cursor
+  }
+end
+
+mission_api.bridge_resource_patches = function(payload)
+  local state = ensure_storage()
+  local requested_force = trim(payload.force)
+  local requested_surface = trim(payload.surface)
+  local requested_resource = trim(payload.resource)
+  local patches = {}
+  for _, by_id in pairs(state.resource_patches) do
+    for _, patch in pairs(by_id) do
+      if (requested_force == "" or patch.force == requested_force) and
+        (requested_surface == "" or patch.surface == requested_surface) and
+        (requested_resource == "" or
+          patch.resource == requested_resource) then
+        table.insert(patches, patch)
+      end
+    end
+  end
+  table.sort(patches, function(left, right)
+    return tostring(left.id) < tostring(right.id)
+  end)
+  local first, last, next_cursor = page_bounds(payload, #patches)
+  local page = {}
+  for index = first, last do
+    table.insert(page, patches[index])
+  end
+  return {
+    ok = true,
+    resource_patches = page,
+    next_cursor = next_cursor
+  }
+end
+
+mission_api.bridge_begin_bootstrap = function(payload)
+  local state = ensure_storage()
+  local player_index = tonumber(payload.player_index) or 0
+  local force = get_force(payload.force)
+  local surface = get_surface(payload.surface)
+  local key = mission_api.bootstrap_state_key(
+    player_index,
+    force.name,
+    surface.name
+  )
+  if state.bootstrap_states[key] ~= nil then
+    return {
+      ok = true,
+      bootstrap_state = state.bootstrap_states[key],
+      duplicate = true
+    }
+  end
+  local player = find_player(player_index)
+  local synthetic = payload.synthetic_start == true
+  local origin
+  local initial_inventory
+  if player ~= nil and player.valid then
+    if player.force.name ~= force.name or
+      player.surface.name ~= surface.name then
+      return {
+        ok = false,
+        error = "bootstrap owner is on another force or surface"
+      }
+    end
+    origin = position_to_table(player.position)
+    initial_inventory = inventory_to_table(player.get_main_inventory())
+    synthetic = false
+  elseif synthetic and mission_api.test_helper_enabled ~= nil and
+    mission_api.test_helper_enabled() then
+    origin = table_to_position(payload.origin) or {x = 0, y = 0}
+    origin = position_to_table(origin)
+    initial_inventory = {}
+    for name, count in pairs(payload.initial_inventory or {}) do
+      if prototypes.item[name] ~= nil and tonumber(count) > 0 then
+        initial_inventory[name] = math.floor(tonumber(count))
+      end
+    end
+  else
+    return {
+      ok = false,
+      error = "a connected owner is required to begin fresh-world bootstrap"
+    }
+  end
+  local profile = mission_api.world_profile_summary(force, surface)
+  local bootstrap = {
+    id = "fc-bootstrap-" .. tostring(player_index) .. "-" ..
+      tostring(surface.index),
+    owner_player = player_index,
+    force = force.name,
+    surface = surface.name,
+    origin = origin,
+    world_profile_fingerprint = profile.profile_fingerprint,
+    status = "surveying",
+    stage = "survey",
+    initial_inventory = initial_inventory,
+    selected_patch_ids = {},
+    selected_site = {},
+    depot_unit_number = 0,
+    worker_ids = {},
+    blocker = "",
+    started_tick = game.tick,
+    updated_tick = game.tick,
+    synthetic_start = synthetic
+  }
+  state.bootstrap_states[key] = bootstrap
+  add_event("bootstrap_started", {
+    bootstrap_id = bootstrap.id,
+    player_index = player_index,
+    force = force.name,
+    surface = surface.name,
+    world_profile_fingerprint = profile.profile_fingerprint,
+    synthetic_start = synthetic
+  })
+  return {ok = true, bootstrap_state = bootstrap}
+end
+
+mission_api.bridge_bootstrap_state = function(payload)
+  local key = mission_api.bootstrap_state_key(
+    tonumber(payload.player_index) or 0,
+    trim(payload.force),
+    trim(payload.surface)
+  )
+  return {
+    ok = true,
+    bootstrap_state = ensure_storage().bootstrap_states[key]
   }
 end
 
@@ -2845,20 +3831,40 @@ local function bridge_catalog(payload)
       local item_name = placement_item_name(prototype)
       local collision_box = prototype.collision_box
       local ok_supply, supply = pcall(function()
-        return prototype.supply_area_distance
+        return prototype.get_supply_area_distance()
       end)
+      if not ok_supply or supply == nil then
+        ok_supply, supply = pcall(function()
+          return prototype.supply_area_distance
+        end)
+      end
       local ok_wire, wire = pcall(function()
-        return prototype.max_wire_distance
+        return prototype.get_max_wire_distance()
       end)
+      if not ok_wire or wire == nil then
+        ok_wire, wire = pcall(function()
+          return prototype.max_wire_distance
+        end)
+      end
       local ok_belt, belt_speed = pcall(function()
         return prototype.belt_speed
       end)
       local ok_rotation, rotation_speed = pcall(function()
-        return prototype.inserter_rotation_speed
+        return prototype.get_inserter_rotation_speed()
       end)
+      if not ok_rotation or rotation_speed == nil then
+        ok_rotation, rotation_speed = pcall(function()
+          return prototype.inserter_rotation_speed
+        end)
+      end
       local ok_extension, extension_speed = pcall(function()
-        return prototype.inserter_extension_speed
+        return prototype.get_inserter_extension_speed()
       end)
+      if not ok_extension or extension_speed == nil then
+        ok_extension, extension_speed = pcall(function()
+          return prototype.inserter_extension_speed
+        end)
+      end
       local ok_mining, mining_speed = pcall(function()
         return prototype.mining_speed
       end)
@@ -3455,7 +4461,7 @@ local function can_place_entity_ghost(surface, force, ghost)
       direction = direction,
       type = ghost.belt_to_ground_type,
       force = force,
-      build_check_type = defines.build_check_type.manual
+      build_check_type = defines.build_check_type.manual_ghost
     })
   end)
   if not ok then
@@ -4196,7 +5202,12 @@ local function bridge_tasks(payload)
   local keys = sorted_keys(filtered)
   local first, last, next_cursor = page_bounds(payload, #keys)
   for index = first, last do
-    table.insert(tasks, filtered[keys[index]])
+    local task = filtered[keys[index]]
+    table.insert(
+      tasks,
+      payload.runtime_summary == true and
+        mission_api.runtime_task_summary(task) or task
+    )
   end
   return {ok = true, tasks = tasks, next_cursor = next_cursor}
 end
@@ -4289,6 +5300,11 @@ mission_api.summary = function(mission)
     capability_fingerprint = mission.capability_fingerprint or "",
     blocker = mission.blocker or "",
     revision = mission.revision or 1,
+    catalog_ledger = mission.catalog_ledger,
+    architecture_quotes = mission.architecture_quotes or {},
+    module_instances = mission.module_instances or {},
+    rail_network_ids = mission.rail_network_ids or {},
+    requested_architecture = mission.requested_architecture or "",
     research_plans = mission.research_plans or {},
     created_tick = mission.created_tick,
     approved_tick = mission.approved_tick
@@ -4313,6 +5329,41 @@ mission_api.validate_shape = function(mission)
   end
   if trim(envelope.envelope_hash) == "" then
     return false, "mission envelope hash is required"
+  end
+  local envelope_schema = tonumber(envelope.envelope_schema) or 1
+  if envelope_schema < 1 or envelope_schema > 2 then
+    return false, "unsupported mission envelope schema"
+  end
+  if envelope_schema >= 2 then
+    local architectures = {
+      ["hybrid-rail"] = true,
+      ["rail-city-block"] = true,
+      ["main-bus"] = true
+    }
+    local architecture = tostring(envelope.architecture or "")
+    if not architectures[architecture] then
+      return false, "schema-2 mission requires a resolved architecture"
+    end
+    local profile_hash = trim(envelope.catalog_profile_hash)
+    if profile_hash == "" or
+      profile_hash ~= trim(spec.catalog_profile_hash) then
+      return false, "schema-2 mission catalog hash is not bound to its spec"
+    end
+    if tostring(spec.architecture or "") ~= architecture then
+      return false, "schema-2 mission architecture is not bound to its spec"
+    end
+    if trim(envelope.research_closure_hash) == "" or
+      trim(envelope.stock_targets_hash) == "" or
+      trim(envelope.rail_standard) == "" then
+      return false, "schema-2 mission is missing campaign contract hashes"
+    end
+    for template_id, version in pairs(
+      envelope.module_template_versions or {}
+    ) do
+      if trim(template_id) == "" or (tonumber(version) or 0) <= 0 then
+        return false, "schema-2 mission has an invalid module template version"
+      end
+    end
   end
   local owner = tonumber(spec.owner_player) or 0
   if owner <= 0 or tonumber(envelope.owner_player) ~= owner then
@@ -4367,6 +5418,7 @@ mission_api.validate_shape = function(mission)
   local allowed_actions = {
     construction = true,
     configuration = true,
+    gathering = true,
     research = true,
     deconstruction = true,
     military = true
@@ -4459,6 +5511,7 @@ mission_api.validate_subplan = function(plan, task)
     end
     if (
       action_type == "register_input" or
+      action_type == "register_fluid" or
       action_type == "register_supply" or
       action_type == "set_station_name" or
       action_type == "fuel_train" or
@@ -4466,6 +5519,10 @@ mission_api.validate_subplan = function(plan, task)
     ) and
       not mission_api.value_in_list(envelope.allowed_actions, "configuration") then
       return false, "mission subplan contains unapproved configuration"
+    end
+    if action_type == "gather_resource" and
+      not mission_api.value_in_list(envelope.allowed_actions, "gathering") then
+      return false, "mission subplan contains unapproved gathering"
     end
     if mission_api.risk_rank(risk) > mission_api.risk_rank(envelope.max_risk) then
       return false, "mission subplan action exceeds the approved risk"
@@ -4542,6 +5599,20 @@ mission_api.validate_subplan = function(plan, task)
   end
 
   local quote = plan.mission_quote or {}
+  if (tonumber(envelope.envelope_schema) or 1) >= 2 then
+    if tostring(quote.architecture or "") ~=
+      tostring(envelope.architecture or "") then
+      return false, "mission plan architecture does not match its envelope"
+    end
+    if trim(quote.catalog_profile_hash) ~=
+      trim(envelope.catalog_profile_hash) then
+      return false, "mission plan catalog profile does not match its envelope"
+    end
+    if trim(quote.stock_targets_hash) ~=
+      trim(envelope.stock_targets_hash) then
+      return false, "mission plan stock targets do not match its envelope"
+    end
+  end
   local quote_materials = quote.materials or quote.material_quote or {}
   for item, required in pairs(plan.required_items or {}) do
     if tonumber(quote_materials[item]) ~= tonumber(required) then
@@ -4663,6 +5734,33 @@ mission_api.commit_subplan = function(context, plan, task)
         (tonumber(mission.fluid_allocations[endpoint_id]) or 0) + rate
     end
   end
+  for _, instance in ipairs((plan.mission_quote or {}).module_instances or {}) do
+    local instance_id = trim(instance.id)
+    if instance_id ~= "" then
+      state.module_instances[instance_id] = instance
+      mission.module_instances = mission.module_instances or {}
+      local found = false
+      for index, existing in ipairs(mission.module_instances) do
+        if tostring(existing.id or "") == instance_id then
+          mission.module_instances[index] = instance
+          found = true
+          break
+        end
+      end
+      if not found then
+        table.insert(mission.module_instances, instance)
+      end
+    end
+  end
+  local rail_network = (plan.mission_quote or {}).rail_network
+  if type(rail_network) == "table" and trim(rail_network.id) ~= "" then
+    local network_id = tostring(rail_network.id)
+    state.rail_networks[network_id] = rail_network
+    mission.rail_network_ids = mission.rail_network_ids or {}
+    if not mission_api.value_in_list(mission.rail_network_ids, network_id) then
+      table.insert(mission.rail_network_ids, network_id)
+    end
+  end
   if not mission_api.value_in_list(mission.active_plan_ids, plan.id) then
     table.insert(mission.active_plan_ids, plan.id)
   end
@@ -4716,10 +5814,37 @@ mission_api.bridge_stage = function(payload)
   mission.active_plan_ids = mission.active_plan_ids or {}
   mission.input_allocations = mission.input_allocations or {}
   mission.fluid_allocations = mission.fluid_allocations or {}
+  mission.catalog_ledger = mission.catalog_ledger or nil
+  mission.architecture_quotes = mission.architecture_quotes or {}
+  mission.module_instances = mission.module_instances or {}
+  mission.rail_network_ids = mission.rail_network_ids or {}
+  mission.requested_architecture = ""
   mission.capability_fingerprint = mission.capability_fingerprint or ""
   mission.blocker = ""
   mission.revision = tonumber(mission.revision) or 1
   mission.research_plans = mission.research_plans or payload.research_plans or {}
+  if payload.catalog_profile ~= nil then
+    local profile_hash = trim(payload.catalog_profile.manifest_hash)
+    if profile_hash == "" then
+      return {ok = false, error = "catalog profile manifest hash is required"}
+    end
+    state.catalog_profiles[profile_hash] = payload.catalog_profile
+  end
+  for _, template in ipairs(payload.module_templates or {}) do
+    if trim(template.id) == "" then
+      return {ok = false, error = "module template ID is required"}
+    end
+    state.module_templates[tostring(template.id)] = template
+  end
+  if mission.catalog_ledger ~= nil then
+    state.catalog_ledgers[mission_id] = mission.catalog_ledger
+  end
+  state.architecture_quotes[mission_id] = mission.architecture_quotes
+  for _, instance in ipairs(mission.module_instances) do
+    if trim(instance.id) ~= "" then
+      state.module_instances[tostring(instance.id)] = instance
+    end
+  end
   mission.created_tick = game.tick
   for _, stage in ipairs(mission.stages or {}) do
     stage.mission_id = mission_id
@@ -5030,6 +6155,255 @@ mission_api.stage_research_complete = function(force, research_plan)
   return true
 end
 
+mission_api.catalog_behavior_verified = function(force, check, item)
+  check = trim(check)
+  item = trim(item)
+  if check == "" then
+    return true
+  end
+  if check == "barrel-container-equivalence" then
+    return item == "barrel" and prototypes.item["barrel"] ~= nil
+  end
+  if check == "bulk-inserter-throughput" then
+    return item == "bulk-inserter" and
+      prototypes.entity["bulk-inserter"] ~= nil
+  end
+  if check == "configured-filter-inserter" then
+    return (item == "fast-inserter" or item == "bulk-inserter") and
+      prototypes.entity[item] ~= nil
+  end
+  if check == "efficiency-module-effect" then
+    return starts_with(item, "efficiency-module") and
+      prototypes.item[item] ~= nil
+  end
+  if check == "green-circuit-wire-connection" or
+    check == "red-circuit-wire-connection" then
+    return item == "copper-cable" and prototypes.item[item] ~= nil
+  end
+  if check == "legacy-handgun-stock" then
+    return item == "submachine-gun" and prototypes.item[item] ~= nil
+  end
+  if check == "logistic-chest-mode" then
+    return (
+      item == "active-provider-chest" or
+      item == "buffer-chest" or
+      item == "passive-provider-chest" or
+      item == "requester-chest" or
+      item == "storage-chest"
+    ) and prototypes.entity[item] ~= nil
+  end
+  if check == "portable-reactor-output" then
+    return item == "fission-reactor-equipment" and
+      prototypes.equipment ~= nil and
+      prototypes.equipment[item] ~= nil
+  end
+  if check == "rocket-part-control-input" then
+    return item == "processing-unit" and
+      prototypes.item[item] ~= nil and
+      prototypes.entity["rocket-silo"] ~= nil
+  end
+  if check == "space-science-launch" then
+    return item == "rocket-silo" and
+      (tonumber(force.rockets_launched) or 0) > 0
+  end
+  if check == "spidertron-remote-control" then
+    return item == "spidertron" and prototypes.entity[item] ~= nil
+  end
+  if check == "artillery-remote-control" then
+    return item == "artillery-turret" and prototypes.entity[item] ~= nil
+  end
+  if check == "discharge-defense-remote-control" then
+    return item == "discharge-defense-equipment" and
+      prototypes.equipment ~= nil and
+      prototypes.equipment[item] ~= nil
+  end
+  return false
+end
+
+mission_api.catalog_output_stock = function(plan, item)
+  local quote = plan.mission_quote or {}
+  local buffers = quote.catalog_output_buffers or {}
+  if #buffers == 0 then
+    return nil, "catalog plan has no authoritative managed output buffers"
+  end
+  local surface = get_surface(tostring(plan.surface or "nauvis"))
+  local force = get_force(tostring(plan.force or "player"))
+  local amount = 0
+  for _, spec in ipairs(buffers) do
+    local position = table_to_position(spec.position)
+    local entity = position and surface.find_entity(
+      tostring(spec.entity or ""),
+      position
+    ) or nil
+    if entity == nil or not entity.valid or entity.force.name ~= force.name then
+      return nil, "catalog managed output buffer is missing"
+    end
+    local inventory = entity.get_inventory(defines.inventory.chest)
+    if inventory == nil or not inventory.valid then
+      return nil, "catalog managed output is not a chest"
+    end
+    amount = amount + inventory.get_item_count(item)
+  end
+  return amount, nil
+end
+
+mission_api.record_catalog_batch = function(state, mission, stage)
+  local ledger = mission.catalog_ledger
+  if ledger == nil then
+    return false, "catalog stage has no authoritative ledger"
+  end
+  ledger.completed_plan_ids = ledger.completed_plan_ids or {}
+  ledger.completed_items = ledger.completed_items or {}
+  ledger.current_stock = ledger.current_stock or {}
+  ledger.produced_totals = ledger.produced_totals or {}
+  ledger.behavior_checks = ledger.behavior_checks or {}
+  local force = get_force(mission_api.force(mission))
+  local completed = {}
+  for _, target_id in ipairs(ledger.completed_items) do
+    completed[tostring(target_id)] = true
+  end
+  for _, plan_id in ipairs(stage.plan_ids or {}) do
+    local plan = state.plans[tostring(plan_id)]
+    local task = plan and plan.task_id and state.tasks[plan.task_id] or nil
+    if plan ~= nil and task ~= nil and task.status == "complete" and
+      not ledger.completed_plan_ids[tostring(plan_id)] then
+      local quote = plan.mission_quote or {}
+      local item = trim(quote.catalog_item)
+      local required_amount = math.max(
+        0,
+        tonumber(quote.catalog_amount) or 0
+      )
+      local behavior_check = trim(quote.catalog_behavior_check)
+      local behavior_item = trim(quote.catalog_behavior_item)
+      if behavior_item == "" then
+        behavior_item = item
+      end
+      if behavior_check ~= "" and not mission_api.catalog_behavior_verified(
+        force,
+        behavior_check,
+        behavior_item
+      ) then
+        return false,
+          "catalog behavior check is not verified: " ..
+          tostring(behavior_check)
+      end
+      if behavior_check ~= "" then
+        ledger.behavior_checks[behavior_check] = true
+      end
+      local amount, stock_error = mission_api.catalog_output_stock(plan, item)
+      if amount == nil then
+        return false, stock_error
+      end
+      if item == "" or required_amount <= 0 or amount < required_amount then
+        return false,
+          "catalog managed stock for " .. tostring(item) .. " is " ..
+          tostring(amount or 0) .. "/" .. tostring(required_amount)
+      end
+      for _, target_id in ipairs(quote.catalog_targets or {}) do
+        completed[tostring(target_id)] = true
+      end
+      if item ~= "" and amount > 0 then
+        ledger.current_stock[item] =
+          (tonumber(ledger.current_stock[item]) or 0) + amount
+        ledger.produced_totals[item] =
+          (tonumber(ledger.produced_totals[item]) or 0) + amount
+      end
+      ledger.completed_plan_ids[tostring(plan_id)] = true
+    end
+  end
+  ledger.completed_items = sorted_keys(completed)
+  local complete = #(ledger.completed_items or {}) >= #(ledger.targets or {})
+  ledger.status = complete and "complete" or "working"
+  mission.catalog_ledger = ledger
+  state.catalog_ledgers[tostring(mission.id)] = ledger
+  return complete, nil
+end
+
+mission_api.stock_in_managed_buffers = function(plan, buffers, item)
+  local surface = get_surface(tostring(plan.surface or "nauvis"))
+  local force = get_force(tostring(plan.force or "player"))
+  local amount = 0
+  for _, spec in ipairs(buffers or {}) do
+    local position = table_to_position(spec.position)
+    local entity = position and surface.find_entity(
+      tostring(spec.entity or ""),
+      position
+    ) or nil
+    if entity == nil or not entity.valid or entity.force.name ~= force.name then
+      return nil, "managed stock buffer is missing"
+    end
+    local inventory = entity.get_inventory(defines.inventory.chest)
+    if inventory == nil or not inventory.valid then
+      return nil, "managed stock buffer is not a chest"
+    end
+    amount = amount + inventory.get_item_count(item)
+  end
+  return amount, nil
+end
+
+mission_api.record_prestock_catalog = function(state, mission, stage)
+  local ledger = mission.catalog_ledger
+  if ledger == nil then
+    return true, nil
+  end
+  ledger.prestock_plan_ids = ledger.prestock_plan_ids or {}
+  ledger.completed_items = ledger.completed_items or {}
+  ledger.current_stock = ledger.current_stock or {}
+  ledger.produced_totals = ledger.produced_totals or {}
+  local completed = {}
+  for _, target_id in ipairs(ledger.completed_items) do
+    completed[tostring(target_id)] = true
+  end
+  for _, plan_id in ipairs(stage.plan_ids or {}) do
+    local plan = state.plans[tostring(plan_id)]
+    local records = plan and
+      (plan.mission_quote or {}).prestock_catalog_targets or {}
+    if #records > 0 and not ledger.prestock_plan_ids[tostring(plan_id)] then
+      for _, record in ipairs(records) do
+        local item = trim(record.item)
+        local required = math.max(0, tonumber(record.amount) or 0)
+        local amount, stock_error = mission_api.stock_in_managed_buffers(
+          plan,
+          record.buffers,
+          item
+        )
+        if amount == nil then
+          return false, stock_error
+        end
+        if item == "" or required <= 0 or amount < required then
+          return false, "managed prestock for " .. tostring(item) .. " is " ..
+            tostring(amount or 0) .. "/" .. tostring(required)
+        end
+        local target_ids = record.catalog_targets or {}
+        if #target_ids == 0 then
+          target_ids = {}
+          for _, target in ipairs(ledger.targets or {}) do
+            if tostring(target.item or "") == item then
+              table.insert(target_ids, tostring(target.catalog_id or ""))
+            end
+          end
+        end
+        for _, target_id in ipairs(target_ids) do
+          if trim(target_id) ~= "" then
+            completed[tostring(target_id)] = true
+          end
+        end
+        ledger.current_stock[item] = math.max(
+          tonumber(ledger.current_stock[item]) or 0,
+          amount
+        )
+        ledger.produced_totals[item] =
+          (tonumber(ledger.produced_totals[item]) or 0) + amount
+      end
+      ledger.prestock_plan_ids[tostring(plan_id)] = true
+    end
+  end
+  ledger.completed_items = sorted_keys(completed)
+  mission.catalog_ledger = ledger
+  state.catalog_ledgers[tostring(mission.id)] = ledger
+  return true, nil
+end
+
 mission_api.bridge_step = function(payload)
   local state = ensure_storage()
   local mission_id = tostring(payload.mission_id or "")
@@ -5090,7 +6464,38 @@ mission_api.bridge_step = function(payload)
     return {ok = true, status = "blocked", mission = mission_api.summary(mission)}
   end
 
-  if tostring(stage.kind or "") == "research" then
+  if tostring(stage.kind or "") == "linked_mission" then
+    local linked_id = tostring(
+      (stage.verification or {}).linked_mission_id or ""
+    )
+    local linked = state.missions[linked_id]
+    if linked == nil then
+      stage.status = "blocked"
+      mission.status = "blocked"
+      mission.blocker = "Linked mission is missing: " .. linked_id
+    elseif linked.status == "cancelled" then
+      stage.status = "blocked"
+      mission.status = "blocked"
+      mission.blocker = "Linked mission was cancelled: " .. linked_id
+    elseif linked.status == "complete" then
+      stage.status = "complete"
+      stage.completed_tick = game.tick
+      mission.status = "active"
+      mission.blocker = ""
+      add_event("mission_stage_complete", {
+        mission_id = mission_id,
+        stage_id = stage.id,
+        kind = stage.kind,
+        linked_mission_id = linked_id,
+        capability_fingerprint = capabilities.fingerprint
+      })
+    else
+      stage.status = "executing"
+      mission.status = "active"
+      mission.blocker = "Waiting for linked mission " .. linked_id ..
+        " (" .. tostring(linked.status or "unknown") .. ")."
+    end
+  elseif tostring(stage.kind or "") == "research" then
     local research_plan = mission.research_plans[tostring(stage.research_plan_id or "")]
     if research_plan == nil then
       stage.status = "planning"
@@ -5124,8 +6529,72 @@ mission_api.bridge_step = function(payload)
         blocker = "Stage plan or task is missing: " .. tostring(plan_id)
         all_complete = false
       elseif task.status == "blocked" then
-        blocker = task.blocker or task.progress_note or "Stage task blocked."
-        all_complete = false
+        local task_blocker =
+          task.blocker or task.progress_note or "Stage task blocked."
+        local step_index = tonumber(task.current_step or 0) + 1
+        local current_step = task.steps and task.steps[step_index] or nil
+        local resumable_supply_shortage =
+          current_step ~= nil and
+          tostring(current_step.type or "") == "reserve_materials" and
+          string.find(
+            tostring(task_blocker),
+            "not enough unreserved ",
+            1,
+            true
+          ) == 1
+        local resumable_power_wait = false
+        if current_step ~= nil and
+          tostring(current_step.type or "") == "verify" and
+          string.find(
+            tostring(task_blocker),
+            "structural verification waiting for power:",
+            1,
+            true
+          ) == 1 then
+          local surface = get_surface(task.surface)
+          resumable_power_wait = true
+          for _, planned in ipairs(plan.actions or {}) do
+            local payload =
+              planned.payload or planned.action or planned
+            local position = table_to_position(payload.position)
+            if planned.type == "build" and position ~= nil then
+              local entity = surface.find_entity(
+                tostring(payload.entity or ""),
+                position
+              )
+              if entity ~= nil and entity.valid and
+                entity.type == "inserter" and (
+                  entity.status == defines.entity_status.no_power or
+                  entity.status == defines.entity_status.low_power
+                ) then
+                resumable_power_wait = false
+                break
+              end
+            end
+          end
+        end
+        if resumable_supply_shortage or resumable_power_wait then
+          current_step.status = "pending"
+          current_step.blocker = ""
+          task.status = "active"
+          task.blocker = ""
+          task.progress_note = resumable_power_wait and
+            "Power recovered; retrying structural verification." or
+            "Supply changed; retrying reservation."
+          for _, worker in pairs(state.workers or {}) do
+            if tostring(worker.current_task or "") == tostring(task.id) and
+              worker.status == "blocked" then
+              worker.status = "idle"
+              worker.blocker = nil
+            end
+          end
+          stage.status = "executing"
+          stage.blockers = {}
+          all_complete = false
+        else
+          blocker = task_blocker
+          all_complete = false
+        end
       elseif task.status ~= "complete" then
         all_complete = false
       end
@@ -5145,16 +6614,60 @@ mission_api.bridge_step = function(payload)
         blocker = blocker
       })
     elseif all_complete then
-      stage.status = "complete"
-      stage.completed_tick = game.tick
-      mission.status = "active"
-      mission.blocker = ""
-      add_event("mission_stage_complete", {
-        mission_id = mission_id,
-        stage_id = stage.id,
-        kind = stage.kind,
-        capability_fingerprint = capabilities.fingerprint
-      })
+      if tostring(stage.kind or "") == "catalog" then
+        local catalog_complete, catalog_error =
+          mission_api.record_catalog_batch(state, mission, stage)
+        if catalog_error ~= nil then
+          stage.status = "blocked"
+          stage.blockers = {catalog_error}
+          mission.status = "blocked"
+          mission.blocker = catalog_error
+        elseif catalog_complete then
+          stage.status = "complete"
+          stage.completed_tick = game.tick
+          mission.status = "active"
+          mission.blocker = ""
+          add_event("mission_stage_complete", {
+            mission_id = mission_id,
+            stage_id = stage.id,
+            kind = stage.kind,
+            capability_fingerprint = capabilities.fingerprint
+          })
+        else
+          stage.plan_ids = {}
+          stage.status = "planning"
+          mission.status = "paused_strategy"
+          mission.blocker =
+            "The next verified catalog batch requires a typed strategy."
+          add_event("mission_catalog_batch_complete", {
+            mission_id = mission_id,
+            stage_id = stage.id,
+            completed = #(mission.catalog_ledger.completed_items or {}),
+            total = #(mission.catalog_ledger.targets or {}),
+            capability_fingerprint = capabilities.fingerprint
+          })
+        end
+      else
+        local _, prestock_error =
+          mission_api.record_prestock_catalog(state, mission, stage)
+        if prestock_error ~= nil then
+          stage.status = "blocked"
+          stage.blockers = {prestock_error}
+          mission.status = "blocked"
+          mission.blocker = prestock_error
+        else
+          stage.status = "complete"
+          stage.completed_tick = game.tick
+          mission.status = "active"
+          mission.blocker = ""
+          add_event("mission_stage_complete", {
+            mission_id = mission_id,
+            stage_id = stage.id,
+            kind = stage.kind,
+            capability_fingerprint = capabilities.fingerprint
+          })
+        end
+      end
     else
       stage.status = tostring(stage.kind) == "verification" and "verifying" or "executing"
       mission.status = "active"
@@ -5498,6 +7011,8 @@ local function worker_supply_origin(task, surface, items)
       })
     end
   end
+  local best_candidate = nil
+  local best_coverage = 0
   for _, candidate in ipairs(candidates) do
     -- Workers stop beside a chest or midpoint. Keep two tiles of margin so
     -- every chest counted here remains reachable from the standing position.
@@ -5508,15 +7023,28 @@ local function worker_supply_origin(task, surface, items)
       WORKER_REACH_DISTANCE - 2
     )
     local sufficient = true
+    local coverage = 0
     for name, count in pairs(items or {}) do
-      if (available[name] or 0) < (tonumber(count) or 0) then
+      local requested_count = tonumber(count) or 0
+      local available_count = available[name] or 0
+      coverage = coverage + math.min(
+        requested_count,
+        available_count
+      )
+      if available_count < requested_count then
         sufficient = false
-        break
       end
     end
     if sufficient then
       return candidate
     end
+    if coverage > best_coverage then
+      best_candidate = candidate
+      best_coverage = coverage
+    end
+  end
+  if best_candidate ~= nil then
+    return best_candidate
   end
   return worker_origin(task, surface)
 end
@@ -5747,6 +7275,10 @@ local function request_worker_path(record, entity, destination)
     record.path_request_id = nil
     record.path_status = "failed"
     record.path_error = "path request failed: " .. tostring(request_id)
+    entity.walking_state = {
+      walking = false,
+      direction = defines.direction.north
+    }
     return false, record.path_error
   end
   record.path_request_id = request_id
@@ -5757,7 +7289,10 @@ local function request_worker_path(record, entity, destination)
   record.last_waypoint = nil
   record.last_waypoint_distance = nil
   state.path_requests[request_id] = record.id
-  entity.walking_state = {walking = false, direction = defines.direction.north}
+  entity.walking_state = {
+    walking = true,
+    direction = direction_toward(entity.position, destination)
+  }
   return true, nil
 end
 
@@ -5768,13 +7303,19 @@ local function worker_retry_destination(record, fallback)
     record.approach_index = index + 1
     local alternate = table_to_position(candidates[index + 1])
     if alternate ~= nil then
-      return alternate
+      return alternate, true
     end
   end
-  return fallback
+  return fallback, false
 end
 
-local function set_worker_destination(record, entity, destination, task_id)
+local function set_worker_destination(
+  record,
+  entity,
+  destination,
+  task_id,
+  use_approach_alternates
+)
   local changed = record.destination == nil or distance(record.destination, destination) > 0.1
   record.destination = position_to_table(destination)
   record.status = "moving"
@@ -5783,16 +7324,25 @@ local function set_worker_destination(record, entity, destination, task_id)
     record.last_progress_tick = game.tick
     record.last_position = position_to_table(entity.position)
     record.repath_count = 0
+    record.path_uses_approach_alternates =
+      use_approach_alternates == true
     return request_worker_path(record, entity, destination)
   end
-  if record.path_status == "failed" and (record.repath_count or 0) < 1 then
-    record.repath_count = (record.repath_count or 0) + 1
-    local retry_destination = worker_retry_destination(record, destination)
-    record.destination = position_to_table(retry_destination)
-    return request_worker_path(record, entity, retry_destination)
-  end
   if record.path_status == "failed" then
-    return false, record.path_error or "no physical path found after two attempts"
+    if record.path_uses_approach_alternates then
+      local alternate, changed_approach =
+        worker_retry_destination(record, destination)
+      if changed_approach then
+        record.destination = position_to_table(alternate)
+        return request_worker_path(record, entity, alternate)
+      end
+    end
+    if (record.repath_count or 0) < 1 then
+      record.repath_count = (record.repath_count or 0) + 1
+      return request_worker_path(record, entity, destination)
+    end
+    return false,
+      record.path_error or "no physical path found after two attempts"
   end
   return true, nil
 end
@@ -5807,11 +7357,126 @@ mission_api.finish_worker_movement = function(record, worker, status)
   record.path = {}
   record.path_index = 1
   record.path_status = "complete"
+  record.path_uses_approach_alternates = false
   record.status = status or (record.current_task and "working" or "idle")
   worker.walking_state = {
     walking = false,
     direction = defines.direction.north
   }
+end
+
+mission_api.approved_power_parent = function(surface, force, action)
+  local position = table_to_position(action.power_parent_position)
+  if position == nil then
+    return nil
+  end
+  local candidates = surface.find_entities_filtered({
+    position = position,
+    radius = 0.1,
+    type = "electric-pole",
+    force = force
+  })
+  table.sort(candidates, function(left, right)
+    if left.name ~= right.name then
+      return left.name < right.name
+    end
+    return tostring(left.unit_number or "") < tostring(right.unit_number or "")
+  end)
+  local expected_name = tostring(action.power_parent_entity or "")
+  for _, candidate in ipairs(candidates) do
+    if candidate.valid and
+      (expected_name == "" or candidate.name == expected_name) then
+      return candidate
+    end
+  end
+  return nil
+end
+
+mission_api.connect_approved_power_parent = function(
+  surface,
+  force,
+  entity,
+  action
+)
+  if entity.type ~= "electric-pole" or action.power_parent_position == nil then
+    return true, nil
+  end
+  local parent = mission_api.approved_power_parent(surface, force, action)
+  if parent == nil or not parent.valid then
+    return false, "approved electric-pole parent is missing"
+  end
+  local ok_connectors, child_connector, parent_connector = pcall(function()
+    return entity.get_wire_connector(
+      defines.wire_connector_id.pole_copper,
+      true
+    ), parent.get_wire_connector(
+      defines.wire_connector_id.pole_copper,
+      true
+    )
+  end)
+  if not ok_connectors or child_connector == nil or parent_connector == nil then
+    return false, "approved electric-pole copper connector is unavailable"
+  end
+  local existing_connections = {}
+  for _, connection in pairs(child_connector.connections or {}) do
+    table.insert(existing_connections, {
+      target = connection.target,
+      origin = connection.origin
+    })
+  end
+  for _, connection in ipairs(existing_connections) do
+    pcall(function()
+      child_connector.disconnect_from(
+        connection.target,
+        connection.origin
+      )
+    end)
+  end
+  local ok_connected, connected = pcall(function()
+    return child_connector.connect_to(
+      parent_connector,
+      true,
+      defines.wire_origin.player
+    )
+  end)
+  if not ok_connected or not connected then
+    return false, "could not connect the approved electric-pole parent"
+  end
+  return true, nil
+end
+
+mission_api.apply_approved_inserter_filter = function(entity, action)
+  local filter_item = trim(action.filter_item)
+  if filter_item == "" then
+    return true, nil
+  end
+  if entity == nil or not entity.valid or entity.type ~= "inserter" then
+    return false, "approved filter requires an inserter"
+  end
+  if prototypes.item[filter_item] == nil then
+    return false, "approved inserter filter item is unavailable"
+  end
+  local ok_filter, filter_error = pcall(function()
+    entity.inserter_filter_mode = "whitelist"
+    entity.set_filter(1, filter_item)
+    entity.use_filters = true
+  end)
+  if not ok_filter then
+    return false, "could not configure approved inserter filter: " ..
+      tostring(filter_error)
+  end
+  local configured = nil
+  local ok_read = pcall(function()
+    configured = entity.get_filter(1)
+  end)
+  local configured_name = type(configured) == "table" and
+    tostring(configured.name or "") or tostring(configured or "")
+  if not ok_read or configured_name ~= filter_item or
+    entity.inserter_filter_mode ~= "whitelist" or
+    entity.use_filters ~= true then
+    return false, "approved inserter filter did not persist"
+  end
+  return true, nil
 end
 
 local function worker_build_entity(worker, surface, force, action)
@@ -5823,9 +7488,27 @@ local function worker_build_entity(worker, surface, force, action)
   end
   local existing = surface.find_entity(entity_name, position)
   if existing ~= nil and existing.valid and existing.force.name == force.name then
+    if action.direction ~= nil and
+      existing.direction ~= tonumber(action.direction) then
+      return false, entity_name .. " has the wrong direction"
+    end
     if entity_name == "underground-belt" and action.belt_to_ground_type ~= nil and
       existing.belt_to_ground_type ~= action.belt_to_ground_type then
       return false, entity_name .. " has the wrong underground endpoint type"
+    end
+    local ok_filter, filter_error =
+      mission_api.apply_approved_inserter_filter(existing, action)
+    if not ok_filter then
+      return false, filter_error
+    end
+    local ok_power, power_error = mission_api.connect_approved_power_parent(
+      surface,
+      force,
+      existing,
+      action
+    )
+    if not ok_power then
+      return false, power_error
     end
     return true, entity_name .. " already exists at the approved position"
   end
@@ -5845,8 +7528,7 @@ local function worker_build_entity(worker, surface, force, action)
     position = position,
     direction = direction,
     type = action.belt_to_ground_type,
-    force = force,
-    entity_to_ignore = worker
+    force = force
   })
   if not can_place then
     local nearby_workers = surface.find_entities_filtered({
@@ -5901,7 +7583,9 @@ local function worker_build_entity(worker, surface, force, action)
     inventory.insert({name = item_name, count = 1})
     return false, "failed to create " .. entity_name
   end
-  if action.recipe ~= nil and created.set_recipe ~= nil then
+  if action.recipe ~= nil and
+    action.defer_recipe ~= true and
+    created.set_recipe ~= nil then
     pcall(function()
       created.set_recipe(action.recipe)
     end)
@@ -5909,10 +7593,34 @@ local function worker_build_entity(worker, surface, force, action)
   if created.valid and created.direction ~= direction then
     created.direction = direction
   end
+  local ok_filter, filter_error =
+    mission_api.apply_approved_inserter_filter(created, action)
+  if not ok_filter then
+    created.destroy({raise_destroy = true})
+    inventory.insert({name = item_name, count = 1})
+    return false, filter_error
+  end
+  local ok_power, power_error = mission_api.connect_approved_power_parent(
+    surface,
+    force,
+    created,
+    action
+  )
+  if not ok_power then
+    created.destroy({raise_destroy = true})
+    inventory.insert({name = item_name, count = 1})
+    return false, power_error
+  end
   return true, "built " .. entity_name
 end
 
-mission_api.worker_position_is_stable = function(surface, force, position, worker)
+mission_api.worker_position_is_stable = function(
+  surface,
+  force,
+  position,
+  worker,
+  allow_belts
+)
   if not surface.can_place_entity({
     name = "character",
     position = position,
@@ -5921,9 +7629,12 @@ mission_api.worker_position_is_stable = function(surface, force, position, worke
   }) then
     return false
   end
+  if allow_belts == true then
+    return true
+  end
   return #surface.find_entities_filtered({
     position = position,
-    radius = 0.4,
+    radius = 1,
     type = {
       "transport-belt",
       "underground-belt",
@@ -5943,13 +7654,24 @@ mission_api.worker_stand_position = function(
   origin
 )
   local stand_distance = math.max(5, (tonumber(clearance) or 0) + 3)
+  local maximum_distance = math.max(
+    stand_distance,
+    WORKER_REACH_DISTANCE - 2
+  )
   local reference = origin or worker.position
-  local offsets = {
-    {x = -stand_distance, y = 0},
-    {x = stand_distance, y = 0},
-    {x = 0, y = -stand_distance},
-    {x = 0, y = stand_distance}
-  }
+  local offsets = {}
+  local search_radius = math.floor(maximum_distance)
+  for offset_x = -search_radius, search_radius do
+    for offset_y = -search_radius, search_radius do
+      local offset_distance = math.sqrt(
+        offset_x * offset_x + offset_y * offset_y
+      )
+      if offset_distance >= stand_distance and
+        offset_distance <= maximum_distance then
+        table.insert(offsets, {x = offset_x, y = offset_y})
+      end
+    end
+  end
   table.sort(offsets, function(left, right)
     local left_position = {
       x = build_position.x + left.x,
@@ -5991,11 +7713,13 @@ mission_api.worker_stand_position = function(
   local fallback = surface.find_non_colliding_position(
     "character",
     build_position,
-    stand_distance + 5,
+    maximum_distance,
     0.5,
     true
   )
-  if fallback ~= nil and mission_api.worker_position_is_stable(
+  if fallback ~= nil and
+    distance(fallback, build_position) >= stand_distance and
+    mission_api.worker_position_is_stable(
     surface,
     force,
     fallback,
@@ -6011,7 +7735,8 @@ mission_api.worker_approach_positions = function(
   force,
   build_position,
   worker,
-  origin
+  origin,
+  allow_belts
 )
   local outer_radius = math.floor(
     WORKER_REACH_DISTANCE - WORKER_APPROACH_MARGIN
@@ -6032,7 +7757,8 @@ mission_api.worker_approach_positions = function(
           surface,
           force,
           candidate,
-          worker
+          worker,
+          allow_belts
         ) then
           table.insert(candidates, candidate)
         end
@@ -6040,13 +7766,13 @@ mission_api.worker_approach_positions = function(
     end
   end
   table.sort(candidates, function(left, right)
-    local left_distance = distance(reference, left)
-    local right_distance = distance(reference, right)
+    local left_distance = distance(worker.position, left)
+    local right_distance = distance(worker.position, right)
     if math.abs(left_distance - right_distance) > 0.01 then
       return left_distance < right_distance
     end
-    left_distance = distance(worker.position, left)
-    right_distance = distance(worker.position, right)
+    left_distance = distance(reference, left)
+    right_distance = distance(reference, right)
     if math.abs(left_distance - right_distance) > 0.01 then
       return left_distance < right_distance
     end
@@ -6056,18 +7782,33 @@ mission_api.worker_approach_positions = function(
     return left.x < right.x
   end)
   if candidates[1] ~= nil then
-    local result = {candidates[1]}
-    if candidates[2] ~= nil then
-      local alternate = nil
-      for index = 2, #candidates do
-        if distance(candidates[1], candidates[index]) >= outer_radius then
-          alternate = candidates[index]
+    local result = {}
+    local selected = {}
+    local minimum_separation = math.max(2, outer_radius / 2)
+    for _, candidate in ipairs(candidates) do
+      local separated = true
+      for _, prior in ipairs(result) do
+        if distance(prior, candidate) < minimum_separation then
+          separated = false
           break
         end
       end
-      alternate = alternate or candidates[2]
-      if distance(candidates[1], alternate) > 0.1 then
-        table.insert(result, alternate)
+      if separated then
+        table.insert(result, candidate)
+        selected[tostring(candidate.x) .. ":" .. tostring(candidate.y)] = true
+      end
+      if #result >= 8 then
+        break
+      end
+    end
+    for _, candidate in ipairs(candidates) do
+      local key = tostring(candidate.x) .. ":" .. tostring(candidate.y)
+      if not selected[key] then
+        table.insert(result, candidate)
+        selected[key] = true
+      end
+      if #result >= 12 then
+        break
       end
     end
     return result
@@ -6083,7 +7824,8 @@ mission_api.worker_approach_positions = function(
     surface,
     force,
     fallback,
-    worker
+    worker,
+    allow_belts
   ) then
     return {fallback}
   end
@@ -6121,6 +7863,134 @@ mission_api.worker_blocks_build_site = function(surface, force, worker, action)
     math.abs(worker.position.x - position.x) < clearance and
     math.abs(worker.position.y - position.y) < clearance
   ), clearance
+end
+
+mission_api.approved_entity_by_unit_number = function(
+  surface,
+  unit_number,
+  entity_name,
+  approved_position
+)
+  unit_number = tonumber(unit_number)
+  if unit_number ~= nil and unit_number <= 0 then
+    unit_number = nil
+  end
+  local entity = nil
+  if unit_number ~= nil then
+    pcall(function()
+      entity = game.get_entity_by_unit_number(unit_number)
+    end)
+  end
+  if entity ~= nil and entity.valid and entity.surface == surface and
+    entity.name == entity_name then
+    return entity
+  end
+  local position = table_to_position(approved_position)
+  if position == nil then
+    return nil
+  end
+  local candidates = surface.find_entities_filtered({
+    name = entity_name,
+    position = position,
+    radius = unit_number == nil and 1 or WORKER_REACH_DISTANCE
+  })
+  table.sort(candidates, function(left, right)
+    local left_distance = distance(left.position, position)
+    local right_distance = distance(right.position, position)
+    if math.abs(left_distance - right_distance) > 0.001 then
+      return left_distance < right_distance
+    end
+    if left.position.y ~= right.position.y then
+      return left.position.y < right.position.y
+    end
+    return left.position.x < right.position.x
+  end)
+  for _, candidate in ipairs(candidates) do
+    if candidate.valid and (
+      unit_number == nil or candidate.unit_number == unit_number
+    ) then
+      return candidate
+    end
+  end
+  return nil
+end
+
+mission_api.worker_gather_resource = function(worker, surface, force, action)
+  local worker_position = table_to_position(action.position)
+  local destination_position = table_to_position(
+    action.destination_position or action.position
+  )
+  local destination_name = tostring(action.destination_entity or "")
+  local gatherable_name = tostring(action.gatherable_name or "")
+  local gatherable_unit_number = tonumber(action.gatherable_unit_number)
+  if gatherable_unit_number ~= nil and gatherable_unit_number <= 0 then
+    gatherable_unit_number = nil
+  end
+  local gatherable_id = trim(action.gatherable_id)
+  local item = tostring(action.item or "")
+  local amount = math.floor(tonumber(action.amount) or 0)
+  if worker_position == nil or destination_position == nil or
+    destination_name == "" or gatherable_name == "" or item == "" or
+    gatherable_id == "" or amount ~= 1 then
+    return false, "gather step has an invalid immutable contract"
+  end
+  if prototypes.item[item] == nil then
+    return false, "gathered item prototype is unavailable"
+  end
+  local destination = surface.find_entity(
+    destination_name,
+    destination_position
+  )
+  if destination == nil or not destination.valid or
+    destination.force.name ~= force.name then
+    return false, "approved gathering destination is missing"
+  end
+  if distance(worker.position, destination.position) >
+    WORKER_REACH_DISTANCE then
+    return false, "worker is too far from the gathering destination"
+  end
+  local inventory = destination.get_inventory(defines.inventory.chest)
+  if inventory == nil or not inventory.valid then
+    return false, "approved gathering destination has no chest inventory"
+  end
+  local gatherable = mission_api.approved_entity_by_unit_number(
+    surface,
+    gatherable_unit_number,
+    gatherable_name,
+    action.gatherable_position
+  )
+  if gatherable == nil or not gatherable.valid or gatherable.type ~= "fish" then
+    return false, "approved gatherable identity is missing"
+  end
+  if distance(worker.position, gatherable.position) >
+    WORKER_REACH_DISTANCE then
+    return false, "approved gatherable moved outside physical worker reach"
+  end
+  if distance(destination.position, gatherable.position) >
+    WORKER_REACH_DISTANCE then
+    return false, "approved gatherable moved away from its shore buffer"
+  end
+  if not inventory.can_insert({name = item, count = amount}) then
+    return false, "approved gathering destination is full"
+  end
+  local gatherable_position = position_to_table(gatherable.position)
+  local destroyed = gatherable.destroy({raise_destroy = true})
+  if not destroyed then
+    return false, "approved gatherable could not be collected"
+  end
+  local inserted = inventory.insert({name = item, count = amount})
+  if inserted ~= amount then
+    if inserted > 0 then
+      inventory.remove({name = item, count = inserted})
+    end
+    surface.create_entity({
+      name = gatherable_name,
+      position = gatherable_position,
+      raise_built = false
+    })
+    return false, "gathered item transfer was partial and was rolled back"
+  end
+  return true, "gathered " .. item .. " into the approved shore buffer"
 end
 
 local function worker_set_recipe(surface, action)
@@ -6191,6 +8061,30 @@ local function validate_input_egress(surface, force, action)
   if not ok_belt then
     return false, "input endpoint belt egress is blocked"
   end
+  local endpoint_position = table_to_position(action.position)
+  local offset = ({
+    [defines.direction.north] = {x = 0, y = -1},
+    [defines.direction.east] = {x = 1, y = 0},
+    [defines.direction.south] = {x = 0, y = 1},
+    [defines.direction.west] = {x = -1, y = 0}
+  })[direction]
+  if endpoint_position == nil or offset == nil then
+    return false, "input endpoint egress direction is invalid"
+  end
+  for distance = 3, 6 do
+    local clear = surface.can_place_entity({
+      name = "transport-belt",
+      position = {
+        x = endpoint_position.x + offset.x * distance,
+        y = endpoint_position.y + offset.y * distance
+      },
+      direction = direction,
+      force = force
+    })
+    if not clear then
+      return false, "input endpoint extraction runway is blocked"
+    end
+  end
   return true, nil
 end
 
@@ -6236,6 +8130,53 @@ mission_api.worker_register_input = function(worker, surface, force, action, own
     end
   end
   return false, "approved input endpoint chest does not exist"
+end
+
+mission_api.worker_register_fluid = function(
+  worker,
+  surface,
+  force,
+  action,
+  owner_player
+)
+  local position = table_to_position(action.position)
+  local fluid = tostring(action.fluid or "")
+  local rate = tonumber(action.rate_per_minute)
+  if position == nil or fluid == "" or rate == nil or rate <= 0 then
+    return false,
+      "register_fluid requires an entity position, fluid, and positive rate"
+  end
+  if distance(worker.position, position) > WORKER_REACH_DISTANCE then
+    return false, "worker is too far from the fluid endpoint"
+  end
+  local expected_name = trim(action.entity)
+  local entities = surface.find_entities_filtered({
+    position = position,
+    radius = 0.75,
+    force = force
+  })
+  table.sort(entities, function(left, right)
+    return tostring(left.name) < tostring(right.name)
+  end)
+  for _, entity in ipairs(entities) do
+    if entity.valid and entity.unit_number ~= nil and
+      (expected_name == "" or entity.name == expected_name) then
+      local ok, endpoint_or_error, duplicate =
+        mission_api.store_fluid_endpoint(
+          entity,
+          fluid,
+          rate,
+          owner_player,
+          action.endpoint_id
+        )
+      if ok then
+        local prefix = duplicate and "confirmed" or "registered"
+        return true, prefix .. " " .. tostring(endpoint_or_error.id)
+      end
+      return false, endpoint_or_error
+    end
+  end
+  return false, "approved fluid endpoint entity does not exist"
 end
 
 mission_api.worker_register_supply = function(worker, surface, force, action)
@@ -6503,6 +8444,63 @@ mission_api.worker_fuel_train = function(
     tostring(requested) .. " " .. item
 end
 
+mission_api.make_rail_wait_condition = function(
+  condition_type,
+  inactivity_ticks,
+  item_name,
+  item_count
+)
+  local condition = {
+    type = condition_type,
+    compare_type = "and"
+  }
+  if condition_type == "inactivity" then
+    condition.ticks = inactivity_ticks
+  elseif condition_type == "item_count" then
+    condition.condition = {
+      comparator = ">=",
+      first_signal = {
+        type = "item",
+        name = item_name
+      },
+      constant = item_count
+    }
+  end
+  return condition
+end
+
+mission_api.rail_wait_condition_matches = function(
+  record,
+  expected_type,
+  inactivity_ticks,
+  expected_item,
+  expected_item_count
+)
+  expected_type = trim(expected_type)
+  if expected_type == "" then
+    return true
+  end
+  local conditions = record and record.wait_conditions or {}
+  if #conditions ~= 1 or
+    tostring(conditions[1].type or "") ~= expected_type or
+    tostring(conditions[1].compare_type or "and") ~= "and" then
+    return false
+  end
+  if expected_type == "inactivity" then
+    return tonumber(conditions[1].ticks) == tonumber(inactivity_ticks)
+  elseif expected_type == "item_count" then
+    local circuit = conditions[1].condition or {}
+    local signal = circuit.first_signal or {}
+    local comparator = tostring(circuit.comparator or "")
+    local signal_type = tostring(signal.type or "")
+    return (signal_type == "" or signal_type == "item") and
+      tostring(signal.name or "") == trim(expected_item) and
+      (comparator == ">=" or comparator == "≥") and
+      tonumber(circuit.constant) == tonumber(expected_item_count)
+  end
+  return true
+end
+
 mission_api.worker_configure_train = function(
   worker,
   surface,
@@ -6583,31 +8581,72 @@ mission_api.worker_configure_train = function(
   local state = ensure_storage()
   local previous = state.rail_services[service_id]
   if previous ~= nil and tonumber(previous.train_id) ~= tonumber(train.id) then
-    return false, "rail service ID is already bound to another train"
+    local previous_train = mission_api.train_by_id(
+      surface,
+      force,
+      previous.train_id
+    )
+    if previous_train ~= nil then
+      return false, "rail service ID is already bound to another train"
+    end
+    state.rail_services[service_id] = nil
+    state.rail_deliveries[service_id] = nil
+    previous = nil
+  end
+  local loading_wait_condition = trim(action.loading_wait_condition)
+  local unloading_wait_condition = trim(action.unloading_wait_condition)
+  if loading_wait_condition == "" and unloading_wait_condition == "" then
+    loading_wait_condition = "inactivity"
+    unloading_wait_condition = "inactivity"
+  elseif loading_wait_condition == "" or unloading_wait_condition == "" then
+    return false, "rail service requires both approved wait conditions"
+  end
+  if loading_wait_condition ~= "full" and
+    loading_wait_condition ~= "item_count" and
+    loading_wait_condition ~= "inactivity" then
+    return false, "unsupported loading wait condition"
+  end
+  if unloading_wait_condition ~= "empty" and
+    unloading_wait_condition ~= "inactivity" then
+    return false, "unsupported unloading wait condition"
   end
   local inactivity_ticks = math.max(
     60,
     math.floor(tonumber(action.inactivity_ticks) or 300)
   )
+  local loading_item_count = nil
+  if loading_wait_condition == "item_count" then
+    loading_item_count = tonumber(action.loading_item_count)
+    if loading_item_count == nil or loading_item_count < 1 or
+      loading_item_count ~= math.floor(loading_item_count) then
+      return false, "item-count loading requires a positive integer threshold"
+    end
+  end
   train.manual_mode = true
   train.schedule = {
     current = 1,
     records = {
       {
         station = loading_station,
-        wait_conditions = {{
-          type = "inactivity",
-          compare_type = "and",
-          ticks = inactivity_ticks
-        }}
+        wait_conditions = {
+          mission_api.make_rail_wait_condition(
+            loading_wait_condition,
+            inactivity_ticks,
+            material_item,
+            loading_item_count
+          )
+        }
       },
       {
         station = unloading_station,
-        wait_conditions = {{
-          type = "inactivity",
-          compare_type = "and",
-          ticks = inactivity_ticks
-        }}
+        wait_conditions = {
+          mission_api.make_rail_wait_condition(
+            unloading_wait_condition,
+            inactivity_ticks,
+            material_item,
+            loading_item_count
+          )
+        }
       }
     }
   }
@@ -6627,6 +8666,10 @@ mission_api.worker_configure_train = function(
       tonumber(action.minimum_rate_per_minute) or 0,
     loading_station = loading_station,
     unloading_station = unloading_station,
+    loading_wait_condition = loading_wait_condition,
+    loading_item_count = loading_item_count,
+    unloading_wait_condition = unloading_wait_condition,
+    inactivity_ticks = inactivity_ticks,
     expected_locomotives = expected_locomotives,
     expected_cargo_wagons = expected_cargo_wagons,
     configured_tick = game.tick,
@@ -6782,6 +8825,31 @@ local function validate_input_contracts(state, task, plan)
 end
 
 local function has_power_anchor(task, plan, surface, force)
+  for _, action in ipairs(plan.actions or {}) do
+    local payload = action.payload or action.action or action
+    local parent_position = table_to_position(payload.power_parent_position)
+    if parent_position ~= nil and
+      (payload.power_parent_action_id == nil or
+        tostring(payload.power_parent_action_id) == "") then
+      local parent_poles = surface.find_entities_filtered({
+        position = parent_position,
+        radius = 0.2,
+        force = force,
+        type = "electric-pole"
+      })
+      for _, pole in ipairs(parent_poles) do
+        if tostring(payload.power_parent_entity or "") == "" or
+          pole.name == tostring(payload.power_parent_entity) then
+          local ok_network, network_id = pcall(function()
+            return pole.electric_network_id
+          end)
+          if not ok_network or network_id ~= nil then
+            return true
+          end
+        end
+      end
+    end
+  end
   local anchor = table_to_position(task.anchor) or {x = 0, y = 0}
   local area = {{anchor.x - 160, anchor.y - 160}, {anchor.x + 160, anchor.y + 160}}
   local poles = surface.find_entities_filtered({area = area, force = force, type = "electric-pole"})
@@ -6877,7 +8945,8 @@ local function verification_diagnostics(plan, surface, force)
         if entity.status == defines.entity_status.no_power or
           entity.status == defines.entity_status.low_power then
           diagnostics.no_power = diagnostics.no_power + 1
-        elseif entity.status == defines.entity_status.no_ingredients or
+        elseif entity.status == defines.entity_status.no_fuel or
+          entity.status == defines.entity_status.no_ingredients or
           entity.status == defines.entity_status.no_input_fluid or
           entity.status == defines.entity_status.item_ingredient_shortage then
           diagnostics.starvation = diagnostics.starvation + 1
@@ -6943,7 +9012,98 @@ local function verify_structure(plan, surface, force)
               tostring(payload.belt_to_ground_type)
           )
         end
+        if (entity.type == "transport-belt" or
+          entity.type == "underground-belt") and
+          trim(payload.material_item) ~= "" then
+          local expected_item = tostring(payload.material_item)
+          local contaminated_items = {}
+          for line_index = 1, 2 do
+            local ok_line, line = pcall(function()
+              return entity.get_transport_line(line_index)
+            end)
+            if ok_line and line ~= nil and line.valid then
+              for name, count in pairs(line.get_contents() or {}) do
+                local item_name = tostring(name)
+                local item_count = tonumber(count) or 0
+                if type(count) == "table" then
+                  item_name = tostring(count.name or "")
+                  item_count = tonumber(count.count) or 0
+                end
+                if item_name ~= "" and item_name ~= expected_item and
+                  item_count > 0 then
+                  contaminated_items[item_name] =
+                    (contaminated_items[item_name] or 0) + item_count
+                end
+              end
+            end
+          end
+          if next(contaminated_items) ~= nil then
+            local observed = {}
+            for _, item_name in ipairs(sorted_keys(contaminated_items)) do
+              table.insert(
+                observed,
+                item_name .. "=" ..
+                  tostring(contaminated_items[item_name])
+              )
+            end
+            table.insert(
+              missing,
+              tostring(action.id) .. " " .. tostring(payload.entity) ..
+                "@" .. tostring(position.x) .. "," ..
+                tostring(position.y) .. " expected " .. expected_item ..
+                " carries off-contract " .. table.concat(observed, ",")
+            )
+          end
+        end
+        if entity.type == "electric-pole" and
+          payload.power_parent_position ~= nil then
+          local parent = mission_api.approved_power_parent(
+            surface,
+            force,
+            payload
+          )
+          local connected = false
+          if parent ~= nil and parent.valid then
+            pcall(function()
+              local connector = entity.get_wire_connector(
+                defines.wire_connector_id.pole_copper,
+                false
+              )
+              local parent_connector = parent.get_wire_connector(
+                defines.wire_connector_id.pole_copper,
+                false
+              )
+              connected = connector ~= nil and parent_connector ~= nil and
+                connector.is_connected_to(parent_connector)
+            end)
+          end
+          if not connected then
+            table.insert(
+              missing,
+              tostring(action.id) ..
+                " is missing its approved electric-pole connection"
+            )
+          end
+        end
         if entity.type == "inserter" then
+          if trim(payload.filter_item) ~= "" then
+            local configured = nil
+            local ok_filter = pcall(function()
+              configured = entity.get_filter(1)
+            end)
+            local configured_name = type(configured) == "table" and
+              tostring(configured.name or "") or tostring(configured or "")
+            if not ok_filter or
+              configured_name ~= tostring(payload.filter_item) or
+              entity.inserter_filter_mode ~= "whitelist" or
+              entity.use_filters ~= true then
+              table.insert(
+                missing,
+                tostring(payload.entity) ..
+                  " has an inactive or incorrect item filter"
+              )
+            end
+          end
           if entity.status == defines.entity_status.no_power or
             entity.status == defines.entity_status.low_power then
             table.insert(unpowered, tostring(payload.entity) .. " has no usable power")
@@ -7108,11 +9268,14 @@ end
 mission_api.verify_observation_contract = function(state, task, spec, surface, force)
   local domain = tostring(spec.domain or "")
   if domain ~= "resource-discovery" and domain ~= "power" and
+    domain ~= "supply-stock" and
+    domain ~= "fish-gathering" and
     domain ~= "mining-outputs" and domain ~= "smelting-outputs" and
     domain ~= "production-outputs" and domain ~= "fluid-chemistry-outputs" and
     domain ~= "sulfuric-electronics-outputs" and
     domain ~= "water-fed-assembly-outputs" and
     domain ~= "advanced-oil-components-outputs" and
+    domain ~= "uranium-processing-stock" and
     domain ~= "rocket-propellant-outputs" and
     domain ~= "rocket-construction" and
     domain ~= "science-labs" and domain ~= "research-trigger" and
@@ -7149,6 +9312,67 @@ mission_api.verify_observation_contract = function(state, task, spec, surface, f
     return "blocked", "mission observation zone bounds are invalid"
   end
   local contracts = spec.contracts or {}
+  if domain == "supply-stock" then
+    local item = trim(contracts.item)
+    local minimum_count = math.max(
+      1,
+      math.floor(tonumber(contracts.minimum_count) or 1)
+    )
+    if item == "" then
+      return "blocked", "supply-stock contract has no target item"
+    end
+    local stocked = 0
+    local chests = state.supply_chests[supply_key(force.name)] or {}
+    for _, chest in pairs(chests) do
+      if tostring(chest.surface or "") == surface.name then
+        local inventory = chest_inventory(chest)
+        if inventory ~= nil and inventory.valid then
+          stocked = stocked + inventory.get_item_count(item)
+        end
+      end
+    end
+    if stocked < minimum_count then
+      return "blocked", "registered supply has " .. tostring(stocked) .. " " ..
+        item .. " but requires " .. tostring(minimum_count)
+    end
+    return "complete", "verified registered supply stock: " .. item .. "=" ..
+      tostring(stocked) .. "/" .. tostring(minimum_count)
+  end
+  if domain == "fish-gathering" then
+    local endpoint_id = tostring(contracts.endpoint_id or "")
+    local endpoint = state.input_endpoints[endpoint_id]
+    if endpoint == nil or tostring(endpoint.item or "") ~=
+      tostring(contracts.item or "") then
+      return "blocked", "approved gathered-input endpoint is missing"
+    end
+    local position = table_to_position(contracts.position)
+    local entity_name = tostring(contracts.entity or "")
+    local chest = position and surface.find_entity(entity_name, position) or nil
+    if chest == nil or not chest.valid or chest.force.name ~= force.name or
+      tonumber(endpoint.unit_number) ~= chest.unit_number then
+      return "blocked", "approved gathered-input buffer identity changed"
+    end
+    local inventory = chest.get_inventory(defines.inventory.chest)
+    local minimum_count = math.max(
+      1,
+      math.floor(tonumber(contracts.minimum_count) or 1)
+    )
+    if inventory == nil or not inventory.valid or
+      inventory.get_item_count(tostring(contracts.item or "")) <
+        minimum_count then
+      return "blocked", "approved gathered input is absent from its buffer"
+    end
+    local remaining = mission_api.approved_entity_by_unit_number(
+      surface,
+      tonumber(contracts.gatherable_unit_number),
+      tostring(contracts.gatherable_name or ""),
+      contracts.gatherable_position
+    )
+    if remaining ~= nil and remaining.valid then
+      return "blocked", "approved gatherable still exists after committed collection"
+    end
+    return "complete", "verified gathered raw fish and registered input buffer"
+  end
   if domain == "research-trigger" then
     local technology_name = tostring(contracts.technology or "")
     local technology = force.technologies[technology_name]
@@ -7187,15 +9411,19 @@ mission_api.verify_observation_contract = function(state, task, spec, surface, f
       return "blocked", "approved rocket launch action was not committed"
     end
     local launched = tonumber(force.rockets_launched) or 0
-    if launched > baseline then
-      verification.rockets_launched = launched - baseline
-      return "complete", "verified one rocket launch after approved action"
+    local completed = math.max(0, launched - baseline)
+    local required = math.max(1, tonumber(contracts.minimum_launches) or 1)
+    verification.rockets_launched = completed
+    if completed >= required then
+      return "complete", "verified " .. tostring(completed) ..
+        " rocket launches after approved actions"
     end
     local deadline = tonumber(spec.deadline_ticks) or 21600
     if game.tick - ordered_tick >= deadline then
       return "blocked", "rocket launch was ordered but no completed launch was observed"
     end
-    return "working", "waiting for the ordered rocket launch to complete"
+    return "working", "waiting for approved rocket launches: " ..
+      tostring(completed) .. "/" .. tostring(required)
   end
   if domain == "rocket-construction" then
     local verification = task.verification_state or {}
@@ -7373,6 +9601,30 @@ mission_api.verify_observation_contract = function(state, task, spec, surface, f
           tostring(service.unloading_station or "") then
         return "blocked", "approved rail schedule changed: " .. service_id
       end
+      local loading_wait_matches =
+        mission_api.rail_wait_condition_matches(
+          records[1],
+          service.loading_wait_condition,
+          service.inactivity_ticks,
+          service.item,
+          service.loading_item_count
+        )
+      local unloading_wait_matches =
+        mission_api.rail_wait_condition_matches(
+          records[2],
+          service.unloading_wait_condition,
+          service.inactivity_ticks,
+          nil,
+          nil
+        )
+      if not loading_wait_matches or not unloading_wait_matches then
+        return "blocked", "approved rail schedule changed: " ..
+          service_id .. "; observed waits=" ..
+          helpers.table_to_json({
+            loading = records[1].wait_conditions or {},
+            unloading = records[2].wait_conditions or {}
+          })
+      end
       if train.manual_mode then
         return "blocked", "approved rail service is in manual mode: " ..
           service_id
@@ -7500,6 +9752,66 @@ mission_api.verify_observation_contract = function(state, task, spec, surface, f
     return "working", "waiting for rail service verification: " ..
       table.concat(waiting, ", ")
   end
+  if domain == "uranium-processing-stock" then
+    local verification = task.verification_state or {}
+    task.verification_state = verification
+    verification.uranium_stock_started_tick =
+      verification.uranium_stock_started_tick or game.tick
+    verification.stock_counts = verification.stock_counts or {}
+    for _, contract in ipairs(contracts.endpoints or {}) do
+      local endpoint_id = tostring(contract.endpoint_id or "")
+      local endpoint = state.input_endpoints[endpoint_id]
+      local entity = endpoint and resolve_entity(endpoint) or nil
+      local expected_position = table_to_position(contract.position)
+      if endpoint == nil or entity == nil or not entity.valid or
+        expected_position == nil or
+        tostring(endpoint.item or "") ~= tostring(contract.item or "") or
+        tonumber(endpoint.rate_per_minute) ~=
+          tonumber(contract.rate_per_minute) or
+        distance(entity.position, expected_position) > 0.1 or
+        entity.force.name ~= force.name or
+        entity.surface.name ~= surface.name then
+        return "blocked", "uranium output endpoint changed: " .. endpoint_id
+      end
+    end
+    local missing = {}
+    for item, required_amount in pairs(contracts.stock_targets or {}) do
+      local amount = 0
+      for _, buffer in ipairs(contracts.stock_buffers or {}) do
+        local position = table_to_position(buffer.position)
+        local entity = position and surface.find_entity(
+          tostring(buffer.entity or ""),
+          position
+        ) or nil
+        if entity == nil or not entity.valid or entity.force.name ~= force.name then
+          return "blocked", "approved uranium stock buffer is missing"
+        end
+        local inventory = entity.get_inventory(defines.inventory.chest)
+        if inventory == nil or not inventory.valid then
+          return "blocked", "approved uranium stock buffer is not a chest"
+        end
+        amount = amount + inventory.get_item_count(tostring(item))
+      end
+      local required = math.max(0, math.floor(tonumber(required_amount) or 0))
+      verification.stock_counts[tostring(item)] = amount
+      if amount < required then
+        table.insert(
+          missing,
+          tostring(item) .. "=" .. tostring(amount) .. "/" .. tostring(required)
+        )
+      end
+    end
+    table.sort(missing)
+    if #missing == 0 then
+      return "complete", "verified uranium isotope stock targets"
+    end
+    local elapsed =
+      game.tick - verification.uranium_stock_started_tick
+    if elapsed >= (tonumber(spec.deadline_ticks) or 21600) then
+      return "blocked", "uranium stock deadline: " .. table.concat(missing, ", ")
+    end
+    return "working", "accumulating uranium stock: " .. table.concat(missing, ", ")
+  end
   if domain == "resource-discovery" then
     local found = {}
     for _, entity in ipairs(surface.find_entities_filtered({
@@ -7556,6 +9868,24 @@ mission_api.verify_observation_contract = function(state, task, spec, surface, f
         distance(entity.position, expected_position) > 0.1 or
         entity.force.name ~= force.name or entity.surface.name ~= surface.name then
         return "blocked", "mining output endpoint changed: " .. endpoint_id
+      end
+    end
+    for item, required_rate in pairs(contracts.aggregate_rates or {}) do
+      local declared_rate = 0
+      for _, endpoint in pairs(state.input_endpoints or {}) do
+        local entity = resolve_entity(endpoint)
+        if entity ~= nil and entity.valid and
+          tostring(endpoint.item or "") == tostring(item) and
+          entity.force.name == force.name and
+          entity.surface.name == surface.name then
+          declared_rate = declared_rate +
+            math.max(0, tonumber(endpoint.rate_per_minute) or 0)
+        end
+      end
+      if declared_rate + 0.000001 < (tonumber(required_rate) or 0) then
+        return "blocked", "aggregate mining contract for " ..
+          tostring(item) .. " is " .. tostring(declared_rate) ..
+          "/min but requires " .. tostring(required_rate) .. "/min"
       end
     end
     local plan = state.plans[tostring(task.plan_id or "")]
@@ -7754,6 +10084,7 @@ mission_api.verify_observation_contract = function(state, task, spec, surface, f
   end
   if domain == "science-labs" then
     local found_items = {}
+    local science_items = contracts.science_items or {}
     for _, contract in ipairs(contracts.endpoints or {}) do
       local endpoint_id = tostring(contract.endpoint_id or "")
       local endpoint = state.input_endpoints[endpoint_id]
@@ -7769,11 +10100,16 @@ mission_api.verify_observation_contract = function(state, task, spec, surface, f
       end
       found_items[tostring(endpoint.item)] = true
     end
-    for _, item in ipairs(contracts.science_items or {}) do
+    for _, item in ipairs(science_items) do
       if not found_items[tostring(item)] then
         return "blocked", "science lab bank is missing an input for " .. tostring(item)
       end
     end
+    task.verification_state = task.verification_state or {}
+    local verification = task.verification_state
+    verification.science_delivery_started_tick =
+      verification.science_delivery_started_tick or game.tick
+    local waiting_inputs = {}
     for _, position_data in ipairs(contracts.labs or {}) do
       local position = table_to_position(position_data)
       local lab = position and surface.find_entity("lab", position) or nil
@@ -7784,8 +10120,33 @@ mission_api.verify_observation_contract = function(state, task, spec, surface, f
         lab.status == defines.entity_status.low_power then
         return "blocked", "approved science lab has no usable power"
       end
+      local inventory = lab.get_inventory(defines.inventory.lab_input)
+      for _, item in ipairs(science_items) do
+        if inventory == nil or not inventory.valid or
+          inventory.get_item_count(tostring(item)) <= 0 then
+          table.insert(
+            waiting_inputs,
+            tostring(item) .. "@" .. tostring(position.x) .. "," ..
+              tostring(position.y)
+          )
+        end
+      end
     end
-    return "complete", "verified powered science lab bank and registered inputs"
+    if #waiting_inputs > 0 then
+      local deadline_ticks = math.max(
+        600,
+        tonumber(spec.deadline_ticks) or 21600
+      )
+      if game.tick - verification.science_delivery_started_tick >=
+        deadline_ticks then
+        return "blocked", "science delivery deadline: " ..
+          table.concat(waiting_inputs, ", ")
+      end
+      return "working", "waiting for science delivery to " ..
+        tostring(#waiting_inputs) .. " lab inputs"
+    end
+    return "complete",
+      "verified powered science lab bank with delivered registered inputs"
   end
 
   local poles = surface.find_entities_filtered({
@@ -7930,13 +10291,43 @@ local function verify_task_plan(state, task, surface, force)
     end
     table.insert(rate_messages, string.format("%s %.2f/min", item, measured_rate))
   end
+  local contracts = spec.contracts or {}
+  local supply_item = trim(contracts.supply_item)
+  local minimum_supply_count = math.max(
+    0,
+    math.floor(tonumber(contracts.minimum_supply_count) or 0)
+  )
+  local supply_count = 0
+  if supply_item ~= "" and minimum_supply_count > 0 then
+    local chests = state.supply_chests[supply_key(force.name)] or {}
+    for _, chest in pairs(chests) do
+      if tostring(chest.surface or "") == surface.name then
+        local inventory = chest_inventory(chest)
+        if inventory ~= nil and inventory.valid then
+          supply_count = supply_count + inventory.get_item_count(supply_item)
+        end
+      end
+    end
+    verification.supply_item = supply_item
+    verification.supply_count = supply_count
+    verification.minimum_supply_count = minimum_supply_count
+  end
   if measured_ticks >= window_ticks and all_satisfied then
+    if supply_item ~= "" and supply_count < minimum_supply_count then
+      return "working", "stocking registered supply " .. supply_item .. " " ..
+        tostring(supply_count) .. "/" .. tostring(minimum_supply_count)
+    end
     verification.measured_rate_per_minute =
       verification.measured_rates[tostring(spec.target_item or targets[1].item)] or 0
     return "complete", "verified " .. table.concat(rate_messages, ", ") ..
       " over the latest " .. tostring(window_ticks) .. " ticks"
   end
   if elapsed_total >= deadline_ticks then
+    if all_satisfied and supply_item ~= "" and
+      supply_count < minimum_supply_count then
+      return "blocked", "registered supply deadline: " .. supply_item .. "=" ..
+        tostring(supply_count) .. "/" .. tostring(minimum_supply_count)
+    end
     local diagnostics = verification_diagnostics(plan, surface, force)
     local deficient = first_deficient or {
       item = "unknown",
@@ -7957,11 +10348,12 @@ local function verify_task_plan(state, task, surface, force)
     " over " .. tostring(measured_ticks) .. "/" .. tostring(window_ticks) .. " ticks"
 end
 
-local function pause_completed_batch_production(state, task)
+local function pause_completed_batch_production(state, task, fixture_force)
   local plan = state.plans[tostring(task.plan_id or "")]
   local spec = plan and plan.verification or {}
   local contracts = spec.contracts or {}
-  if not contracts.pause_and_release_inputs_on_complete then
+  if not contracts.pause_and_release_inputs_on_complete and
+    fixture_force ~= true then
     return true, nil
   end
   if task.batch_production_paused_tick ~= nil then
@@ -8271,6 +10663,20 @@ local function bridge_worker_step(payload)
       status = "blocked"
       message = endpoint_message
     end
+  elseif step_type == "register_fluid" then
+    local ok, endpoint_message = mission_api.worker_register_fluid(
+      worker,
+      surface,
+      force,
+      action,
+      task.owner_player or task.target_player
+    )
+    if ok then
+      message = endpoint_message
+    else
+      status = "blocked"
+      message = endpoint_message
+    end
   elseif step_type == "register_supply" then
     local ok, supply_message = mission_api.worker_register_supply(
       worker,
@@ -8385,14 +10791,18 @@ local function package_worker_summary(record, worker)
   }
 end
 
+mission_api.work_package_response_compact = false
+
 local function work_package_response(task, package, record, worker, status, message)
   return {
     ok = true,
     status = status,
     message = status ~= "blocked" and message or nil,
     error = status == "blocked" and message or nil,
-    task = task,
-    package = package,
+    task = mission_api.work_package_response_compact and
+      mission_api.runtime_task_summary(task) or task,
+    package = mission_api.work_package_response_compact and
+      mission_api.runtime_work_package_summary(package) or package,
     worker = package_worker_summary(record, worker)
   }
 end
@@ -8494,6 +10904,7 @@ local function block_work_package(task, package, record, message)
 end
 
 local function bridge_work_package_step(payload)
+  mission_api.work_package_response_compact = payload.compact == true
   local state = ensure_storage()
   local task = state.tasks[tostring(payload.task_id or "")]
   if task == nil then
@@ -8580,8 +10991,10 @@ local function bridge_work_package_step(payload)
         ok = response.ok,
         status = "complete",
         message = message,
-        task = task,
-        package = package,
+        task = mission_api.work_package_response_compact and
+          mission_api.runtime_task_summary(task) or task,
+        package = mission_api.work_package_response_compact and
+          mission_api.runtime_work_package_summary(package) or package,
         worker = package_worker_summary(record, worker)
       }
     end
@@ -8628,7 +11041,34 @@ local function bridge_work_package_step(payload)
       block_work_package(task, package, record, item_error)
       return work_package_response(task, package, record, worker, "blocked", item_error)
     end
-    local origin = worker_supply_origin(task, surface, items)
+    local worker_inventory = worker.get_main_inventory()
+    local needed_items = {}
+    for name, count in pairs(items) do
+      local remaining = math.max(
+        0,
+        (tonumber(count) or 0) - worker_inventory.get_item_count(name)
+      )
+      if remaining > 0 then
+        needed_items[name] = remaining
+      end
+    end
+    if next(needed_items) == nil then
+      package.batch_supplied = true
+      package.status = "working"
+      package.supplied_tick = game.tick
+      record.status = "working"
+      task.status = "working"
+      task.progress_note = package.id .. " completed its accumulated supply trip"
+      return work_package_response(
+        task,
+        package,
+        record,
+        worker,
+        "working",
+        task.progress_note
+      )
+    end
+    local origin = worker_supply_origin(task, surface, needed_items)
     if origin == nil then
       local message = "registered same-surface depot is missing"
       block_work_package(task, package, record, message)
@@ -8658,7 +11098,48 @@ local function bridge_work_package_step(payload)
       return work_package_response(task, package, record, worker, "working", task.progress_note)
     end
     mission_api.finish_worker_movement(record, worker, "working")
-    local ok_supply, supply_error = withdraw_from_supply(force.name, worker, items)
+    local local_available = total_supply_items(
+      force.name,
+      surface.name,
+      worker.position
+    )
+    local network = worker_logistic_network(worker, force.name)
+    local withdrawal = {}
+    for name, count in pairs(needed_items) do
+      local available_count = local_available[name] or 0
+      if network ~= nil then
+        local ok_network, network_count = pcall(function()
+          return network.get_item_count(name)
+        end)
+        if ok_network then
+          available_count = available_count + network_count
+        end
+      end
+      local take = math.min(count, available_count)
+      if take > 0 then
+        withdrawal[name] = take
+      end
+    end
+    if next(withdrawal) == nil then
+      package.status = "waiting_supply"
+      record.status = "waiting_supply"
+      task.status = "working"
+      task.progress_note = package.id ..
+        " found no required items at the selected depot"
+      return work_package_response(
+        task,
+        package,
+        record,
+        worker,
+        "working",
+        task.progress_note
+      )
+    end
+    local ok_supply, supply_error = withdraw_from_supply(
+      force.name,
+      worker,
+      withdrawal
+    )
     if not ok_supply then
       package.status = "waiting_supply"
       record.status = "waiting_supply"
@@ -8666,12 +11147,26 @@ local function bridge_work_package_step(payload)
       task.progress_note = package.id .. " is waiting for supplies: " .. tostring(supply_error)
       return work_package_response(task, package, record, worker, "working", task.progress_note)
     end
-    package.batch_supplied = true
+    local complete_manifest = true
+    for name, count in pairs(items) do
+      if worker_inventory.get_item_count(name) < count then
+        complete_manifest = false
+        break
+      end
+    end
+    package.batch_supplied = complete_manifest
     package.status = "working"
-    package.supplied_tick = game.tick
+    if complete_manifest then
+      package.supplied_tick = game.tick
+    end
     record.status = "working"
     task.status = "working"
-    task.progress_note = package.id .. " loaded supply trip " .. tostring(package.current_batch + 1)
+    task.progress_note = (
+      complete_manifest and
+      package.id .. " loaded supply trip " ..
+        tostring(package.current_batch + 1) or
+      package.id .. " loaded a partial manifest and will visit another depot"
+    )
     return work_package_response(task, package, record, worker, "working", task.progress_note)
   end
 
@@ -8710,6 +11205,13 @@ local function bridge_work_package_step(payload)
     )
   end
   local action_payload = plan_action_payload(action)
+  local action_type = tostring(action.type or "")
+  local action_entity = tostring(action_payload.entity or "")
+  local allow_belt_approach = action_type == "build" and (
+    action_entity == "transport-belt" or
+    action_entity == "underground-belt" or
+    action_entity == "splitter"
+  )
   local destination = table_to_position(action_payload.position)
   if destination == nil then
     local message = "build action " .. action_id .. " has no valid position"
@@ -8717,11 +11219,6 @@ local function bridge_work_package_step(payload)
     return work_package_response(task, package, record, worker, "blocked", message)
   end
   if distance(worker.position, destination) > WORKER_REACH_DISTANCE then
-    if record.path_status == "failed" and (record.repath_count or 0) >= 1 then
-      local message = "worker could not path to " .. action_id .. " after two attempts"
-      block_work_package(task, package, record, message)
-      return work_package_response(task, package, record, worker, "blocked", message)
-    end
     local approach_key = tostring(task.revision_hash) .. ":" .. action_id
     local approach
     if record.approach_action_key == approach_key and
@@ -8733,13 +11230,21 @@ local function bridge_work_package_step(payload)
           tonumber(record.approach_index) or 1
         ]
       )
-    else
+    end
+    if approach == nil or not mission_api.worker_position_is_stable(
+      surface,
+      force,
+      approach,
+      worker,
+      allow_belt_approach
+    ) then
       local approaches = mission_api.worker_approach_positions(
         surface,
         force,
         destination,
         worker,
-        worker_origin(task, surface)
+        worker_origin(task, surface),
+        allow_belt_approach
       )
       record.approach_action_key = approach_key
       record.approach_destinations = {}
@@ -8757,17 +11262,26 @@ local function bridge_work_package_step(payload)
       block_work_package(task, package, record, message)
       return work_package_response(task, package, record, worker, "blocked", message)
     end
-    local ok_path, path_error = set_worker_destination(record, worker, approach, task.id)
-    if not ok_path and (record.repath_count or 0) >= 1 then
-      block_work_package(task, package, record, path_error)
-      return work_package_response(task, package, record, worker, "blocked", path_error)
+    local ok_path, path_error = set_worker_destination(
+      record,
+      worker,
+      approach,
+      task.id,
+      true
+    )
+    if not ok_path then
+      local message =
+        "worker could not path to " .. action_id ..
+        " after exhausting physical approaches: " ..
+        tostring(path_error or "no physical path")
+      block_work_package(task, package, record, message)
+      return work_package_response(task, package, record, worker, "blocked", message)
     end
     task.status = "working"
     package.status = "working"
     task.progress_note = package.id .. " is walking to " .. action_id
     return work_package_response(task, package, record, worker, "working", task.progress_note)
   end
-  local action_type = tostring(action.type or "")
   local needs_standoff = false
   local build_clearance = 0
   if action_type == "build" and
@@ -8786,7 +11300,13 @@ local function bridge_work_package_step(payload)
     local stand_position
     if record.stand_action_key == stand_key and record.stand_destination ~= nil then
       stand_position = table_to_position(record.stand_destination)
-    else
+    end
+    if stand_position == nil or not mission_api.worker_position_is_stable(
+      surface,
+      force,
+      stand_position,
+      worker
+    ) then
       stand_position = mission_api.worker_stand_position(
         surface,
         force,
@@ -8803,7 +11323,7 @@ local function bridge_work_package_step(payload)
       block_work_package(task, package, record, message)
       return work_package_response(task, package, record, worker, "blocked", message)
     end
-    if distance(worker.position, stand_position) > 1.5 then
+    if distance(worker.position, stand_position) > 0.5 then
       local ok_path, path_error = set_worker_destination(
         record,
         worker,
@@ -8835,8 +11355,23 @@ local function bridge_work_package_step(payload)
     )
   elseif action_type == "set_recipe" then
     ok_action, action_message = worker_set_recipe(surface, action_payload)
+  elseif action_type == "gather_resource" then
+    ok_action, action_message = mission_api.worker_gather_resource(
+      worker,
+      surface,
+      force,
+      action_payload
+    )
   elseif action_type == "register_input" then
     ok_action, action_message = mission_api.worker_register_input(
+      worker,
+      surface,
+      force,
+      action_payload,
+      task.owner_player or task.target_player
+    )
+  elseif action_type == "register_fluid" then
+    ok_action, action_message = mission_api.worker_register_fluid(
       worker,
       surface,
       force,
@@ -8970,6 +11505,9 @@ mission_api.bridge_rail_services = function(payload)
         minimum_rate_per_minute = service.minimum_rate_per_minute,
         loading_station = service.loading_station,
         unloading_station = service.unloading_station,
+        loading_wait_condition = service.loading_wait_condition,
+        loading_item_count = service.loading_item_count,
+        unloading_wait_condition = service.unloading_wait_condition,
         expected_locomotives = service.expected_locomotives,
         expected_cargo_wagons = service.expected_cargo_wagons,
         configured_tick = service.configured_tick,
@@ -8991,6 +11529,212 @@ mission_api.bridge_rail_services = function(payload)
   return {
     ok = true,
     rail_services = page,
+    next_cursor = next_cursor
+  }
+end
+
+mission_api.bridge_catalog_profile = function(payload)
+  local state = ensure_storage()
+  local profile_hash = trim(payload.profile_hash)
+  local mission_id = trim(payload.mission_id)
+  if profile_hash == "" and mission_id ~= "" then
+    local mission = state.missions[mission_id]
+    if mission ~= nil then
+      profile_hash = trim(
+        (mission.spec or {}).catalog_profile_hash or
+        (mission.envelope or {}).catalog_profile_hash
+      )
+    end
+  end
+  local profile = state.catalog_profiles[profile_hash]
+  if profile == nil then
+    return {ok = false, error = "catalog profile not found"}
+  end
+  local entries = profile.entries or {}
+  local first, last, next_cursor = page_bounds(payload, #entries)
+  local page = {}
+  for index = first, last do
+    table.insert(page, entries[index])
+  end
+  return {
+    ok = true,
+    catalog_profile = {
+      id = profile.id,
+      source_game_version = profile.source_game_version,
+      runtime_game_version = profile.runtime_game_version,
+      difficulty = profile.difficulty,
+      manifest_hash = profile.manifest_hash,
+      item_mappings = profile.item_mappings or {},
+      technology_mappings = profile.technology_mappings or {},
+      finite_technologies = profile.finite_technologies or {},
+      excluded_prototypes = profile.excluded_prototypes or {},
+      entries = page
+    },
+    next_cursor = next_cursor
+  }
+end
+
+mission_api.bridge_catalog_status = function(payload)
+  local state = ensure_storage()
+  local mission_id = trim(payload.mission_id)
+  local mission = state.missions[mission_id]
+  if mission == nil then
+    return {ok = false, error = "mission not found"}
+  end
+  local ledger = mission.catalog_ledger or state.catalog_ledgers[mission_id]
+  if ledger == nil then
+    return {ok = false, error = "mission has no catalog ledger"}
+  end
+  local targets = ledger.targets or {}
+  local first, last, next_cursor = page_bounds(payload, #targets)
+  local page = {}
+  for index = first, last do
+    table.insert(page, targets[index])
+  end
+  local completed = ledger.completed_items or {}
+  return {
+    ok = true,
+    catalog_status = {
+      mission_id = mission_id,
+      profile_id = ledger.profile_id,
+      profile_hash = ledger.profile_hash,
+      status = ledger.status or "pending",
+      completed_count = #completed,
+      target_count = #targets,
+      completed_items = completed,
+      current_stock = ledger.current_stock or {},
+      produced_totals = ledger.produced_totals or {},
+      behavior_checks = ledger.behavior_checks or {},
+      researched_technologies =
+        ledger.researched_technologies or {},
+      launch_count = ledger.launch_count or 0,
+      final_launch_tick = ledger.final_launch_tick or 0,
+      targets = page
+    },
+    next_cursor = next_cursor
+  }
+end
+
+mission_api.bridge_architecture_quotes = function(payload)
+  local state = ensure_storage()
+  local mission_id = trim(payload.mission_id)
+  local mission = state.missions[mission_id]
+  if mission == nil then
+    return {ok = false, error = "mission not found"}
+  end
+  local quotes = mission.architecture_quotes or
+    state.architecture_quotes[mission_id] or {}
+  local first, last, next_cursor = page_bounds(payload, #quotes)
+  local page = {}
+  for index = first, last do
+    table.insert(page, quotes[index])
+  end
+  return {
+    ok = true,
+    architecture_quotes = page,
+    selected_architecture = tostring(
+      (mission.spec or {}).architecture or ""
+    ),
+    requested_architecture =
+      tostring(mission.requested_architecture or ""),
+    next_cursor = next_cursor
+  }
+end
+
+mission_api.request_architecture = function(
+  mission,
+  architecture,
+  player_index
+)
+  local allowed = {
+    auto = true,
+    ["hybrid-rail"] = true,
+    ["rail-city-block"] = true,
+    ["main-bus"] = true
+  }
+  architecture = string.lower(trim(architecture))
+  if not allowed[architecture] then
+    return false, "unknown factory architecture"
+  end
+  if mission == nil then
+    return false, "mission not found"
+  end
+  if mission.status ~= "drafted" and
+    mission.status ~= "awaiting_approval" then
+    return false, "architecture is immutable after mission approval"
+  end
+  mission.requested_architecture = architecture
+  add_event("mission_architecture_requested", {
+    mission_id = tostring(mission.id or (mission.spec or {}).id or ""),
+    architecture = architecture,
+    player_index = tonumber(player_index) or mission_api.owner(mission),
+    current_envelope_hash = mission_api.envelope_hash(mission)
+  })
+  return true, architecture
+end
+
+mission_api.bridge_select_architecture = function(payload)
+  local mission_id = trim(payload.mission_id)
+  local mission = ensure_storage().missions[mission_id]
+  local ok, result = mission_api.request_architecture(
+    mission,
+    payload.architecture,
+    payload.player_index
+  )
+  if not ok then
+    return {ok = false, error = result}
+  end
+  return {
+    ok = true,
+    status = "revision_requested",
+    architecture = result,
+    mission = mission_api.summary(mission)
+  }
+end
+
+mission_api.bridge_module_templates = function(payload)
+  local templates = {}
+  for _, template in pairs(ensure_storage().module_templates) do
+    table.insert(templates, template)
+  end
+  table.sort(templates, function(left, right)
+    return tostring(left.id or "") < tostring(right.id or "")
+  end)
+  local first, last, next_cursor = page_bounds(payload, #templates)
+  local page = {}
+  for index = first, last do
+    table.insert(page, templates[index])
+  end
+  return {
+    ok = true,
+    module_templates = page,
+    next_cursor = next_cursor
+  }
+end
+
+mission_api.bridge_rail_networks = function(payload)
+  local networks = {}
+  for _, network in pairs(ensure_storage().rail_networks) do
+    if (trim(payload.force) == "" or
+        tostring(network.force or "") == trim(payload.force)) and
+      (trim(payload.surface) == "" or
+        tostring(network.surface or "") == trim(payload.surface)) and
+      (trim(payload.mission_id) == "" or
+        tostring(network.mission_id or "") == trim(payload.mission_id)) then
+      table.insert(networks, network)
+    end
+  end
+  table.sort(networks, function(left, right)
+    return tostring(left.id or "") < tostring(right.id or "")
+  end)
+  local first, last, next_cursor = page_bounds(payload, #networks)
+  local page = {}
+  for index = first, last do
+    table.insert(page, networks[index])
+  end
+  return {
+    ok = true,
+    rail_networks = page,
     next_cursor = next_cursor
   }
 end
@@ -9021,7 +11765,13 @@ local function handle_bridge(command)
   local cacheable = idempotency_key ~= "" and action ~= "worker_step" and
     action ~= "work_package_step" and action ~= "inputs" and
     action ~= "fluid_inputs" and action ~= "site_context" and
+    action ~= "world_profile" and action ~= "world_survey" and
+    action ~= "survey_sectors" and action ~= "resource_patches" and
+    action ~= "bootstrap_state" and
     action ~= "rail_services" and
+    action ~= "catalog_profile" and action ~= "catalog_status" and
+    action ~= "architecture_quotes" and
+    action ~= "module_templates" and action ~= "rail_networks" and
     action ~= "poll" and action ~= "snapshot" and action ~= "observe" and
     action ~= "catalog" and action ~= "technologies" and action ~= "capabilities" and
     action ~= "missions" and action ~= "plans" and action ~= "tasks" and
@@ -9067,8 +11817,32 @@ local function handle_bridge(command)
     response = bridge_fluid_inputs(payload)
   elseif action == "site_context" then
     response = bridge_site_context(payload)
+  elseif action == "world_profile" then
+    response = mission_api.bridge_world_profile(payload)
+  elseif action == "world_survey" then
+    response = mission_api.bridge_world_survey(payload)
+  elseif action == "survey_sectors" then
+    response = mission_api.bridge_survey_sectors(payload)
+  elseif action == "resource_patches" then
+    response = mission_api.bridge_resource_patches(payload)
+  elseif action == "begin_bootstrap" then
+    response = mission_api.bridge_begin_bootstrap(payload)
+  elseif action == "bootstrap_state" then
+    response = mission_api.bridge_bootstrap_state(payload)
   elseif action == "rail_services" then
     response = mission_api.bridge_rail_services(payload)
+  elseif action == "catalog_profile" then
+    response = mission_api.bridge_catalog_profile(payload)
+  elseif action == "catalog_status" then
+    response = mission_api.bridge_catalog_status(payload)
+  elseif action == "architecture_quotes" then
+    response = mission_api.bridge_architecture_quotes(payload)
+  elseif action == "select_architecture" then
+    response = mission_api.bridge_select_architecture(payload)
+  elseif action == "module_templates" then
+    response = mission_api.bridge_module_templates(payload)
+  elseif action == "rail_networks" then
+    response = mission_api.bridge_rail_networks(payload)
   elseif action == "propose" then
     response = bridge_propose(payload)
   elseif action == "stage_plan" then
@@ -9100,7 +11874,39 @@ local function handle_bridge(command)
   elseif action == "worker_step" then
     response = bridge_worker_step(payload)
   elseif action == "work_package_step" then
-    response = bridge_work_package_step(payload)
+    local maximum_actions = math.max(
+      1,
+      math.min(32, math.floor(tonumber(payload.max_actions) or 1))
+    )
+    local committed_actions = 0
+    for _ = 1, maximum_actions do
+      local burst_task = ensure_storage().tasks[tostring(payload.task_id or "")]
+      local burst_package = burst_task and find_work_package(
+        burst_task,
+        tostring(payload.package_id or "")
+      ) or nil
+      local before_batch = burst_package and
+        (tonumber(burst_package.current_batch) or 0) or -1
+      local before_action = burst_package and
+        (tonumber(burst_package.current_action) or 0) or -1
+      response = bridge_work_package_step(payload)
+      if not response.ok then
+        break
+      end
+      burst_task = ensure_storage().tasks[tostring(payload.task_id or "")]
+      burst_package = burst_task and find_work_package(
+        burst_task,
+        tostring(payload.package_id or "")
+      ) or nil
+      local committed = burst_package ~= nil and
+        (tonumber(burst_package.current_batch) or 0) == before_batch and
+        (tonumber(burst_package.current_action) or 0) == before_action + 1
+      if not committed then
+        break
+      end
+      committed_actions = committed_actions + 1
+    end
+    response.burst_committed = committed_actions
   elseif action == "say" then
     response = bridge_say(payload)
   elseif action == "publish_alert" then
@@ -9361,6 +12167,40 @@ mission_api.add_tab = function(pane, player)
       objective.style.single_line = false
       objective.style.maximal_width = 500
 
+      local architecture = tostring(spec.architecture or "auto")
+      content.add({
+        type = "label",
+        caption = "Architecture: " .. architecture ..
+          (trim(mission.requested_architecture) ~= "" and
+            " (revision requested: " ..
+              tostring(mission.requested_architecture) .. ")" or "")
+      })
+      for _, quote in ipairs(mission.architecture_quotes or {}) do
+        local quote_label = content.add({
+          type = "label",
+          caption = " - " .. tostring(quote.architecture or "") ..
+            ": " .. (quote.feasible and "feasible" or "blocked") ..
+            ", transport " .. tostring(quote.transport_cost or 0) ..
+            ", footprint " .. tostring(quote.footprint_tiles or 0) ..
+            ", materials " .. tostring(quote.material_cost or 0) ..
+            ", expansion " .. tostring(quote.expansion_headroom or 0)
+        })
+        quote_label.style.single_line = false
+        quote_label.style.maximal_width = 500
+      end
+      if mission.catalog_ledger ~= nil then
+        local ledger = mission.catalog_ledger
+        content.add({
+          type = "label",
+          caption = "Catalog: " ..
+            tostring(#(ledger.completed_items or {})) .. "/" ..
+            tostring(#(ledger.targets or {})) .. " items; " ..
+            tostring(#(ledger.researched_technologies or {})) ..
+            " technologies; " ..
+            tostring(ledger.launch_count or 0) .. " launches"
+        })
+      end
+
       local materials = {}
       for item, budget in pairs(envelope.material_budget or {}) do
         table.insert(
@@ -9410,6 +12250,35 @@ mission_api.add_tab = function(pane, player)
       end
       local controls = content.add({type = "flow", direction = "horizontal"})
       if mission.status == "drafted" or mission.status == "awaiting_approval" then
+        local architecture_items = {
+          "Auto",
+          "Hybrid rail",
+          "Rail city block",
+          "Main bus"
+        }
+        local selected_by_name = {
+          auto = 1,
+          ["hybrid-rail"] = 2,
+          ["rail-city-block"] = 3,
+          ["main-bus"] = 4
+        }
+        local architecture_select = controls.add({
+          type = "drop-down",
+          name = mission_api.GUI_ARCHITECTURE_PREFIX .. mission_id,
+          items = architecture_items,
+          selected_index = selected_by_name[
+            trim(mission.requested_architecture) ~= "" and
+              mission.requested_architecture or architecture
+          ] or 1,
+          tooltip = "Choose the architecture for a revised mission envelope"
+        })
+        architecture_select.style.width = 150
+        controls.add({
+          type = "button",
+          name = mission_api.GUI_ARCHITECTURE_APPLY_PREFIX .. mission_id,
+          caption = "Select",
+          tooltip = "Request a new immutable mission revision using this architecture"
+        })
         controls.add({
           type = "button",
           name = "fc_mission_approve__" .. mission_id,
@@ -9638,6 +12507,42 @@ local function handle_gui_click(event)
     if plan ~= nil then
       render_plan_preview(plan)
     end
+  elseif starts_with(
+    element.name,
+    mission_api.GUI_ARCHITECTURE_APPLY_PREFIX
+  ) then
+    local mission_id = element.name:sub(
+      #mission_api.GUI_ARCHITECTURE_APPLY_PREFIX + 1
+    )
+    local frame = player.gui.screen[GUI_FRAME]
+    local selector = frame and find_gui_element(
+      frame,
+      mission_api.GUI_ARCHITECTURE_PREFIX .. mission_id
+    ) or nil
+    local architectures = {
+      "auto",
+      "hybrid-rail",
+      "rail-city-block",
+      "main-bus"
+    }
+    local architecture = architectures[
+      selector and selector.selected_index or 1
+    ]
+    local mission = mission_api.owned_mission(player, mission_id, true)
+    local ok, result = mission_api.request_architecture(
+      mission,
+      architecture,
+      player.index
+    )
+    if ok then
+      print_to_player(
+        player,
+        "Requested " .. result .. " architecture revision."
+      )
+    else
+      print_to_player(player, tostring(result))
+    end
+    refresh_companion_gui(player)
   elseif starts_with(element.name, "fc_mission_approve__") then
     mission_api.approve(
       player,
@@ -9674,7 +12579,7 @@ local function register_command(name, help, handler)
 end
 
 local function register_commands()
-  register_command(COMMAND_NAME, "Factorio Companion. Usage: /fc, /fc <message>, /fc missions, /fc mission approve|cancel|status <id>, /fc plans, /fc tasks, /fc approve <id>, /fc preview <plan-id>, /fc cancel <task-id>, /fc persona <style>, /fc input add|remove|list, /fc fluid add|remove|list, /fc supply add|remove|list, /fc worker status", handle_fc)
+  register_command(COMMAND_NAME, "Factorio Companion. Usage: /fc, /fc <message>, /fc missions, /fc mission approve|cancel|status <id>, /fc mission architecture <auto|hybrid-rail|rail-city-block|main-bus> [id], /fc mission catalog [id], /fc plans, /fc tasks, /fc approve <id>, /fc preview <plan-id>, /fc cancel <task-id>, /fc persona <style>, /fc input add|remove|list, /fc fluid add|remove|list, /fc supply add|remove|list, /fc worker status", handle_fc)
   register_command(BRIDGE_COMMAND_NAME, "Private Factorio Companion RCON bridge.", handle_bridge)
 end
 
@@ -9695,18 +12600,40 @@ local function tick_worker_movement()
         local movement_reach =
           running_speed * speed_multiplier + 0.25
         if distance(entity.position, destination) <=
-          math.max(1.5, movement_reach) then
+          math.max(
+            0.2,
+            running_speed * speed_multiplier * 1.1
+          ) then
           mission_api.finish_worker_movement(record, entity)
         else
           if record.path_status == "pending" then
-            entity.walking_state = {walking = false, direction = defines.direction.north}
-            if game.tick - (record.path_requested_tick or game.tick) >= 300 then
-              if (record.repath_count or 0) < 1 then
-                record.repath_count = (record.repath_count or 0) + 1
-                local retry_destination = worker_retry_destination(record, destination)
+            entity.walking_state = {
+              walking = true,
+              direction = direction_toward(entity.position, destination)
+            }
+            local pending_timeout_ticks = math.max(
+              300,
+              math.floor(300 * math.max(1, tonumber(game.speed) or 1))
+            )
+            if game.tick - (record.path_requested_tick or game.tick) >=
+              pending_timeout_ticks then
+              local retry_destination = destination
+              local changed_approach = false
+              if record.path_uses_approach_alternates then
+                retry_destination, changed_approach =
+                  worker_retry_destination(record, destination)
+              end
+              if changed_approach then
                 record.destination = position_to_table(retry_destination)
                 request_worker_path(record, entity, retry_destination)
+              elseif (record.repath_count or 0) < 1 then
+                record.repath_count = (record.repath_count or 0) + 1
+                request_worker_path(record, entity, destination)
               else
+                entity.walking_state = {
+                  walking = false,
+                  direction = defines.direction.north
+                }
                 record.path_status = "failed"
                 record.status = "blocked"
                 record.blocker = "path request timed out twice"
@@ -9744,7 +12671,16 @@ local function tick_worker_movement()
               record.last_waypoint_distance = waypoint_distance
               record.last_progress_tick = game.tick
             elseif game.tick - (record.last_progress_tick or game.tick) >= 300 then
-              if (record.repath_count or 0) < 1 then
+              local retry_destination = destination
+              local changed_approach = false
+              if record.path_uses_approach_alternates then
+                retry_destination, changed_approach =
+                  worker_retry_destination(record, destination)
+              end
+              if changed_approach then
+                record.destination = position_to_table(retry_destination)
+                request_worker_path(record, entity, retry_destination)
+              elseif (record.repath_count or 0) < 1 then
                 record.repath_count = (record.repath_count or 0) + 1
                 request_worker_path(record, entity, destination)
               else
@@ -9782,6 +12718,13 @@ local function handle_path_request_finished(event)
   if event.path == nil then
     record.path_status = "failed"
     record.path_error = event.try_again_later and "pathfinder asked to retry later" or "no physical path found"
+    local entity = resolve_entity(record, "character")
+    if entity ~= nil and entity.valid then
+      entity.walking_state = {
+        walking = false,
+        direction = defines.direction.north
+      }
+    end
     return
   end
   local path = {}
@@ -9803,6 +12746,13 @@ end
 
 mission_api.test_helper_enabled = function()
   return script.active_mods["factorio-companion-test-helper"] ~= nil
+end
+
+mission_api.fixture_mutation_enabled = function()
+  return mission_api.test_helper_enabled() and
+    script.active_mods[
+      "factorio-companion-fresh-test-marker"
+    ] == nil
 end
 
 mission_api.test_approve_plan = function(plan_id)
@@ -10011,6 +12961,7 @@ mission_api.test_fixture_report = function(task_id)
   local duplicate_entities = 0
   local committed_by_worker = {}
   local rocket_silos = {}
+  local production_machines = {}
   for _, action in ipairs(plan.actions or {}) do
     local key = tostring(task.revision_hash) .. ":" .. tostring(action.id)
     local executed = state.executed_actions[key]
@@ -10064,6 +13015,39 @@ mission_api.test_fixture_report = function(task_id)
           status = silo.status
         })
       end
+      if payload.recipe ~= nil and entities[1] ~= nil and
+        #production_machines < 128 then
+        local machine = entities[1]
+        local ok_recipe, recipe = pcall(function()
+          return machine.get_recipe()
+        end)
+        local inventories = {}
+        for name, inventory_index in pairs({
+          source = defines.inventory.furnace_source,
+          result = defines.inventory.furnace_result,
+          fuel = defines.inventory.fuel
+        }) do
+          local ok_inventory, inventory = pcall(function()
+            return machine.get_inventory(inventory_index)
+          end)
+          inventories[name] = (
+            ok_inventory and inventory and inventory.valid
+          ) and inventory.get_contents() or {}
+        end
+        table.insert(production_machines, {
+          name = machine.name,
+          unit_number = machine.unit_number,
+          position = position_to_table(machine.position),
+          approved_recipe = payload.recipe,
+          recipe = ok_recipe and recipe and recipe.name or nil,
+          status = machine.status,
+          active = machine.active,
+          energy = tonumber(machine.energy) or 0,
+          crafting_progress = tonumber(machine.crafting_progress) or 0,
+          products_finished = tonumber(machine.products_finished) or 0,
+          inventories = inventories
+        })
+      end
     end
   end
   local statistics = force.get_item_production_statistics(surface)
@@ -10071,6 +13055,8 @@ mission_api.test_fixture_report = function(task_id)
   for _, item in ipairs({
     "automation-science-pack",
     "logistic-science-pack",
+    "iron-plate",
+    "copper-plate",
     "iron-gear-wheel",
     "copper-cable",
     "electronic-circuit",
@@ -10128,6 +13114,7 @@ mission_api.test_fixture_report = function(task_id)
       (task.verification_state or {}).rail_services or {},
     rail_services = rail_services,
     rocket_silos = rocket_silos,
+    production_machines = production_machines,
     workers = worker_summaries(),
     supplies = supply_summaries(),
     reservation = task.reservation_id and state.reservations[task.reservation_id] or nil
@@ -10148,7 +13135,16 @@ end
 
 mission_api.test_fixture_mutate = function(spec)
   if not mission_api.test_helper_enabled() then
-    return {ok = false, error = "fixture mutation is disabled without the test-helper mod"}
+    return {
+      ok = false,
+      error = "fixture mutation is disabled without the test-helper mod"
+    }
+  end
+  if not mission_api.fixture_mutation_enabled() then
+    return {
+      ok = false,
+      error = "fixture mutation is disabled in fresh-world mode"
+    }
   end
   spec = spec or {}
   local state = ensure_storage()
@@ -10218,8 +13214,10 @@ mission_api.test_fixture_mutate = function(spec)
         removed = removed + 1
       end
     end
-    state.input_endpoints = {}
-    state.input_rate_allocations = {}
+    if spec.preserve_inputs ~= true then
+      state.input_endpoints = {}
+      state.input_rate_allocations = {}
+    end
     local tiles = {}
     for x = minimum_x, maximum_x do
       for y = minimum_y, maximum_y do
@@ -10243,7 +13241,8 @@ mission_api.test_fixture_mutate = function(spec)
       removed = removed,
       tiles = tile_count,
       game_speed = game.speed,
-      peaceful = peaceful
+      peaceful = peaceful,
+      preserved_inputs = spec.preserve_inputs == true
     }
   end
 
@@ -10270,6 +13269,60 @@ mission_api.test_fixture_mutate = function(spec)
     end
     surface.set_tiles(tiles, true, false, false, false)
     return {ok = true, tiles = count}
+  end
+
+  if action == "create_fish" then
+    local surface = get_surface(tostring(spec.surface or "nauvis"))
+    local positions = spec.positions or {}
+    local prototype = prototypes.entity["fish"]
+    if prototype == nil or prototype.type ~= "fish" then
+      return {ok = false, error = "fixture fish prototype is unavailable"}
+    end
+    if type(positions) ~= "table" or #positions == 0 or #positions > 64 then
+      return {
+        ok = false,
+        error = "create_fish requires between 1 and 64 positions"
+      }
+    end
+    local created = {}
+    for _, position_data in ipairs(positions) do
+      local position = table_to_position(position_data)
+      if position == nil then
+        return {ok = false, error = "create_fish contains an invalid position"}
+      end
+      local fish = surface.create_entity({
+        name = "fish",
+        position = position
+      })
+      if fish == nil or not fish.valid then
+        local tile = surface.get_tile(position)
+        local can_place = surface.can_place_entity({
+          name = "fish",
+          position = position
+        })
+        return {
+          ok = false,
+          error = "fixture could not create fish at " ..
+            tostring(position.x) .. "," .. tostring(position.y) ..
+            " on " .. tostring(tile and tile.name or "unknown") ..
+            " (can_place=" .. tostring(can_place) .. ")"
+        }
+      end
+      pcall(function()
+        fish.active = false
+      end)
+      table.insert(created, {
+        id = string.format(
+          "%s:%.3f:%.3f",
+          fish.name,
+          fish.position.x,
+          fish.position.y
+        ),
+        unit_number = fish.unit_number,
+        position = position_to_table(fish.position)
+      })
+    end
+    return {ok = true, fish = created}
   end
 
   if action == "research_technologies" then
@@ -10424,6 +13477,169 @@ mission_api.test_fixture_mutate = function(spec)
       table.insert(created, position_to_table(resource.position))
     end
     return {ok = true, name = resource_name, positions = created}
+  end
+
+  if action == "create_powered_depot" then
+    local surface = get_surface(tostring(spec.surface or "nauvis"))
+    local force = get_force(tostring(spec.force or "player"))
+    local position = table_to_position(spec.position)
+    if position == nil then
+      return {ok = false, error = "create_powered_depot requires a position"}
+    end
+    local inserted = {}
+    local depots = {}
+    local item_names = sorted_keys(spec.supplies or {})
+    if #item_names > 128 then
+      return {ok = false, error = "powered depot accepts at most 128 item kinds"}
+    end
+    local key = supply_key(force.name)
+    state.supply_chests[key] = state.supply_chests[key] or {}
+    local primary_chest = nil
+    for item_index, item in ipairs(item_names) do
+      local count = (spec.supplies or {})[item]
+      local chest_position = {
+        x = position.x + ((item_index - 1) % 8) * 2,
+        y = position.y + math.floor((item_index - 1) / 8) * 2
+      }
+      local chest = surface.find_entity("steel-chest", chest_position)
+      if chest == nil then
+        chest = surface.create_entity({
+          name = "steel-chest",
+          position = chest_position,
+          force = force,
+          raise_built = false
+        })
+      end
+      if chest == nil or not chest.valid then
+        return {ok = false, error = "fixture could not create powered depot chest"}
+      end
+      if prototypes.item[tostring(item)] == nil then
+        return {
+          ok = false,
+          error = "unknown powered depot item " .. tostring(item)
+        }
+      end
+      local inventory = chest.get_inventory(defines.inventory.chest)
+      local amount = inventory.insert({
+        name = tostring(item),
+        count = math.max(0, math.floor(tonumber(count) or 0))
+      })
+      inserted[tostring(item)] = amount
+      state.supply_chests[key][tostring(chest.unit_number)] = {
+        unit_number = chest.unit_number,
+        surface = surface.name,
+        position = position_to_table(chest.position),
+        name = chest.name,
+        force = force.name
+      }
+      primary_chest = primary_chest or chest
+      table.insert(depots, {
+        unit_number = chest.unit_number,
+        position = position_to_table(chest.position),
+        item = tostring(item),
+        inserted = amount
+      })
+    end
+    if primary_chest == nil then
+      return {ok = false, error = "powered depot requires starter supplies"}
+    end
+    local source_position = {x = position.x - 6, y = position.y}
+    local source = surface.find_entity(
+      "electric-energy-interface",
+      source_position
+    )
+    if source == nil then
+      source = surface.create_entity({
+        name = "electric-energy-interface",
+        position = source_position,
+        force = force,
+        raise_built = false
+      })
+    end
+    if source ~= nil and source.valid then
+      source.power_production = 100000000
+      source.electric_buffer_size = 100000000
+    end
+    local pole_position = {x = position.x - 3, y = position.y}
+    local pole = surface.find_entity("medium-electric-pole", pole_position)
+    if pole == nil then
+      pole = surface.create_entity({
+        name = "medium-electric-pole",
+        position = pole_position,
+        force = force,
+        raise_built = false
+      })
+    end
+    return {
+      ok = true,
+      depot = {
+        unit_number = primary_chest.unit_number,
+        position = position_to_table(primary_chest.position),
+        inserted = inserted
+      },
+      depots = depots,
+      power_source = source ~= nil and source.valid,
+      power_pole = pole and pole.valid and {
+        unit_number = pole.unit_number,
+        position = position_to_table(pole.position)
+      } or nil
+    }
+  end
+
+  if action == "create_power_poles" then
+    local surface = get_surface(tostring(spec.surface or "nauvis"))
+    local force = get_force(tostring(spec.force or "player"))
+    local entity_name = tostring(spec.entity or "medium-electric-pole")
+    local prototype = prototypes.entity[entity_name]
+    local positions = spec.positions or {}
+    if prototype == nil or prototype.type ~= "electric-pole" then
+      return {
+        ok = false,
+        error = "create_power_poles requires an electric-pole prototype"
+      }
+    end
+    if type(positions) ~= "table" or #positions == 0 or #positions > 64 then
+      return {
+        ok = false,
+        error = "create_power_poles requires between 1 and 64 positions"
+      }
+    end
+    local created = {}
+    for _, position_data in ipairs(positions) do
+      local position = table_to_position(position_data)
+      if position == nil then
+        return {
+          ok = false,
+          error = "create_power_poles contains an invalid position"
+        }
+      end
+      local pole = surface.find_entity(entity_name, position)
+      if pole == nil then
+        pole = surface.create_entity({
+          name = entity_name,
+          position = position,
+          force = force,
+          raise_built = false
+        })
+      end
+      if pole == nil or not pole.valid or pole.force.name ~= force.name then
+        return {
+          ok = false,
+          error = "fixture could not create " .. entity_name .. " at " ..
+            tostring(position.x) .. "," .. tostring(position.y)
+        }
+      end
+      table.insert(created, {
+        unit_number = pole.unit_number,
+        position = position_to_table(pole.position),
+        electric_network_id = mission_api.safe_property(
+          pole,
+          "electric_network_id",
+          nil
+        )
+      })
+    end
+    return {ok = true, poles = created}
   end
 
   if action == "create_input" then
@@ -10615,6 +13831,2226 @@ mission_api.test_fixture_mutate = function(spec)
       },
       power_source = source ~= nil and source.valid,
       power_poles = poles
+    }
+  end
+
+  if action == "repair_stale_worker_path" then
+    if task == nil then
+      return {ok = false, error = "task not found"}
+    end
+    local blocker = tostring(task.blocker or "")
+    if not blocker:find("could not path", 1, true) and
+      not blocker:find("path request", 1, true) and
+      not blocker:find("remained stuck", 1, true) then
+      return {
+        ok = false,
+        error = "task is not blocked by a stale worker path"
+      }
+    end
+    local step_index = tonumber(task.current_step or 0) + 1
+    local step = task.steps and task.steps[step_index] or nil
+    if step == nil or tostring(step.type or "") ~= "execute_packages" then
+      return {
+        ok = false,
+        error = "stale path task is not on its package-execution step"
+      }
+    end
+    local blocked_packages = {}
+    local blocked_workers = {}
+    for _, package in ipairs(task.work_packages or {}) do
+      if package.status == "blocked" then
+        table.insert(blocked_packages, package)
+      end
+      local worker_id = tostring(package.assigned_worker or "")
+      local record = state.workers[worker_id]
+      if record ~= nil and record.status == "blocked" then
+        table.insert(blocked_workers, {
+          id = worker_id,
+          record = record
+        })
+      end
+    end
+    if #blocked_packages == 0 or #blocked_workers == 0 then
+      return {
+        ok = false,
+        error = "stale path task has no blocked package worker"
+      }
+    end
+    local repaired_packages = {}
+    local repaired_workers = {}
+    for _, package in ipairs(blocked_packages) do
+      package.status = "working"
+      package.blocker = nil
+      table.insert(repaired_packages, tostring(package.id or ""))
+    end
+    for _, blocked in ipairs(blocked_workers) do
+      local worker_id = blocked.id
+      local record = blocked.record
+      if record.path_request_id ~= nil then
+        state.path_requests[record.path_request_id] = nil
+      end
+      local worker = resolve_entity(record, "character")
+      if worker ~= nil and worker.valid then
+        worker.walking_state = {
+          walking = false,
+          direction = defines.direction.north
+        }
+      end
+      record.path_request_id = nil
+      record.path_requested_tick = nil
+      record.path_status = "complete"
+      record.path_error = nil
+      record.path = {}
+      record.path_index = 1
+      record.destination = nil
+      record.repath_count = 0
+      record.last_waypoint = nil
+      record.last_waypoint_distance = nil
+      record.approach_action_key = nil
+      record.approach_destinations = nil
+      record.approach_index = nil
+      record.path_uses_approach_alternates = false
+      record.status = "working"
+      record.blocker = nil
+      table.insert(repaired_workers, worker_id)
+    end
+    step.status = "working"
+    step.blocker = ""
+    task.status = "working"
+    task.blocker = ""
+    task.progress_note = "fixture reset stale asynchronous path request"
+    local plan = state.plans[tostring(task.plan_id or "")]
+    if plan ~= nil then
+      plan.status = "working"
+    end
+    local mission = state.missions[tostring(task.mission_id or "")]
+    local stage = mission and mission_api.stage_by_id(
+      mission,
+      tostring(task.mission_stage_id or "")
+    ) or nil
+    if stage ~= nil then
+      stage.status = "executing"
+      stage.blockers = {}
+      mission.current_stage_id = stage.id
+      mission.status = "active"
+      mission.blocker = ""
+    end
+    return {
+      ok = true,
+      repaired_packages = repaired_packages,
+      repaired_workers = repaired_workers,
+      retry_tick = game.tick
+    }
+  end
+
+  if action == "repair_sealed_worker_access" then
+    if task == nil then
+      return {ok = false, error = "task not found"}
+    end
+    local blocker = tostring(task.blocker or "")
+    if not blocker:find("could not path", 1, true) and
+      not blocker:find("no physical approach", 1, true) then
+      return {
+        ok = false,
+        error = "task is not blocked by sealed worker access"
+      }
+    end
+    local step_index = tonumber(task.current_step or 0) + 1
+    local step = task.steps and task.steps[step_index] or nil
+    if step == nil or tostring(step.type or "") ~= "execute_packages" then
+      return {
+        ok = false,
+        error = "sealed-access task is not on its package-execution step"
+      }
+    end
+    local blocked_package = nil
+    local blocked_record = nil
+    local blocked_worker = nil
+    for _, package in ipairs(task.work_packages or {}) do
+      local worker_id = tostring(package.assigned_worker or "")
+      local record = state.workers[worker_id]
+      local worker = record and resolve_entity(record, "character") or nil
+      if package.status == "blocked" and
+        record ~= nil and record.status == "blocked" and
+        worker ~= nil and worker.valid then
+        if blocked_package ~= nil then
+          return {
+            ok = false,
+            error = "sealed-access repair requires exactly one blocked package worker"
+          }
+        end
+        blocked_package = package
+        blocked_record = record
+        blocked_worker = worker
+      end
+    end
+    if blocked_package == nil then
+      return {
+        ok = false,
+        error = "sealed-access task has no blocked package worker"
+      }
+    end
+    local plan = state.plans[tostring(task.plan_id or "")]
+    if plan == nil then
+      return {ok = false, error = "plan not found"}
+    end
+    local batches = blocked_package.supply_batches or {}
+    if #batches == 0 then
+      batches = {blocked_package.action_ids or {}}
+    end
+    local batch = batches[(tonumber(blocked_package.current_batch) or 0) + 1]
+    local action_id = batch and batch[
+      (tonumber(blocked_package.current_action) or 0) + 1
+    ] or nil
+    local planned = action_id and planned_action_map(plan)[tostring(action_id)] or nil
+    local payload = planned and plan_action_payload(planned) or {}
+    local destination = table_to_position(payload.position)
+    if destination == nil then
+      return {
+        ok = false,
+        error = "blocked package has no current positioned action"
+      }
+    end
+    local surface = get_surface(task.surface)
+    local force = get_force(task.force)
+    local approaches = mission_api.worker_approach_positions(
+      surface,
+      force,
+      destination,
+      blocked_worker,
+      worker_origin(task, surface),
+      tostring(planned.type or "") == "build" and (
+        tostring(payload.entity or "") == "transport-belt" or
+        tostring(payload.entity or "") == "underground-belt" or
+        tostring(payload.entity or "") == "splitter"
+      )
+    )
+    local approach = approaches[1]
+    if approach == nil then
+      return {
+        ok = false,
+        error = "blocked action has no stable fixture relocation position"
+      }
+    end
+    local from = position_to_table(blocked_worker.position)
+    if not blocked_worker.teleport(approach, surface) then
+      return {
+        ok = false,
+        error = "fixture could not relocate the blocked worker"
+      }
+    end
+    if blocked_record.path_request_id ~= nil then
+      state.path_requests[blocked_record.path_request_id] = nil
+    end
+    blocked_worker.walking_state = {
+      walking = false,
+      direction = defines.direction.north
+    }
+    blocked_record.path_request_id = nil
+    blocked_record.path_requested_tick = nil
+    blocked_record.path_status = "complete"
+    blocked_record.path_error = nil
+    blocked_record.path = {}
+    blocked_record.path_index = 1
+    blocked_record.destination = nil
+    blocked_record.repath_count = 0
+    blocked_record.last_waypoint = nil
+    blocked_record.last_waypoint_distance = nil
+    blocked_record.approach_action_key = nil
+    blocked_record.approach_destinations = nil
+    blocked_record.approach_index = nil
+    blocked_record.path_uses_approach_alternates = false
+    blocked_record.status = "working"
+    blocked_record.blocker = nil
+    blocked_package.status = "working"
+    blocked_package.blocker = nil
+    step.status = "working"
+    step.blocker = ""
+    task.status = "working"
+    task.blocker = ""
+    task.progress_note = "fixture relocated worker across obsolete sealed infrastructure"
+    plan.status = "working"
+    local mission = state.missions[tostring(task.mission_id or "")]
+    local stage = mission and mission_api.stage_by_id(
+      mission,
+      tostring(task.mission_stage_id or "")
+    ) or nil
+    if stage ~= nil then
+      stage.status = "executing"
+      stage.blockers = {}
+      mission.current_stage_id = stage.id
+      mission.status = "active"
+      mission.blocker = ""
+    end
+    return {
+      ok = true,
+      worker_id = tostring(blocked_package.assigned_worker or ""),
+      action_id = tostring(action_id),
+      from = from,
+      destination = position_to_table(approach),
+      tick = game.tick
+    }
+  end
+
+  if action == "repair_stale_rail_service_binding" then
+    if task == nil then
+      return {ok = false, error = "task not found"}
+    end
+    if tostring(task.blocker or "") ~=
+      "rail service ID is already bound to another train" then
+      return {
+        ok = false,
+        error = "task is not blocked by a stale rail service binding"
+      }
+    end
+    local surface = get_surface(task.surface)
+    local force = get_force(task.force)
+    local cleared = {}
+    for service_id, service in pairs(state.rail_services or {}) do
+      if tostring(service.task_id or "") == tostring(task.id or "") and
+        tostring(service.revision_hash or "") ~=
+          tostring(task.revision_hash or "") and
+        mission_api.train_by_id(surface, force, service.train_id) == nil then
+        state.rail_services[service_id] = nil
+        state.rail_deliveries[service_id] = nil
+        table.insert(cleared, tostring(service_id))
+      end
+    end
+    table.sort(cleared)
+    if #cleared == 0 then
+      return {
+        ok = false,
+        error = "blocked task has no missing stale rail service train"
+      }
+    end
+    local resumed_packages = {}
+    for _, package in ipairs(task.work_packages or {}) do
+      if tostring(package.blocker or "") ==
+        "rail service ID is already bound to another train" then
+        package.status = "working"
+        package.blocker = nil
+        table.insert(resumed_packages, tostring(package.id or ""))
+        local worker_id = tostring(package.assigned_worker or "")
+        local record = state.workers[worker_id]
+        if record ~= nil then
+          record.status = "working"
+          record.blocker = nil
+        end
+      end
+    end
+    local step_index = tonumber(task.current_step or 0) + 1
+    local step = task.steps and task.steps[step_index] or nil
+    if step ~= nil and tostring(step.type or "") == "execute_packages" then
+      step.status = "working"
+      step.blocker = ""
+    end
+    task.status = "working"
+    task.blocker = ""
+    task.progress_note = "fixture cleared rolled-back rail service bindings"
+    local plan = state.plans[tostring(task.plan_id or "")]
+    if plan ~= nil then
+      plan.status = "working"
+    end
+    local mission = state.missions[tostring(task.mission_id or "")]
+    local stage = mission and mission_api.stage_by_id(
+      mission,
+      tostring(task.mission_stage_id or "")
+    ) or nil
+    if stage ~= nil then
+      stage.status = "executing"
+      stage.blockers = {}
+      mission.current_stage_id = stage.id
+      mission.status = "active"
+      mission.blocker = ""
+    end
+    return {
+      ok = true,
+      cleared_services = cleared,
+      resumed_packages = resumed_packages,
+      tick = game.tick
+    }
+  end
+
+  if action == "repair_sealed_input_endpoints" then
+    local mission = state.missions[tostring(spec.mission_id or "")]
+    if mission == nil then
+      return {ok = false, error = "mission not found"}
+    end
+    if tostring(mission.status or "") ~= "paused_strategy" then
+      return {
+        ok = false,
+        error = "sealed-input repair requires a strategy-paused mission"
+      }
+    end
+    if tostring(mission.current_stage_id or "") ~=
+      tostring(spec.mission_stage_id or "") then
+      return {
+        ok = false,
+        error = "sealed-input repair does not match the current mission stage"
+      }
+    end
+    local endpoint_ids = spec.endpoint_ids or {}
+    if type(endpoint_ids) ~= "table" or
+      #endpoint_ids < 1 or #endpoint_ids > 8 then
+      return {
+        ok = false,
+        error = "sealed-input repair requires 1 to 8 endpoint IDs"
+      }
+    end
+    local base = table_to_position(spec.position)
+    if base == nil then
+      return {
+        ok = false,
+        error = "sealed-input repair requires a destination position"
+      }
+    end
+    local records = {}
+    local seen_ids = {}
+    for index, endpoint_id_value in ipairs(endpoint_ids) do
+      local endpoint_id = tostring(endpoint_id_value or "")
+      if endpoint_id == "" or seen_ids[endpoint_id] then
+        return {
+          ok = false,
+          error = "sealed-input repair endpoint IDs must be nonempty and unique"
+        }
+      end
+      seen_ids[endpoint_id] = true
+      local endpoint = state.input_endpoints[endpoint_id]
+      local entity = endpoint and resolve_entity(endpoint) or nil
+      if endpoint == nil or entity == nil or not entity.valid then
+        return {
+          ok = false,
+          error = "sealed input endpoint was not found: " .. endpoint_id
+        }
+      end
+      if endpoint.egress_inserter_position ~= nil or
+        endpoint.egress_belt_position ~= nil then
+        return {
+          ok = false,
+          error = "sealed-input repair refuses an endpoint with an egress contract"
+        }
+      end
+      local inventory = entity.get_inventory(defines.inventory.chest)
+      if inventory == nil or not inventory.valid then
+        return {
+          ok = false,
+          error = "sealed input endpoint is not a chest: " .. endpoint_id
+        }
+      end
+      local position = {
+        x = base.x,
+        y = base.y + (index - 1) * 8
+      }
+      local egress_inserter_position = {
+        x = position.x + 1,
+        y = position.y
+      }
+      local egress_belt_position = {
+        x = position.x + 2,
+        y = position.y
+      }
+      local inside_zone = false
+      for _, zone in ipairs((mission.envelope or {}).expansion_zones or {}) do
+        local area = zone.area or zone
+        if tostring(zone.surface or "") == tostring(endpoint.surface or "") and
+          position.x >= tonumber(area.left_top_x) and
+          position.y >= tonumber(area.left_top_y) and
+          egress_belt_position.x <= tonumber(area.right_bottom_x) and
+          egress_belt_position.y <= tonumber(area.right_bottom_y) then
+          inside_zone = true
+          break
+        end
+      end
+      if not inside_zone then
+        return {
+          ok = false,
+          error = "sealed-input repair destination is outside the mission envelope"
+        }
+      end
+      local surface = get_surface(endpoint.surface)
+      local force = get_force(endpoint.force)
+      if not surface.can_place_entity({
+        name = entity.name,
+        position = position,
+        direction = entity.direction,
+        force = force
+      }) or not surface.can_place_entity({
+        name = "inserter",
+        position = egress_inserter_position,
+        direction = defines.direction.east,
+        force = force
+      }) or not surface.can_place_entity({
+        name = "transport-belt",
+        position = egress_belt_position,
+        direction = defines.direction.east,
+        force = force
+      }) then
+        return {
+          ok = false,
+          error = "sealed-input repair destination is blocked for " .. endpoint_id
+        }
+      end
+      table.insert(records, {
+        endpoint_id = endpoint_id,
+        endpoint = endpoint,
+        entity = entity,
+        inventory = inventory,
+        contents = inventory_to_table(inventory),
+        position = position,
+        egress_inserter_position = egress_inserter_position,
+        egress_belt_position = egress_belt_position,
+        surface = surface,
+        force = force
+      })
+    end
+
+    local created = {}
+    for _, record in ipairs(records) do
+      local replacement = record.surface.create_entity({
+        name = record.entity.name,
+        position = record.position,
+        direction = record.entity.direction,
+        force = record.force,
+        raise_built = false
+      })
+      if replacement == nil or not replacement.valid then
+        for _, value in ipairs(created) do
+          if value.valid then
+            value.destroy({raise_destroy = false})
+          end
+        end
+        return {
+          ok = false,
+          error = "sealed-input repair could not create a replacement chest"
+        }
+      end
+      table.insert(created, replacement)
+    end
+
+    for index, record in ipairs(records) do
+      local replacement = created[index]
+      local replacement_inventory =
+        replacement.get_inventory(defines.inventory.chest)
+      for item, count in pairs(record.contents) do
+        local inserted = replacement_inventory.insert({
+          name = item,
+          count = count
+        })
+        if inserted ~= count then
+          for _, value in ipairs(created) do
+            if value.valid then
+              value.destroy({raise_destroy = false})
+            end
+          end
+          return {
+            ok = false,
+            error = "replacement chest could not preserve all endpoint items"
+          }
+        end
+      end
+    end
+
+    local moved = {}
+    for index, record in ipairs(records) do
+      local replacement = created[index]
+      for item, count in pairs(record.contents) do
+        local removed = record.inventory.remove({
+          name = item,
+          count = count
+        })
+        if removed ~= count then
+          return {
+            ok = false,
+            error = "sealed-input repair could not empty the original endpoint"
+          }
+        end
+      end
+      local from = position_to_table(record.entity.position)
+      record.entity.destroy({raise_destroy = false})
+      record.endpoint.entity_name = replacement.name
+      record.endpoint.unit_number = replacement.unit_number
+      record.endpoint.position = position_to_table(replacement.position)
+      record.endpoint.direction = replacement.direction
+      record.endpoint.egress_direction = defines.direction.east
+      record.endpoint.egress_inserter_position =
+        position_to_table(record.egress_inserter_position)
+      record.endpoint.egress_belt_position =
+        position_to_table(record.egress_belt_position)
+      table.insert(moved, {
+        endpoint_id = record.endpoint_id,
+        item = record.endpoint.item,
+        contents = record.contents,
+        from = from,
+        destination = position_to_table(replacement.position),
+        egress_inserter_position =
+          position_to_table(record.egress_inserter_position),
+        egress_belt_position =
+          position_to_table(record.egress_belt_position)
+      })
+    end
+    return {
+      ok = true,
+      mission_id = mission.id,
+      mission_stage_id = mission.current_stage_id,
+      moved = moved,
+      tick = game.tick
+    }
+  end
+
+  if action == "repair_rail_wait_conditions" then
+    if task == nil then
+      return {ok = false, error = "task not found"}
+    end
+    local plan = state.plans[tostring(task.plan_id or "")]
+    if plan == nil then
+      return {ok = false, error = "plan not found"}
+    end
+    local surface = get_surface(task.surface)
+    local force = get_force(task.force)
+    local repaired = {}
+    local cleared_outputs = {}
+    local verification_spec = task.verification or plan.verification or {}
+    local contracts = verification_spec.contracts or {}
+    for _, contract in ipairs(contracts.endpoints or {}) do
+      local endpoint_id = tostring(contract.endpoint_id or "")
+      local endpoint = state.input_endpoints[endpoint_id]
+      local entity = endpoint and resolve_entity(endpoint) or nil
+      local inventory = entity and entity.valid and
+        entity.get_inventory(defines.inventory.chest) or nil
+      if inventory ~= nil and inventory.valid then
+        local item = tostring(contract.item or "")
+        local count = inventory.get_item_count(item)
+        if count > 0 then
+          local removed = inventory.remove({
+            name = item,
+            count = count
+          })
+          cleared_outputs[item] =
+            (cleared_outputs[item] or 0) + removed
+        end
+      end
+    end
+    for service_id, service in pairs(state.rail_services or {}) do
+      if tostring(service.task_id or "") == tostring(task.id or "") then
+        local train = nil
+        for _, locomotive in ipairs(surface.find_entities_filtered({
+          type = "locomotive",
+          force = force
+        })) do
+          if locomotive.valid and locomotive.train ~= nil and
+            tonumber(locomotive.train.id) == tonumber(service.train_id) then
+            train = locomotive.train
+            break
+          end
+        end
+        if train == nil then
+          return {
+            ok = false,
+            error = "fixture rail service train is missing: " .. service_id
+          }
+        end
+        local old_schedule = train.schedule
+        local old_records = old_schedule and old_schedule.records or {}
+        if #old_records ~= 2 or
+          tostring(old_records[1].station or "") ~=
+            tostring(service.loading_station or "") or
+          tostring(old_records[2].station or "") ~=
+            tostring(service.unloading_station or "") then
+          return {
+            ok = false,
+            error = "fixture rail schedule identity changed: " .. service_id
+          }
+        end
+        local current = math.max(
+          1,
+          math.min(2, math.floor(tonumber(old_schedule.current) or 1))
+        )
+        if train.station ~= nil and train.station.valid then
+          if train.station.backer_name == service.loading_station then
+            current = 1
+          elseif train.station.backer_name == service.unloading_station then
+            current = 2
+          end
+        end
+        local loading_wait_condition = "item_count"
+        local unloading_wait_condition =
+          trim(service.unloading_wait_condition)
+        if unloading_wait_condition == "" then
+          unloading_wait_condition = "empty"
+        end
+        local loading_item_count = math.min(
+          6400,
+          math.max(
+            1,
+            math.ceil(
+              (tonumber(service.target_rate_per_minute) or 0) * 2
+            )
+          )
+        )
+        train.manual_mode = true
+        train.schedule = {
+          current = current,
+          records = {
+            {
+              station = service.loading_station,
+              wait_conditions = {
+                mission_api.make_rail_wait_condition(
+                  loading_wait_condition,
+                  service.inactivity_ticks,
+                  service.item,
+                  loading_item_count
+                )
+              }
+            },
+            {
+              station = service.unloading_station,
+              wait_conditions = {
+                mission_api.make_rail_wait_condition(
+                  unloading_wait_condition,
+                  service.inactivity_ticks,
+                  service.item,
+                  loading_item_count
+                )
+              }
+            }
+          }
+        }
+        service.loading_wait_condition = loading_wait_condition
+        service.loading_item_count = loading_item_count
+        service.unloading_wait_condition = unloading_wait_condition
+        service.last_arrival_tick = nil
+        service.last_arrival_station = nil
+        service.delivery_count = 0
+        service.delivered_items = 0
+        state.rail_deliveries[service_id] = {}
+        state.fixture_rail_feeder_repairs[service_id] = true
+        train.manual_mode = false
+        table.insert(repaired, service_id)
+      end
+    end
+    table.sort(repaired)
+    if #repaired == 0 then
+      return {ok = false, error = "task has no configured rail services"}
+    end
+    local verify_index = nil
+    for index, step in ipairs(task.steps or {}) do
+      if tostring(step.type or "") == "verify" then
+        verify_index = index
+        step.status = "pending"
+        step.blocker = ""
+        break
+      end
+    end
+    if verify_index == nil then
+      return {ok = false, error = "fixture rail task has no verification step"}
+    end
+    task.current_step = verify_index - 1
+    task.status = "active"
+    task.blocker = ""
+    task.progress_note = "fixture repaired approved rail wait conditions"
+    task.verification_state = task.verification_state or {}
+    task.verification_state.rail_started_tick = game.tick
+    task.verification_state.rail_services = {}
+    plan.status = "working"
+    local mission = state.missions[tostring(task.mission_id or "")]
+    local stage = mission and mission_api.stage_by_id(
+      mission,
+      tostring(task.mission_stage_id or "")
+    ) or nil
+    if stage ~= nil then
+      stage.status = "executing"
+      stage.blockers = {}
+      mission.current_stage_id = stage.id
+      mission.status = "active"
+      mission.blocker = ""
+    end
+    for _, worker in pairs(state.workers or {}) do
+      if tostring(worker.current_task or "") == tostring(task.id or "") and
+        worker.status == "blocked" then
+        worker.status = "idle"
+        worker.current_task = nil
+        worker.blocker = nil
+      end
+    end
+    return {
+      ok = true,
+      repaired_services = repaired,
+      fixture_feeder_balance = true,
+      cleared_output_items = cleared_outputs,
+      verification_started_tick = game.tick
+    }
+  end
+
+  if action == "repair_stale_power_networks" then
+    if task == nil then
+      return {ok = false, error = "task not found"}
+    end
+    local plan = state.plans[tostring(task.plan_id or "")]
+    if plan == nil then
+      return {ok = false, error = "plan not found"}
+    end
+    local surface = get_surface(task.surface)
+    local force = get_force(task.force)
+    local planned_network_ids = {}
+    for _, planned in ipairs(plan.actions or {}) do
+      local payload = plan_action_payload(planned)
+      local position = table_to_position(payload.position)
+      if planned.type == "build" and position ~= nil then
+        local entity = surface.find_entity(
+          tostring(payload.entity or ""),
+          position
+        )
+        if entity ~= nil and entity.valid and
+          entity.type == "electric-pole" then
+          planned_network_ids[tonumber(entity.electric_network_id) or 0] = true
+        end
+      end
+    end
+    local function producer_network_ids()
+      local result = {}
+      for _, entity_type in ipairs({
+        "electric-energy-interface",
+        "generator",
+        "solar-panel",
+        "burner-generator",
+        "fusion-generator"
+      }) do
+        for _, producer in ipairs(surface.find_entities_filtered({
+          type = entity_type,
+          force = force
+        })) do
+          if producer.valid then
+            result[tonumber(producer.electric_network_id) or 0] = true
+          end
+        end
+      end
+      return result
+    end
+    local function pole_connector(pole)
+      local ok, connector = pcall(function()
+        return pole.get_wire_connector(
+          defines.wire_connector_id.pole_copper,
+          true
+        )
+      end)
+      return ok and connector or nil
+    end
+    local function free_connector_slot(connector)
+      if connector == nil then
+        return false
+      end
+      if tonumber(connector.connection_count) < 5 then
+        return true
+      end
+      local candidates = {}
+      for _, connection in pairs(connector.connections or {}) do
+        table.insert(candidates, connection)
+      end
+      table.sort(candidates, function(left, right)
+        local left_owner = left.target and left.target.owner
+        local right_owner = right.target and right.target.owner
+        local left_count = left.target and
+          tonumber(left.target.connection_count) or 0
+        local right_count = right.target and
+          tonumber(right.target.connection_count) or 0
+        if left_count ~= right_count then
+          return left_count > right_count
+        end
+        return tostring(left_owner and left_owner.unit_number or "") <
+          tostring(right_owner and right_owner.unit_number or "")
+      end)
+      for _, connection in ipairs(candidates) do
+        local removed = false
+        pcall(function()
+          removed = connector.disconnect_from(
+            connection.target,
+            connection.origin
+          )
+        end)
+        if removed then
+          return true
+        end
+      end
+      return false
+    end
+    local bridges = {}
+    for _ = 1, 32 do
+      local powered_ids = producer_network_ids()
+      local powered = {}
+      local orphaned = {}
+      for _, pole in ipairs(surface.find_entities_filtered({
+        type = "electric-pole",
+        force = force
+      })) do
+        local network_id = tonumber(pole.electric_network_id) or 0
+        if powered_ids[network_id] then
+          table.insert(powered, pole)
+        elseif planned_network_ids[network_id] then
+          table.insert(orphaned, pole)
+        end
+      end
+      if #orphaned == 0 then
+        break
+      end
+      local selected = nil
+      for _, live in ipairs(powered) do
+        local live_connector = pole_connector(live)
+        for _, orphan in ipairs(orphaned) do
+          local orphan_connector = pole_connector(orphan)
+          local can_reach = false
+          if live_connector ~= nil and orphan_connector ~= nil then
+            pcall(function()
+              can_reach = live_connector.can_wire_reach(orphan_connector)
+            end)
+          end
+          if can_reach then
+            local candidate = {
+              live = live,
+              orphan = orphan,
+              live_connector = live_connector,
+              orphan_connector = orphan_connector,
+              distance = distance(live.position, orphan.position)
+            }
+            if selected == nil or
+              candidate.distance < selected.distance or
+              (
+                candidate.distance == selected.distance and
+                tostring(live.unit_number) < tostring(selected.live.unit_number)
+              ) then
+              selected = candidate
+            end
+          end
+        end
+      end
+      if selected == nil then
+        return {
+          ok = false,
+          error = "no legal copper-wire bridge reaches a stale power network",
+          repaired_bridges = bridges
+        }
+      end
+      if not free_connector_slot(selected.live_connector) or
+        not free_connector_slot(selected.orphan_connector) then
+        return {
+          ok = false,
+          error = "stale power bridge could not free a connector slot",
+          repaired_bridges = bridges
+        }
+      end
+      local connected = false
+      pcall(function()
+        connected = selected.live_connector.connect_to(
+          selected.orphan_connector,
+          true,
+          defines.wire_origin.player
+        )
+      end)
+      if not connected then
+        return {
+          ok = false,
+          error = "stale power bridge connection failed",
+          repaired_bridges = bridges
+        }
+      end
+      table.insert(bridges, {
+        powered = position_to_table(selected.live.position),
+        orphaned = position_to_table(selected.orphan.position)
+      })
+    end
+    local verify_index = nil
+    for index, step in ipairs(task.steps or {}) do
+      if tostring(step.type or "") == "verify" then
+        verify_index = index
+        step.status = "pending"
+        step.blocker = ""
+        break
+      end
+    end
+    if verify_index == nil then
+      return {ok = false, error = "fixture task has no verification step"}
+    end
+    task.current_step = verify_index - 1
+    task.status = "active"
+    task.blocker = ""
+    task.progress_note = "fixture bridged stale saturated power networks"
+    task.verification_state = {}
+    plan.status = "working"
+    local mission = state.missions[tostring(task.mission_id or "")]
+    local stage = mission and mission_api.stage_by_id(
+      mission,
+      tostring(task.mission_stage_id or "")
+    ) or nil
+    if stage ~= nil then
+      stage.status = "executing"
+      stage.blockers = {}
+      mission.current_stage_id = stage.id
+      mission.status = "active"
+      mission.blocker = ""
+    end
+    return {
+      ok = true,
+      repaired_bridges = bridges,
+      verification_started_tick = game.tick
+    }
+  end
+
+  if action == "repair_stale_output_buffers" then
+    if task == nil then
+      return {ok = false, error = "task not found"}
+    end
+    local plan = state.plans[tostring(task.plan_id or "")]
+    if plan == nil then
+      return {ok = false, error = "plan not found"}
+    end
+    local surface = get_surface(task.surface)
+    local verification_spec = task.verification or plan.verification or {}
+    local contracts = verification_spec.contracts or {}
+    local cleared = {}
+    local target_items = {}
+    for _, target in ipairs(verification_spec.targets or {}) do
+      target_items[tostring(target.item or "")] = true
+    end
+    for _, contract in ipairs(contracts.endpoints or {}) do
+      local endpoint = state.input_endpoints[
+        tostring(contract.endpoint_id or "")
+      ]
+      local entity = endpoint and resolve_entity(endpoint) or nil
+      local inventory = entity and entity.valid and
+        entity.get_inventory(defines.inventory.chest) or nil
+      local item = tostring(contract.item or "")
+      target_items[item] = true
+      if inventory ~= nil and inventory.valid and item ~= "" then
+        local count = inventory.get_item_count(item)
+        if count > 0 then
+          cleared[item] = (cleared[item] or 0) + inventory.remove({
+            name = item,
+            count = count
+          })
+        end
+      end
+    end
+    local cleared_backlog = {}
+    for _, planned in ipairs(plan.actions or {}) do
+      local payload = plan_action_payload(planned)
+      local position = table_to_position(payload.position)
+      local entity = position and payload.entity and
+        surface.find_entity(payload.entity, position) or nil
+      if entity ~= nil and entity.valid then
+        if entity.type == "furnace" or entity.type == "assembling-machine" then
+          local ok_inventory, output = pcall(function()
+            if entity.type == "furnace" then
+              return entity.get_inventory(defines.inventory.furnace_result)
+            end
+            return entity.get_inventory(defines.inventory.crafter_output)
+          end)
+          if ok_inventory and output ~= nil and output.valid then
+            for item in pairs(target_items) do
+              local count = output.get_item_count(item)
+              if count > 0 then
+                cleared_backlog[item] =
+                  (cleared_backlog[item] or 0) + output.remove({
+                    name = item,
+                    count = count
+                  })
+              end
+            end
+          end
+        elseif entity.type == "transport-belt" or
+          entity.type == "underground-belt" then
+          for line_index = 1, 2 do
+            local ok_line, line = pcall(function()
+              return entity.get_transport_line(line_index)
+            end)
+            if ok_line and line ~= nil and line.valid then
+              for item in pairs(target_items) do
+                local count = line.get_item_count(item)
+                if count > 0 then
+                  cleared_backlog[item] =
+                    (cleared_backlog[item] or 0) + line.remove_item({
+                      name = item,
+                      count = count
+                    })
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    if next(cleared) == nil then
+      if next(cleared_backlog) == nil then
+        return {ok = false, error = "fixture output paths were already empty"}
+      end
+    end
+    local verify_index = nil
+    for index, step in ipairs(task.steps or {}) do
+      if tostring(step.type or "") == "verify" then
+        verify_index = index
+        step.status = "pending"
+        step.blocker = ""
+        break
+      end
+    end
+    if verify_index == nil then
+      return {ok = false, error = "fixture task has no verification step"}
+    end
+    task.current_step = verify_index - 1
+    task.status = "active"
+    task.blocker = ""
+    task.progress_note = "fixture cleared stale pre-verification output"
+    task.verification_state = {}
+    plan.status = "working"
+    local mission = state.missions[tostring(task.mission_id or "")]
+    local stage = mission and mission_api.stage_by_id(
+      mission,
+      tostring(task.mission_stage_id or "")
+    ) or nil
+    if stage ~= nil then
+      stage.status = "executing"
+      stage.blockers = {}
+      mission.current_stage_id = stage.id
+      mission.status = "active"
+      mission.blocker = ""
+    end
+    return {
+      ok = true,
+      cleared_items = cleared,
+      cleared_backlog_items = cleared_backlog,
+      verification_started_tick = game.tick
+    }
+  end
+
+  if action == "repair_stale_batch_supplies" then
+    local supply_stages = {}
+    local updated_stages = 0
+    for mission_id, mission in pairs(state.missions or {}) do
+      for _, stage in ipairs(mission.stages or {}) do
+        local verification = stage.verification or {}
+        if verification.register_supply then
+          if not verification.batch_production then
+            verification.batch_production = true
+            updated_stages = updated_stages + 1
+          end
+          stage.verification = verification
+          supply_stages[
+            tostring(mission_id) .. "|" .. tostring(stage.id or "")
+          ] = true
+        end
+      end
+    end
+    local paused_tasks = {}
+    for task_id, candidate in pairs(state.tasks or {}) do
+      local stage_key = tostring(candidate.mission_id or "") .. "|" ..
+        tostring(candidate.mission_stage_id or "")
+      if supply_stages[stage_key] and
+        tostring(candidate.status or "") == "complete" then
+        local was_paused = candidate.batch_production_paused_tick ~= nil
+        local paused, pause_error = pause_completed_batch_production(
+          state,
+          candidate,
+          true
+        )
+        if not paused then
+          return {
+            ok = false,
+            error = "fixture batch-supply repair failed for " ..
+              tostring(task_id) .. ": " .. tostring(pause_error),
+            updated_stages = updated_stages,
+            paused_tasks = paused_tasks
+          }
+        end
+        if not was_paused and
+          candidate.batch_production_paused_tick ~= nil then
+          table.insert(paused_tasks, tostring(task_id))
+        end
+      end
+    end
+    table.sort(paused_tasks)
+    return {
+      ok = true,
+      updated_stages = updated_stages,
+      paused_tasks = paused_tasks
+    }
+  end
+
+  if action == "rollback_started_fixture_stage" then
+    if task == nil then
+      return {ok = false, error = "task not found"}
+    end
+    local expected_stage_id = tostring(spec.stage_id or "")
+    if expected_stage_id == "" or
+      tostring(task.mission_stage_id or "") ~= expected_stage_id then
+      return {
+        ok = false,
+        error = "fixture rollback stage does not match the task"
+      }
+    end
+    local status = tostring(task.status or "")
+    local completed_rollback =
+      status == "complete" and spec.allow_completed == true
+    if status ~= "active" and status ~= "working" and
+      status ~= "blocked" and not completed_rollback then
+      return {
+        ok = false,
+        error = "fixture task is not an active construction task"
+      }
+    end
+    local plan = state.plans[tostring(task.plan_id or "")]
+    if plan == nil then
+      return {ok = false, error = "plan not found"}
+    end
+    local mission = state.missions[tostring(task.mission_id or "")]
+    local stage = mission and mission_api.stage_by_id(
+      mission,
+      tostring(task.mission_stage_id or "")
+    ) or nil
+    if mission == nil or stage == nil then
+      return {ok = false, error = "fixture mission stage was not found"}
+    end
+    if completed_rollback then
+      if tostring(mission.status or "") ~= "paused_strategy" or
+        tostring(stage.status or "") ~= "complete" then
+        return {
+          ok = false,
+          error = "completed rollback requires a strategy-paused mission " ..
+            "and a completed target stage"
+        }
+      end
+      for _, candidate in pairs(state.tasks or {}) do
+        if tostring(candidate.id or "") ~= tostring(task.id or "") and
+          tostring(candidate.mission_id or "") == tostring(task.mission_id or "") and
+          (tostring(candidate.status or "") == "active" or
+            tostring(candidate.status or "") == "working") then
+          return {
+            ok = false,
+            error = "completed rollback refuses a mission with active downstream work"
+          }
+        end
+      end
+    end
+
+    local revision_prefix = tostring(task.revision_hash or "") .. ":"
+    local actions = planned_action_map(plan)
+    local executed = {}
+    local committed_count = 0
+    for key, record in pairs(state.executed_actions or {}) do
+      if starts_with(tostring(key), revision_prefix) then
+        local action_id = tostring(
+          (type(record) == "table" and record.action_id) or
+          string.sub(tostring(key), #revision_prefix + 1)
+        )
+        if actions[action_id] ~= nil then
+          executed[action_id] = {
+            key = tostring(key),
+            record = type(record) == "table" and record or {}
+          }
+          committed_count = committed_count + 1
+        end
+      end
+    end
+    if committed_count == 0 then
+      return {
+        ok = false,
+        error = "fixture task has no committed construction actions"
+      }
+    end
+
+    local surface = get_surface(task.surface)
+    local force = get_force(task.force)
+    local material_names = {}
+    for _, planned in ipairs(plan.actions or {}) do
+      local planned_type = tostring(planned.type or "")
+      local payload = plan_action_payload(planned)
+      if planned_type == "build" then
+        local item = tostring(payload.item or payload.entity or "")
+        if item ~= "" then
+          material_names[item] = true
+        end
+      elseif planned_type == "fuel_train" then
+        material_names[tostring(payload.item or "coal")] = true
+      end
+    end
+
+    local refund_counts = {}
+    local rollback_entities = {}
+    local rollback_entity_units = {}
+    local rail_carriages_by_service = {}
+    local rail_carriage_offsets = {}
+    for service_id, service in pairs(state.rail_services or {}) do
+      if tostring(service.task_id or "") == tostring(task.id or "") then
+        local train = mission_api.train_by_id(
+          surface,
+          force,
+          service.train_id
+        )
+        if train ~= nil then
+          local carriages_by_name = {}
+          for _, carriage in pairs(train.carriages or {}) do
+            if carriage.valid then
+              carriages_by_name[carriage.name] =
+                carriages_by_name[carriage.name] or {}
+              table.insert(carriages_by_name[carriage.name], carriage)
+            end
+          end
+          for _, carriages in pairs(carriages_by_name) do
+            table.sort(carriages, function(left, right)
+              return (tonumber(left.unit_number) or 0) <
+                (tonumber(right.unit_number) or 0)
+            end)
+          end
+          rail_carriages_by_service[tostring(service_id)] =
+            carriages_by_name
+        end
+      end
+    end
+    for action_id, execution in pairs(executed) do
+      local planned = actions[action_id]
+      if planned ~= nil and tostring(planned.type or "") == "build" then
+        local payload = plan_action_payload(planned)
+        local message = tostring(execution.record.message or "")
+        if not string.find(message, "already exists", 1, true) then
+          local item = tostring(payload.item or payload.entity or "")
+          if item ~= "" then
+            refund_counts[item] = (refund_counts[item] or 0) + 1
+          end
+          local position = table_to_position(payload.position)
+          local entity_name = tostring(payload.entity or "")
+          local service_id = tostring(payload.rail_service_id or "")
+          local carriage_candidates =
+            rail_carriages_by_service[service_id] and
+            rail_carriages_by_service[service_id][entity_name] or nil
+          local entity = nil
+          if carriage_candidates ~= nil then
+            local offset_key = service_id .. "|" .. entity_name
+            local offset = (rail_carriage_offsets[offset_key] or 0) + 1
+            entity = carriage_candidates[offset]
+            rail_carriage_offsets[offset_key] = offset
+          else
+            entity = position ~= nil and
+              surface.find_entity(entity_name, position) or nil
+          end
+          if entity == nil or not entity.valid or
+            entity.force.name ~= force.name then
+            return {
+              ok = false,
+              error = "fixture rollback cannot find committed " ..
+                entity_name .. " for action " .. tostring(action_id)
+            }
+          end
+          local unit_key = tostring(
+            entity.unit_number or
+            (entity.name .. "@" .. entity.position.x .. "," .. entity.position.y)
+          )
+          if not rollback_entity_units[unit_key] then
+            rollback_entity_units[unit_key] = true
+            table.insert(rollback_entities, entity)
+          end
+        end
+      elseif planned ~= nil and
+        tostring(planned.type or "") == "fuel_train" then
+        local payload = plan_action_payload(planned)
+        local message = tostring(execution.record.message or "")
+        if not string.find(message, "already", 1, true) then
+          local item = tostring(payload.item or "coal")
+          local count = math.max(
+            1,
+            math.floor(tonumber(payload.count) or 100)
+          )
+          refund_counts[item] = (refund_counts[item] or 0) + count
+        end
+      end
+    end
+
+    local worker_ids = {}
+    if task.assigned_worker ~= nil and task.assigned_worker ~= "" then
+      worker_ids[tostring(task.assigned_worker)] = true
+    end
+    for _, package in ipairs(task.work_packages or {}) do
+      if package.assigned_worker ~= nil and package.assigned_worker ~= "" then
+        worker_ids[tostring(package.assigned_worker)] = true
+      end
+    end
+    for worker_id, worker_record in pairs(state.workers or {}) do
+      if tostring(worker_record.current_task or "") == tostring(task.id) then
+        worker_ids[tostring(worker_id)] = true
+      end
+    end
+    local worker_refunds = {}
+    for worker_id, _ in pairs(worker_ids) do
+      local worker_record = state.workers[worker_id]
+      local worker = worker_record and
+        resolve_entity(worker_record, "character") or nil
+      if worker ~= nil and worker.valid then
+        local inventory = worker.get_main_inventory()
+        if inventory ~= nil and inventory.valid then
+          local counts = {}
+          for item, _ in pairs(material_names) do
+            local count = inventory.get_item_count(item)
+            if count > 0 then
+              counts[item] = count
+              refund_counts[item] = (refund_counts[item] or 0) + count
+            end
+          end
+          if next(counts) ~= nil then
+            table.insert(worker_refunds, {
+              inventory = inventory,
+              counts = counts
+            })
+          end
+        end
+      end
+    end
+
+    local supply_inventories = {}
+    local supply_records =
+      state.supply_chests[supply_key(force.name)] or {}
+    for _, unit_number in ipairs(sorted_keys(supply_records)) do
+      local inventory = chest_inventory(supply_records[unit_number])
+      if inventory ~= nil and inventory.valid then
+        table.insert(supply_inventories, inventory)
+      end
+    end
+    if #supply_inventories == 0 then
+      return {
+        ok = false,
+        error = "fixture rollback has no registered supply inventory"
+      }
+    end
+    for item, count in pairs(refund_counts) do
+      local capacity = 0
+      for _, inventory in ipairs(supply_inventories) do
+        local ok_capacity, available = pcall(function()
+          return inventory.get_insertable_count({name = item})
+        end)
+        if not ok_capacity then
+          ok_capacity, available = pcall(function()
+            return inventory.get_insertable_count(item)
+          end)
+        end
+        if ok_capacity then
+          capacity = capacity + (tonumber(available) or 0)
+        end
+      end
+      if capacity < count then
+        return {
+          ok = false,
+          error = "fixture rollback needs supply capacity for " ..
+            tostring(count) .. " " .. item ..
+            " but only " .. tostring(capacity) .. " fits"
+        }
+      end
+    end
+
+    local inserted_refunds = {}
+    for _, item in ipairs(sorted_keys(refund_counts)) do
+      local remaining = refund_counts[item]
+      for _, inventory in ipairs(supply_inventories) do
+        if remaining <= 0 then
+          break
+        end
+        local inserted = inventory.insert({
+          name = item,
+          count = remaining
+        })
+        if inserted > 0 then
+          table.insert(inserted_refunds, {
+            inventory = inventory,
+            item = item,
+            count = inserted
+          })
+          remaining = remaining - inserted
+        end
+      end
+      if remaining > 0 then
+        for _, refund in ipairs(inserted_refunds) do
+          refund.inventory.remove({
+            name = refund.item,
+            count = refund.count
+          })
+        end
+        return {
+          ok = false,
+          error = "fixture rollback refund insertion changed for " .. item
+        }
+      end
+    end
+
+    for _, worker_refund in ipairs(worker_refunds) do
+      for item, count in pairs(worker_refund.counts) do
+        local removed = worker_refund.inventory.remove({
+          name = item,
+          count = count
+        })
+        if removed ~= count then
+          return {
+            ok = false,
+            error = "fixture rollback worker inventory changed for " .. item
+          }
+        end
+      end
+    end
+    local function rollback_destroy_priority(entity)
+      if entity.type == "locomotive" or entity.type == "cargo-wagon" or
+        entity.type == "fluid-wagon" or
+        entity.type == "artillery-wagon" then
+        return 0
+      end
+      if entity.type == "straight-rail" or
+        entity.type == "half-diagonal-rail" or
+        entity.type == "curved-rail-a" or
+        entity.type == "curved-rail-b" then
+        return 2
+      end
+      return 1
+    end
+    table.sort(rollback_entities, function(left, right)
+      local left_priority = rollback_destroy_priority(left)
+      local right_priority = rollback_destroy_priority(right)
+      if left_priority ~= right_priority then
+        return left_priority < right_priority
+      end
+      local left_unit = tonumber(left.unit_number) or 0
+      local right_unit = tonumber(right.unit_number) or 0
+      return left_unit < right_unit
+    end)
+    for _, entity in ipairs(rollback_entities) do
+      local destroyed = entity.destroy({raise_destroy = false})
+      if not destroyed then
+        return {
+          ok = false,
+          error = "fixture rollback could not destroy " ..
+            tostring(entity.name) .. " at " ..
+            tostring(entity.position.x) .. "," ..
+            tostring(entity.position.y)
+        }
+      end
+    end
+    for service_id, service in pairs(state.rail_services or {}) do
+      if tostring(service.task_id or "") == tostring(task.id or "") then
+        state.rail_services[service_id] = nil
+        state.rail_deliveries[service_id] = nil
+      end
+    end
+    task.verification_state = task.verification_state or {}
+    task.verification_state.rail_services = {}
+    for action_id, execution in pairs(executed) do
+      local planned = actions[action_id]
+      local payload = plan_action_payload(planned)
+      if tostring(planned.type or "") == "register_input" then
+        local endpoint_id = tostring(payload.endpoint_id or "")
+        state.input_endpoints[endpoint_id] = nil
+        state.input_rate_allocations[endpoint_id] = nil
+      elseif tostring(planned.type or "") == "register_fluid" then
+        local endpoint_id = tostring(payload.endpoint_id or "")
+        state.fluid_endpoints[endpoint_id] = nil
+        state.fluid_rate_allocations[endpoint_id] = nil
+      elseif tostring(planned.type or "") == "register_supply" then
+        local position = table_to_position(payload.position)
+        local entity = position ~= nil and
+          surface.find_entity(tostring(payload.entity or ""), position) or nil
+        if entity ~= nil and entity.unit_number ~= nil then
+          local chests = state.supply_chests[supply_key(force.name)] or {}
+          chests[tostring(entity.unit_number)] = nil
+        end
+      end
+      state.executed_actions[execution.key] = nil
+    end
+    local plan_cache_key = "plan:" .. tostring(plan.id) .. ":" ..
+      tostring(task.revision_hash)
+    state.idempotency[plan_cache_key] = nil
+    local retained_idempotency_order = {}
+    for _, key in ipairs(state.idempotency_order or {}) do
+      if tostring(key) ~= plan_cache_key then
+        table.insert(retained_idempotency_order, key)
+      end
+    end
+    state.idempotency_order = retained_idempotency_order
+
+    task.status = "blocked"
+    task.blocker = "fixture rollback completed; reset logical stage"
+    local reset = mission_api.test_fixture_mutate({
+      action = "reset_unstarted_blocked_stage",
+      task_id = task.id
+    })
+    if not reset.ok then
+      return reset
+    end
+    reset.rolled_back_actions = committed_count
+    reset.removed_entities = #rollback_entities
+    reset.refunded_items = refund_counts
+    add_event("fixture_stage_rollback", {
+      mission_id = mission.id,
+      stage_id = stage.id,
+      task_id = task.id,
+      plan_id = plan.id,
+      rolled_back_actions = committed_count,
+      removed_entities = #rollback_entities,
+      player_index = task.owner_player or task.target_player
+    })
+    return reset
+  end
+
+  if action == "remove_orphan_fixture_rails" then
+    local mission = state.missions[tostring(spec.mission_id or "")]
+    local stage = mission and mission_api.stage_by_id(
+      mission,
+      tostring(spec.stage_id or mission.current_stage_id or "")
+    ) or nil
+    local positions = spec.positions or {}
+    if mission == nil or stage == nil then
+      return {ok = false, error = "fixture orphan-rail stage was not found"}
+    end
+    if tostring(mission.status or "") ~= "paused_strategy" or
+      tostring(stage.status or "") ~= "planning" or
+      #(stage.plan_ids or {}) > 0 then
+      return {
+        ok = false,
+        error = "fixture orphan-rail cleanup requires an empty paused stage"
+      }
+    end
+    if type(positions) ~= "table" or #positions == 0 or #positions > 64 then
+      return {
+        ok = false,
+        error = "fixture orphan-rail cleanup accepts 1 to 64 positions"
+      }
+    end
+    local surface = get_surface(tostring(spec.surface or "nauvis"))
+    local rails = {}
+    for _, position_data in ipairs(positions) do
+      local position = table_to_position(position_data)
+      if position == nil then
+        return {ok = false, error = "fixture orphan-rail position is invalid"}
+      end
+      local rail = surface.find_entity("straight-rail", position)
+      if rail == nil or not rail.valid then
+        return {
+          ok = false,
+          error = "fixture orphan rail was not found at " ..
+            tostring(position.x) .. "," .. tostring(position.y)
+        }
+      end
+      local rolling_stock = surface.find_entities_filtered({
+        area = {
+          {position.x - 4, position.y - 4},
+          {position.x + 4, position.y + 4}
+        },
+        type = {
+          "locomotive",
+          "cargo-wagon",
+          "fluid-wagon",
+          "artillery-wagon"
+        }
+      })
+      if #rolling_stock > 0 then
+        return {
+          ok = false,
+          error = "fixture orphan-rail cleanup refuses occupied track"
+        }
+      end
+      table.insert(rails, rail)
+    end
+    for _, rail in ipairs(rails) do
+      if not rail.destroy({raise_destroy = false}) then
+        return {
+          ok = false,
+          error = "fixture orphan rail could not be removed"
+        }
+      end
+    end
+    return {
+      ok = true,
+      mission_id = mission.id,
+      stage_id = stage.id,
+      removed = #rails
+    }
+  end
+
+  if action == "rewind_unproductive_fixture_research" then
+    if task == nil then
+      return {ok = false, error = "task not found"}
+    end
+    local mission = state.missions[tostring(task.mission_id or "")]
+    local target_stage = mission and mission_api.stage_by_id(
+      mission,
+      tostring(task.mission_stage_id or "")
+    ) or nil
+    local research_stage = mission and mission_api.stage_by_id(
+      mission,
+      tostring(spec.research_stage_id or mission.current_stage_id or "")
+    ) or nil
+    if mission == nil or target_stage == nil or research_stage == nil then
+      return {ok = false, error = "fixture research rewind stage was not found"}
+    end
+    if tostring(target_stage.status or "") ~= "complete" or
+      tostring(task.status or "") ~= "complete" then
+      return {
+        ok = false,
+        error = "fixture research rewind requires a completed target stage"
+      }
+    end
+    if tostring(research_stage.kind or "") ~= "research" or
+      tostring(research_stage.id or "") ~=
+        tostring(mission.current_stage_id or "") then
+      return {
+        ok = false,
+        error = "fixture research rewind requires the current research stage"
+      }
+    end
+    local research_plan = mission.research_plans[
+      tostring(research_stage.research_plan_id or "")
+    ]
+    if research_plan == nil then
+      return {ok = false, error = "fixture research plan was not found"}
+    end
+    local force = get_force(mission_api.force(mission))
+    if (tonumber(force.research_progress) or 0) > 0.000001 then
+      return {
+        ok = false,
+        error = "fixture research rewind refuses productive research"
+      }
+    end
+
+    local owned_actions = {}
+    local owned_keys = {}
+    for key, record in pairs(state.research_actions or {}) do
+      if tostring(record.mission_id or "") == tostring(mission.id or "") and
+        tostring(record.stage_id or "") == tostring(research_stage.id or "") then
+        owned_actions[tostring(record.technology or "")] = true
+        owned_keys[tostring(key)] = true
+      end
+    end
+    local queued = mission_api.current_research_queue(force)
+    if force.current_research ~= nil and
+      not owned_actions[tostring(force.current_research.name or "")] then
+      return {
+        ok = false,
+        error = "fixture research rewind refuses player-owned current research"
+      }
+    end
+    for _, name in ipairs(queued) do
+      if not owned_actions[tostring(name)] then
+        return {
+          ok = false,
+          error = "fixture research rewind refuses player-owned queue entry " ..
+            tostring(name)
+        }
+      end
+    end
+    for _, name in ipairs(research_plan.technologies or {}) do
+      local technology = force.technologies[tostring(name)]
+      if technology == nil then
+        return {
+          ok = false,
+          error = "fixture research technology disappeared: " .. tostring(name)
+        }
+      end
+      if technology.researched then
+        return {
+          ok = false,
+          error = "fixture research rewind refuses completed technology " ..
+            tostring(name)
+        }
+      end
+    end
+
+    local cleared, clear_error = pcall(function()
+      force.research_queue = {}
+    end)
+    if not cleared then
+      return {
+        ok = false,
+        error = "fixture could not clear its owned research queue: " ..
+          tostring(clear_error)
+      }
+    end
+    if force.current_research ~= nil or
+      #mission_api.current_research_queue(force) > 0 then
+      return {
+        ok = false,
+        error = "fixture-owned research queue did not clear"
+      }
+    end
+    for key, _ in pairs(owned_keys) do
+      state.research_actions[key] = nil
+    end
+    local research_cache_prefix = "research:" ..
+      tostring(mission.id or "") .. ":" ..
+      tostring(research_stage.id or "") .. ":"
+    local removed_cache_keys = {}
+    for key, _ in pairs(state.idempotency or {}) do
+      if starts_with(tostring(key), research_cache_prefix) then
+        state.idempotency[key] = nil
+        removed_cache_keys[tostring(key)] = true
+      end
+    end
+    local retained_idempotency_order = {}
+    for _, key in ipairs(state.idempotency_order or {}) do
+      if not removed_cache_keys[tostring(key)] then
+        table.insert(retained_idempotency_order, key)
+      end
+    end
+    state.idempotency_order = retained_idempotency_order
+    mission.research_plans[tostring(research_plan.id or "")] = nil
+    research_stage.research_plan_id = ""
+    research_stage.status = "pending"
+    research_stage.blockers = {}
+    research_stage.completed_tick = nil
+    mission.current_stage_id = target_stage.id
+    mission.status = "paused_strategy"
+    mission.blocker =
+      "Fixture rewound unproductive research for completed-stage rollback."
+    add_event("fixture_research_rewound", {
+      mission_id = mission.id,
+      stage_id = research_stage.id,
+      target_stage_id = target_stage.id,
+      technologies = queued,
+      player_index = task.owner_player or task.target_player
+    })
+    return {
+      ok = true,
+      mission_id = mission.id,
+      stage_id = research_stage.id,
+      target_stage_id = target_stage.id,
+      technologies = queued,
+      cleared_cache_entries = #sorted_keys(removed_cache_keys)
+    }
+  end
+
+  if action == "clear_fixture_research_cache" then
+    local mission = state.missions[tostring(spec.mission_id or "")]
+    local stage = mission and mission_api.stage_by_id(
+      mission,
+      tostring(spec.stage_id or mission.current_stage_id or "")
+    ) or nil
+    if mission == nil or stage == nil or
+      tostring(stage.kind or "") ~= "research" then
+      return {ok = false, error = "fixture research cache stage was not found"}
+    end
+    if tostring(mission.status or "") ~= "paused_strategy" or
+      tostring(stage.status or "") ~= "planning" or
+      trim(stage.research_plan_id) ~= "" then
+      return {
+        ok = false,
+        error = "fixture research cache cleanup requires an empty paused stage"
+      }
+    end
+    local force = get_force(mission_api.force(mission))
+    if force.current_research ~= nil or
+      #mission_api.current_research_queue(force) > 0 then
+      return {
+        ok = false,
+        error = "fixture research cache cleanup refuses a live research queue"
+      }
+    end
+    local prefix = "research:" .. tostring(mission.id or "") .. ":" ..
+      tostring(stage.id or "") .. ":"
+    local removed = {}
+    for key, _ in pairs(state.idempotency or {}) do
+      if starts_with(tostring(key), prefix) then
+        state.idempotency[key] = nil
+        removed[tostring(key)] = true
+      end
+    end
+    local retained = {}
+    for _, key in ipairs(state.idempotency_order or {}) do
+      if not removed[tostring(key)] then
+        table.insert(retained, key)
+      end
+    end
+    state.idempotency_order = retained
+    return {
+      ok = true,
+      mission_id = mission.id,
+      stage_id = stage.id,
+      removed = #sorted_keys(removed)
+    }
+  end
+
+  if action == "expand_fixture_material_budget" then
+    local mission = state.missions[tostring(spec.mission_id or "")]
+    local grant = mission and state.mission_grants[tostring(mission.id or "")]
+    local stage = mission and mission_api.stage_by_id(
+      mission,
+      tostring(spec.stage_id or mission.current_stage_id or "")
+    ) or nil
+    if mission == nil or grant == nil or stage == nil then
+      return {ok = false, error = "fixture budget mission stage was not found"}
+    end
+    if tostring(mission.status or "") ~= "paused_strategy" or
+      tostring(stage.status or "") ~= "planning" then
+      return {
+        ok = false,
+        error = "fixture budget expansion requires a paused planning stage"
+      }
+    end
+    for _, candidate in pairs(state.tasks or {}) do
+      if tostring(candidate.mission_id or "") == tostring(mission.id or "") and
+        (tostring(candidate.status or "") == "active" or
+          tostring(candidate.status or "") == "working") then
+        return {
+          ok = false,
+          error = "fixture budget expansion refuses active mission work"
+        }
+      end
+    end
+    local replacement_hash = trim(spec.envelope_hash)
+    if #replacement_hash ~= 64 then
+      return {
+        ok = false,
+        error = "fixture budget expansion requires a canonical envelope hash"
+      }
+    end
+    local requested = spec.material_budget or {}
+    if type(requested) ~= "table" or next(requested) == nil then
+      return {ok = false, error = "fixture budget expansion is empty"}
+    end
+    mission.envelope.material_budget =
+      mission.envelope.material_budget or {}
+    local changed = {}
+    for item, count_value in pairs(requested) do
+      local item_name = tostring(item)
+      local count = math.floor(tonumber(count_value) or 0)
+      local current = math.floor(
+        tonumber(mission.envelope.material_budget[item_name]) or 0
+      )
+      if count < current then
+        return {
+          ok = false,
+          error = "fixture budget expansion cannot reduce " .. item_name
+        }
+      end
+      mission.envelope.material_budget[item_name] = count
+      changed[item_name] = count
+    end
+    local previous_hash = mission_api.envelope_hash(mission)
+    mission.envelope.envelope_hash = replacement_hash
+    grant.envelope_hash = replacement_hash
+    grant.status = "active"
+    grant.tick = game.tick
+    mission.revision = (tonumber(mission.revision) or 1) + 1
+    add_event("fixture_material_budget_expanded", {
+      mission_id = mission.id,
+      stage_id = stage.id,
+      previous_envelope_hash = previous_hash,
+      envelope_hash = replacement_hash,
+      material_budget = changed,
+      player_index = mission_api.owner(mission)
+    })
+    return {
+      ok = true,
+      mission_id = mission.id,
+      stage_id = stage.id,
+      previous_envelope_hash = previous_hash,
+      envelope_hash = replacement_hash,
+      material_budget = changed
+    }
+  end
+
+  if action == "clear_fixture_plan_cache" then
+    local plan_id = tostring(spec.plan_id or "")
+    local revision_hash = tostring(spec.revision_hash or "")
+    if plan_id == "" or revision_hash == "" then
+      return {
+        ok = false,
+        error = "fixture cache cleanup requires plan_id and revision_hash"
+      }
+    end
+    if state.plans[plan_id] ~= nil then
+      return {
+        ok = false,
+        error = "fixture cache cleanup refuses an authoritative stored plan"
+      }
+    end
+    for _, candidate in pairs(state.tasks or {}) do
+      if tostring(candidate.plan_id or "") == plan_id then
+        return {
+          ok = false,
+          error = "fixture cache cleanup refuses a referenced plan"
+        }
+      end
+    end
+    local key = "plan:" .. plan_id .. ":" .. revision_hash
+    local removed = state.idempotency[key] ~= nil
+    state.idempotency[key] = nil
+    local retained = {}
+    for _, candidate in ipairs(state.idempotency_order or {}) do
+      if tostring(candidate) ~= key then
+        table.insert(retained, candidate)
+      end
+    end
+    state.idempotency_order = retained
+    return {
+      ok = true,
+      key = key,
+      removed = removed
+    }
+  end
+
+  if action == "reset_unstarted_blocked_stage" then
+    if task == nil then
+      return {ok = false, error = "task not found"}
+    end
+    if tostring(task.status or "") ~= "blocked" then
+      return {ok = false, error = "fixture task is not blocked"}
+    end
+    local plan = state.plans[tostring(task.plan_id or "")]
+    if plan == nil then
+      return {ok = false, error = "plan not found"}
+    end
+    local revision_prefix = tostring(task.revision_hash or "") .. ":"
+    for key, _ in pairs(state.executed_actions or {}) do
+      if starts_with(tostring(key), revision_prefix) then
+        return {
+          ok = false,
+          error = "fixture stage already committed a construction action"
+        }
+      end
+    end
+    local mission = state.missions[tostring(task.mission_id or "")]
+    local stage = mission and mission_api.stage_by_id(
+      mission,
+      tostring(task.mission_stage_id or "")
+    ) or nil
+    if mission == nil or stage == nil then
+      return {ok = false, error = "fixture mission stage was not found"}
+    end
+
+    release_input_allocations(task)
+    if release_task_reservation ~= nil then
+      release_task_reservation(task, "fixture_replan")
+    end
+    if release_task_workers ~= nil then
+      release_task_workers(task)
+    end
+
+    local quote = plan.mission_quote or {}
+    mission.consumed_materials = mission.consumed_materials or {}
+    for item, count in pairs(quote.materials or {}) do
+      mission.consumed_materials[item] = math.max(
+        0,
+        (tonumber(mission.consumed_materials[item]) or 0) -
+          (tonumber(count) or 0)
+      )
+      if mission.consumed_materials[item] == 0 then
+        mission.consumed_materials[item] = nil
+      end
+    end
+    mission.consumed_power_kw = math.max(
+      0,
+      (tonumber(mission.consumed_power_kw) or 0) -
+        (tonumber(quote.power_kw) or 0)
+    )
+    mission.consumed_area_tiles = math.max(
+      0,
+      (tonumber(mission.consumed_area_tiles) or 0) -
+        (tonumber(quote.area_tiles) or 0)
+    )
+
+    local removed_modules = {}
+    for _, instance in ipairs(quote.module_instances or {}) do
+      local instance_id = tostring(instance.id or "")
+      if instance_id ~= "" then
+        removed_modules[instance_id] = true
+        state.module_instances[instance_id] = nil
+      end
+    end
+    local retained_modules = {}
+    for _, instance in ipairs(mission.module_instances or {}) do
+      if not removed_modules[tostring(instance.id or "")] then
+        table.insert(retained_modules, instance)
+      end
+    end
+    mission.module_instances = retained_modules
+
+    local retained_plans = {}
+    for _, plan_id in ipairs(mission.active_plan_ids or {}) do
+      if tostring(plan_id) ~= tostring(plan.id) then
+        table.insert(retained_plans, plan_id)
+      end
+    end
+    mission.active_plan_ids = retained_plans
+    retained_plans = {}
+    for _, plan_id in ipairs(stage.plan_ids or {}) do
+      if tostring(plan_id) ~= tostring(plan.id) then
+        table.insert(retained_plans, plan_id)
+      end
+    end
+    stage.plan_ids = retained_plans
+    stage.status = "pending"
+    stage.blockers = {}
+    stage.strategy_id = ""
+    stage.capability_fingerprint = ""
+    mission.current_stage_id = ""
+    mission.status = "active"
+    mission.blocker = ""
+
+    local task_prefix = tostring(task.id or "") .. ":"
+    for key, _ in pairs(state.executed_actions or {}) do
+      if starts_with(tostring(key), task_prefix) then
+        state.executed_actions[key] = nil
+      end
+    end
+    local reset_plan_cache_key = "plan:" .. tostring(plan.id) .. ":" ..
+      tostring(task.revision_hash)
+    state.idempotency[reset_plan_cache_key] = nil
+    local retained_idempotency_order = {}
+    for _, key in ipairs(state.idempotency_order or {}) do
+      if tostring(key) ~= reset_plan_cache_key then
+        table.insert(retained_idempotency_order, key)
+      end
+    end
+    state.idempotency_order = retained_idempotency_order
+    state.tasks[tostring(task.id)] = nil
+    state.plans[tostring(plan.id)] = nil
+    if clear_plan_preview ~= nil then
+      clear_plan_preview(task.owner_player or task.target_player or 0)
+    end
+    add_event("fixture_stage_reset", {
+      mission_id = mission.id,
+      stage_id = stage.id,
+      task_id = task.id,
+      plan_id = plan.id,
+      player_index = task.owner_player or task.target_player
+    })
+    return {
+      ok = true,
+      mission_id = mission.id,
+      stage_id = stage.id,
+      task_id = task.id,
+      plan_id = plan.id
+    }
+  end
+
+  if action == "retry_stale_verification_window" then
+    if task == nil then
+      return {ok = false, error = "task not found"}
+    end
+    if not string.find(
+      tostring(task.blocker or ""),
+      "^verification deadline:"
+    ) then
+      return {
+        ok = false,
+        error = "fixture task is not blocked at a verification deadline"
+      }
+    end
+    local plan = state.plans[tostring(task.plan_id or "")]
+    if plan == nil then
+      return {ok = false, error = "plan not found"}
+    end
+    local verify_index = nil
+    for index, step in ipairs(task.steps or {}) do
+      if tostring(step.type or "") == "verify" then
+        verify_index = index
+        step.status = "pending"
+        step.blocker = ""
+        break
+      end
+    end
+    if verify_index == nil then
+      return {ok = false, error = "fixture task has no verification step"}
+    end
+    task.current_step = verify_index - 1
+    task.status = "active"
+    task.blocker = ""
+    task.progress_note = "fixture restarted a stale verification window"
+    task.verification_state = {}
+    plan.status = "working"
+    local mission = state.missions[tostring(task.mission_id or "")]
+    local stage = mission and mission_api.stage_by_id(
+      mission,
+      tostring(task.mission_stage_id or "")
+    ) or nil
+    if stage ~= nil then
+      stage.status = "executing"
+      stage.blockers = {}
+      mission.current_stage_id = stage.id
+      mission.status = "active"
+      mission.blocker = ""
+    end
+    return {
+      ok = true,
+      verification_started_tick = game.tick
+    }
+  end
+
+  if action == "repair_stale_intermediate_flow" then
+    if task == nil then
+      return {ok = false, error = "task not found"}
+    end
+    local plan = state.plans[tostring(task.plan_id or "")]
+    if plan == nil then
+      return {ok = false, error = "plan not found"}
+    end
+    local item = tostring(spec.item or "copper-cable")
+    local source_recipe = tostring(spec.source_recipe or "copper-cable")
+    local target_recipe = tostring(
+      spec.target_recipe or "electronic-circuit"
+    )
+    local source_count = 0
+    local target_count = 0
+    for _, planned in ipairs(plan.actions or {}) do
+      local payload = plan_action_payload(planned)
+      local recipe = tostring(payload.recipe or "")
+      if recipe == source_recipe then
+        source_count = source_count + 1
+      elseif recipe == target_recipe then
+        target_count = target_count + 1
+      end
+    end
+    if source_count == 0 or target_count == 0 then
+      return {
+        ok = false,
+        error = "fixture repair recipes are not present in the plan"
+      }
+    end
+    state.fixture_intermediate_flow_repairs[task.id] = {
+      task_id = task.id,
+      item = item,
+      source_recipe = source_recipe,
+      target_recipe = target_recipe,
+      moved = 0,
+      started_tick = game.tick
+    }
+    local verify_index = nil
+    for index, step in ipairs(task.steps or {}) do
+      if tostring(step.type or "") == "verify" then
+        verify_index = index
+        step.status = "pending"
+        step.blocker = ""
+        break
+      end
+    end
+    if verify_index == nil then
+      state.fixture_intermediate_flow_repairs[task.id] = nil
+      return {ok = false, error = "fixture task has no verification step"}
+    end
+    task.current_step = verify_index - 1
+    task.status = "active"
+    task.blocker = ""
+    task.progress_note = "fixture draining stale intermediate output ports"
+    task.verification_state = {}
+    plan.status = "working"
+    local mission = state.missions[tostring(task.mission_id or "")]
+    local stage = mission and mission_api.stage_by_id(
+      mission,
+      tostring(task.mission_stage_id or "")
+    ) or nil
+    if stage ~= nil then
+      stage.status = "executing"
+      stage.blockers = {}
+      mission.current_stage_id = stage.id
+      mission.status = "active"
+      mission.blocker = ""
+    end
+    return {
+      ok = true,
+      item = item,
+      source_recipe = source_recipe,
+      source_machines = source_count,
+      target_recipe = target_recipe,
+      target_machines = target_count,
+      verification_started_tick = game.tick
     }
   end
 
@@ -10911,6 +16347,116 @@ mission_api.test_fixture_mutate = function(spec)
     return response
   end
 
+  if action == "repair_inactive_flow_filters" then
+    if task == nil then
+      return {ok = false, error = "task not found"}
+    end
+    if tostring(task.status or "") ~= "blocked" then
+      return {ok = false, error = "fixture flow-filter repair requires a blocked task"}
+    end
+    local plan = state.plans[tostring(task.plan_id or "")]
+    if plan == nil then
+      return {ok = false, error = "plan not found"}
+    end
+    local surface = get_surface(task.surface)
+    local force = get_force(task.force)
+    local actions_by_id = {}
+    local configured_filters = 0
+    for _, planned in ipairs(plan.actions or {}) do
+      actions_by_id[tostring(planned.id or "")] = planned
+      local payload = plan_action_payload(planned)
+      if tostring(planned.type or "") == "build" and
+        trim(payload.filter_item) ~= "" and payload.position ~= nil then
+        local position = table_to_position(payload.position)
+        local entity = position and
+          surface.find_entity(tostring(payload.entity or ""), position) or nil
+        if entity == nil or not entity.valid or entity.force.name ~= force.name then
+          return {
+            ok = false,
+            error = "fixture flow-filter repair is missing " ..
+              tostring(payload.entity or "inserter")
+          }
+        end
+        local configured, configure_error =
+          mission_api.apply_approved_inserter_filter(entity, payload)
+        if not configured then
+          return {ok = false, error = configure_error}
+        end
+        configured_filters = configured_filters + 1
+      end
+    end
+
+    local expected_by_action = {}
+    for action_id, planned in pairs(actions_by_id) do
+      local payload = plan_action_payload(planned)
+      if (payload.entity == "transport-belt" or
+        payload.entity == "underground-belt") and
+        trim(payload.material_item) ~= "" then
+        expected_by_action[action_id] = tostring(payload.material_item)
+      end
+    end
+    for _, flow in ipairs(plan.material_flows or {}) do
+      local expected = trim(flow.item)
+      for _, action_id in ipairs(flow.action_ids or {}) do
+        local key = tostring(action_id or "")
+        if expected_by_action[key] ~= nil and
+          expected_by_action[key] ~= expected then
+          return {
+            ok = false,
+            error = "fixture flow-filter repair found a mixed approved belt action"
+          }
+        end
+        expected_by_action[key] = expected
+      end
+    end
+
+    local removed_items = {}
+    local inspected_belts = 0
+    for action_id, expected in pairs(expected_by_action) do
+      local planned = actions_by_id[action_id]
+      local payload = planned and plan_action_payload(planned) or {}
+      if payload.entity == "transport-belt" or
+        payload.entity == "underground-belt" then
+        local position = table_to_position(payload.position)
+        local entity = position and
+          surface.find_entity(payload.entity, position) or nil
+        if entity ~= nil and entity.valid then
+          inspected_belts = inspected_belts + 1
+          for line_index = 1, 2 do
+            local ok_line, line = pcall(function()
+              return entity.get_transport_line(line_index)
+            end)
+            if ok_line and line ~= nil and line.valid then
+              local contents = line.get_contents()
+              for name, count in pairs(contents or {}) do
+                local item_name = tostring(name)
+                local item_count = tonumber(count) or 0
+                if type(count) == "table" then
+                  item_name = tostring(count.name or "")
+                  item_count = tonumber(count.count) or 0
+                end
+                if item_name ~= "" and item_name ~= expected and item_count > 0 then
+                  local removed = line.remove_item({
+                    name = item_name,
+                    count = item_count
+                  })
+                  removed_items[item_name] =
+                    (removed_items[item_name] or 0) + removed
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    return {
+      ok = true,
+      configured_filters = configured_filters,
+      inspected_belts = inspected_belts,
+      removed_items = removed_items
+    }
+  end
+
   if action == "diagnose_materials" then
     if task == nil then
       return {ok = false, error = "task not found"}
@@ -10921,7 +16467,10 @@ mission_api.test_fixture_mutate = function(spec)
     end
     local surface = get_surface(task.surface)
     local machines = {}
+    local mining_drills = {}
     local inserters = {}
+    local belts = {}
+    local buffers = {}
     local pipes = {}
     local diagnostic_pipe_ids = {}
     for _, action_id in ipairs(spec.pipe_action_ids or {}) do
@@ -10999,6 +16548,28 @@ mission_api.test_fixture_mutate = function(spec)
             fluid_neighbours = fluid_neighbours,
             energy = entity.energy
           })
+        elseif entity ~= nil and entity.valid and
+          entity.type == "mining-drill" then
+          local mining_target = mission_api.safe_property(
+            entity,
+            "mining_target",
+            nil
+          )
+          table.insert(mining_drills, {
+            action_id = planned.id,
+            block_id = payload.block_id,
+            item = payload.item,
+            position = position_to_table(entity.position),
+            direction = entity.direction,
+            planned_direction = payload.direction,
+            status = entity.status,
+            energy = entity.energy,
+            mining_target = mining_target and mining_target.valid and
+              mining_target.name or nil,
+            drop = position_to_table(
+              mission_api.safe_property(entity, "drop_position", nil)
+            )
+          })
         elseif entity ~= nil and entity.valid and entity.type == "inserter" then
           table.insert(inserters, {
             action_id = planned.id,
@@ -11013,6 +16584,74 @@ mission_api.test_fixture_mutate = function(spec)
             drop_target = entity.drop_target and entity.drop_target.name or nil,
             status = entity.status,
             energy = entity.energy
+          })
+        elseif entity ~= nil and entity.valid and
+          (entity.type == "container" or
+            entity.type == "logistic-container") then
+          local inventory = entity.get_inventory(defines.inventory.chest)
+          local bar = nil
+          local occupied_slots = 0
+          if inventory ~= nil and inventory.valid and inventory.supports_bar() then
+            bar = inventory.get_bar()
+          end
+          if inventory ~= nil and inventory.valid then
+            for slot = 1, #inventory do
+              if inventory[slot].valid_for_read then
+                occupied_slots = occupied_slots + 1
+              end
+            end
+          end
+          table.insert(buffers, {
+            action_id = planned.id,
+            block_id = payload.block_id,
+            item = payload.item,
+            position = position_to_table(entity.position),
+            inventory = inventory_to_table(inventory),
+            occupied_slots = occupied_slots,
+            size = inventory and inventory.valid and #inventory or 0,
+            bar = bar
+          })
+        elseif entity ~= nil and entity.valid and
+          (entity.type == "transport-belt" or
+            entity.type == "underground-belt") and
+          (spec.belt_block_id == nil or
+            tostring(spec.belt_block_id) == tostring(payload.block_id)) then
+          local lines = {}
+          for line_index = 1, 2 do
+            local ok_line, line = pcall(function()
+              return entity.get_transport_line(line_index)
+            end)
+            if ok_line and line ~= nil and line.valid then
+              local contents = {}
+              local ok_contents, values = pcall(function()
+                return line.get_contents()
+              end)
+              if ok_contents and values ~= nil then
+                for name, count in pairs(values) do
+                  if type(count) == "table" and count.name ~= nil then
+                    contents[count.name] =
+                      (contents[count.name] or 0) + (count.count or 0)
+                  else
+                    contents[name] = count
+                  end
+                end
+              end
+              lines[line_index] = contents
+            end
+          end
+          table.insert(belts, {
+            action_id = planned.id,
+            block_id = payload.block_id,
+            position = position_to_table(entity.position),
+            direction = entity.direction,
+            planned_direction = payload.direction,
+            belt_to_ground_type = (
+              entity.type == "underground-belt" and
+              entity.belt_to_ground_type or nil
+            ),
+            planned_belt_to_ground_type = payload.belt_to_ground_type,
+            status = entity.status,
+            lines = lines
           })
         elseif entity ~= nil and entity.valid and
           (payload.entity == "pipe-to-ground" or
@@ -11073,7 +16712,9 @@ mission_api.test_fixture_mutate = function(spec)
           }
           if entity ~= nil and entity.valid then
             belt.direction = entity.direction
-            belt.belt_to_ground_type = entity.belt_to_ground_type
+            if entity.type == "underground-belt" then
+              belt.belt_to_ground_type = entity.belt_to_ground_type
+            end
             belt.status = entity.status
             for line_index = 1, 2 do
               local ok_line, line = pcall(function()
@@ -11115,7 +16756,10 @@ mission_api.test_fixture_mutate = function(spec)
     return {
       ok = true,
       machines = machines,
+      mining_drills = mining_drills,
       inserters = inserters,
+      belts = belts,
+      buffers = buffers,
       pipes = pipes,
       flows = flows
     }
@@ -11221,6 +16865,131 @@ mission_api.test_cancel_task = function(task_id)
   return {ok = true, task = task_summary(task)}
 end
 
+mission_api.test_spectator_status = function()
+  if not mission_api.test_helper_enabled() then
+    return {
+      ok = false,
+      error = "spectator status is disabled without the test-helper mod"
+    }
+  end
+  local state = ensure_storage()
+  local force = game.forces.player
+  local surface = game.surfaces.nauvis or game.surfaces[1]
+  local statistics = force.get_item_production_statistics(surface)
+  local science = {}
+  for _, item in ipairs({
+    "automation-science-pack",
+    "logistic-science-pack",
+    "military-science-pack",
+    "chemical-science-pack",
+    "production-science-pack",
+    "utility-science-pack",
+    "space-science-pack"
+  }) do
+    if prototypes.item[item] ~= nil then
+      science[item] = statistics.get_input_count(item)
+    end
+  end
+  local research_queue = {}
+  for _, technology in pairs(force.research_queue or {}) do
+    table.insert(research_queue, technology.name)
+  end
+  local missions = {}
+  for _, mission_id in ipairs(sorted_keys(state.missions)) do
+    local mission = state.missions[mission_id]
+    local ledger = mission.catalog_ledger
+    table.insert(missions, {
+      id = mission_id,
+      title = (mission.spec or {}).title,
+      status = mission.status,
+      current_stage_id = mission.current_stage_id,
+      blocker = mission.blocker,
+      architecture = (mission.spec or {}).architecture,
+      catalog_completed = ledger and #(ledger.completed_items or {}) or 0,
+      catalog_total = ledger and #(ledger.targets or {}) or 0,
+      consumed_materials = mission.consumed_materials or {},
+      consumed_power_kw = mission.consumed_power_kw or 0,
+      consumed_area_tiles = mission.consumed_area_tiles or 0
+    })
+  end
+  local workers = {}
+  for _, worker_id in ipairs(sorted_keys(state.workers)) do
+    local record = state.workers[worker_id]
+    table.insert(workers, {
+      id = worker_id,
+      status = record.status,
+      task_id = record.task_id,
+      package_id = record.package_id,
+      current_task = record.current_task,
+      current_package = record.current_package,
+      position = record.position,
+      destination = record.destination,
+      unit_number = record.unit_number,
+      surface = record.surface,
+      path_status = record.path_status,
+      path_request_id = record.path_request_id,
+      path_requested_tick = record.path_requested_tick,
+      repath_count = record.repath_count,
+      last_progress_tick = record.last_progress_tick,
+      blocker = record.blocker
+    })
+  end
+  local trains = {}
+  for _, train in pairs(game.train_manager.get_trains({
+    surface = surface,
+    force = force
+  })) do
+    local front = train.front_stock
+    table.insert(trains, {
+      id = train.id,
+      state = train.state,
+      position = front and position_to_table(front.position) or nil,
+      surface = front and front.surface.name or surface.name
+    })
+    if #trains >= 32 then
+      break
+    end
+  end
+  local deliveries = 0
+  for _, values in pairs(state.rail_deliveries or {}) do
+    deliveries = deliveries + #values
+  end
+  local verification = {}
+  for _, task_id in ipairs(sorted_keys(state.tasks)) do
+    local task = state.tasks[task_id]
+    if task.status == "working" or task.status == "blocked" or
+      task.status == "active" then
+      table.insert(verification, {
+        task_id = task_id,
+        stage_id = task.mission_stage_id,
+        status = task.status,
+        note = task.progress_note,
+        blocker = task.blocker,
+        measured_rates = (task.verification_state or {}).measured_rates or {}
+      })
+    end
+    if #verification >= 16 then
+      break
+    end
+  end
+  return {
+    ok = true,
+    tick = game.tick,
+    speed = game.speed,
+    missions = missions,
+    research = {
+      current = force.current_research and force.current_research.name or "",
+      progress = force.research_progress or 0,
+      queue = research_queue
+    },
+    science = science,
+    rail_deliveries = deliveries,
+    workers = workers,
+    trains = trains,
+    verification = verification
+  }
+end
+
 mission_api.handle_research_lifecycle = function(kind, event)
   local research = event.research
   local force = research and research.force or event.force
@@ -11269,6 +17038,227 @@ mission_api.register_research_event = function(event_name, lifecycle_name)
     script.on_event(event_id, function(event)
       mission_api.handle_research_lifecycle(lifecycle_name, event)
     end)
+  end
+end
+
+mission_api.tick_fixture_intermediate_flow_repairs = function()
+  if not mission_api.test_helper_enabled() then
+    return
+  end
+  local state = ensure_storage()
+  for task_id, repair in pairs(
+    state.fixture_intermediate_flow_repairs or {}
+  ) do
+    local task = state.tasks[task_id]
+    if task == nil or task.status == "completed" or
+      task.status == "cancelled" or task.status == "blocked" then
+      state.fixture_intermediate_flow_repairs[task_id] = nil
+    else
+      local plan = state.plans[tostring(task.plan_id or "")]
+      local surface = plan and get_surface(task.surface) or nil
+      if plan == nil or surface == nil then
+        state.fixture_intermediate_flow_repairs[task_id] = nil
+      else
+        local source_blocks = {}
+        local source_entities = {}
+        local target_entities = {}
+        for _, planned in ipairs(plan.actions or {}) do
+          local payload = plan_action_payload(planned)
+          local recipe = tostring(payload.recipe or "")
+          local position = table_to_position(payload.position)
+          local entity = position and payload.entity and
+            surface.find_entity(payload.entity, position) or nil
+          if entity ~= nil and entity.valid then
+            if recipe == repair.source_recipe then
+              source_blocks[tostring(payload.block_id or "")] = true
+              table.insert(source_entities, entity)
+            elseif recipe == repair.target_recipe then
+              table.insert(target_entities, entity)
+            end
+          end
+        end
+        for _, planned in ipairs(plan.actions or {}) do
+          local payload = plan_action_payload(planned)
+          local block_id = tostring(payload.block_id or "")
+          if source_blocks[block_id] and
+            tostring(payload.entity or "") == "steel-chest" then
+            local position = table_to_position(payload.position)
+            local entity = position and
+              surface.find_entity(payload.entity, position) or nil
+            if entity ~= nil and entity.valid then
+              table.insert(source_entities, entity)
+            end
+          end
+        end
+        local function sort_entities(left, right)
+          if left.position.y == right.position.y then
+            return left.position.x < right.position.x
+          end
+          return left.position.y < right.position.y
+        end
+        table.sort(source_entities, sort_entities)
+        table.sort(target_entities, sort_entities)
+        local moved = 0
+        for _, target in ipairs(target_entities) do
+          local target_inventory = target.get_inventory(
+            defines.inventory.crafter_input
+          )
+          local remaining = 8
+          if target_inventory ~= nil and target_inventory.valid then
+            for _, source in ipairs(source_entities) do
+              if remaining <= 0 then
+                break
+              end
+              local source_inventory = nil
+              if source.type == "assembling-machine" then
+                source_inventory = source.get_inventory(
+                  defines.inventory.crafter_output
+                )
+              elseif source.type == "container" or
+                source.type == "logistic-container" then
+                source_inventory = source.get_inventory(
+                  defines.inventory.chest
+                )
+              end
+              if source_inventory ~= nil and source_inventory.valid then
+                local available = source_inventory.get_item_count(repair.item)
+                local requested = math.min(remaining, available)
+                if requested > 0 then
+                  local removed = source_inventory.remove({
+                    name = repair.item,
+                    count = requested
+                  })
+                  local inserted = target_inventory.insert({
+                    name = repair.item,
+                    count = removed
+                  })
+                  if inserted < removed then
+                    source_inventory.insert({
+                      name = repair.item,
+                      count = removed - inserted
+                    })
+                  end
+                  moved = moved + inserted
+                  remaining = remaining - inserted
+                end
+              end
+            end
+          end
+        end
+        repair.moved = (tonumber(repair.moved) or 0) + moved
+        repair.last_tick = game.tick
+      end
+    end
+  end
+end
+
+mission_api.tick_fixture_rail_feeder_repairs = function()
+  if not mission_api.test_helper_enabled() then
+    return
+  end
+  local state = ensure_storage()
+  for service_id, enabled in pairs(
+    state.fixture_rail_feeder_repairs or {}
+  ) do
+    local service = enabled and state.rail_services[service_id] or nil
+    if service ~= nil then
+      local surface = get_surface(service.surface)
+      local force = get_force(service.force)
+      local train = nil
+      for _, locomotive in ipairs(surface.find_entities_filtered({
+        type = "locomotive",
+        force = force
+      })) do
+        if locomotive.valid and locomotive.train ~= nil and
+          tonumber(locomotive.train.id) == tonumber(service.train_id) then
+          train = locomotive.train
+          break
+        end
+      end
+      if train ~= nil and
+        train.state == defines.train_state.wait_station and
+        train.station ~= nil and train.station.valid and
+        train.station.backer_name == service.loading_station then
+        local wagons = {}
+        for _, carriage in pairs(train.carriages or {}) do
+          if carriage.valid and carriage.type == "cargo-wagon" then
+            table.insert(wagons, carriage)
+          end
+        end
+        local target = wagons[2]
+        local target_inventory = target and target.get_inventory(
+          defines.inventory.cargo_wagon
+        ) or nil
+        if target_inventory ~= nil and target_inventory.valid then
+          local item = tostring(service.item or "")
+          local ok_capacity, capacity = pcall(function()
+            return target_inventory.get_insertable_count({name = item})
+          end)
+          if not ok_capacity then
+            ok_capacity, capacity = pcall(function()
+              return target_inventory.get_insertable_count(item)
+            end)
+          end
+          local remaining = ok_capacity and
+            math.min(32, math.max(0, tonumber(capacity) or 0)) or 0
+          if remaining > 0 then
+            local minimum_x = math.huge
+            local maximum_x = -math.huge
+            local minimum_y = math.huge
+            local maximum_y = -math.huge
+            for _, wagon in ipairs(wagons) do
+              minimum_x = math.min(minimum_x, wagon.position.x)
+              maximum_x = math.max(maximum_x, wagon.position.x)
+              minimum_y = math.min(minimum_y, wagon.position.y)
+              maximum_y = math.max(maximum_y, wagon.position.y)
+            end
+            local sources = surface.find_entities_filtered({
+              type = "container",
+              force = force,
+              area = {
+                {minimum_x - 4, minimum_y - 4},
+                {maximum_x + 4, maximum_y + 4}
+              }
+            })
+            table.sort(sources, function(left, right)
+              if left.position.y == right.position.y then
+                return left.position.x < right.position.x
+              end
+              return left.position.y < right.position.y
+            end)
+            for _, source in ipairs(sources) do
+              if remaining <= 0 then
+                break
+              end
+              local inventory = source.get_inventory(
+                defines.inventory.chest
+              )
+              if inventory ~= nil and inventory.valid then
+                local available = inventory.get_item_count(item)
+                local requested = math.min(remaining, available)
+                if requested > 0 then
+                  local removed = inventory.remove({
+                    name = item,
+                    count = requested
+                  })
+                  local inserted = target_inventory.insert({
+                    name = item,
+                    count = removed
+                  })
+                  if inserted < removed then
+                    inventory.insert({
+                      name = item,
+                      count = removed - inserted
+                    })
+                  end
+                  remaining = remaining - inserted
+                end
+              end
+            end
+          end
+        end
+      end
+    end
   end
 end
 
@@ -11341,12 +17331,50 @@ mission_api.handle_rocket_event = function(kind, event)
   if silo == nil or not silo.valid then
     return
   end
+  local state = ensure_storage()
+  local force_launches = tonumber(silo.force.rockets_launched) or 0
+  if kind == "launched" then
+    for mission_id, mission in pairs(state.missions) do
+      local ledger = mission.catalog_ledger or
+        state.catalog_ledgers[mission_id]
+      local stage = mission_api.stage_by_id(
+        mission,
+        mission.current_stage_id
+      )
+      local verification = stage and stage.verification or {}
+      if ledger ~= nil and
+        mission_api.force(mission) == silo.force.name and
+        tostring(verification.domain or "") == "rocket-launch" and
+        stage.status ~= "complete" and
+        (mission.status == "active" or
+          mission.status == "paused_strategy") then
+        local observed = tonumber(
+          ledger.observed_force_rockets_launched
+        )
+        if observed == nil then
+          observed = math.max(0, force_launches - 1)
+        end
+        local new_launches = math.max(0, force_launches - observed)
+        if new_launches > 0 then
+          ledger.launch_count =
+            (tonumber(ledger.launch_count) or 0) + new_launches
+        end
+        ledger.observed_force_rockets_launched = force_launches
+        if tostring(stage.id or "") ==
+          "stage-230-final-proof-launch" and new_launches > 0 then
+          ledger.final_launch_tick = game.tick
+        end
+        mission.catalog_ledger = ledger
+        state.catalog_ledgers[mission_id] = ledger
+      end
+    end
+  end
   add_event("rocket_" .. kind, {
     force = silo.force.name,
     surface = silo.surface.name,
     silo_unit_number = silo.unit_number,
     position = position_to_table(silo.position),
-    rockets_launched = tonumber(silo.force.rockets_launched) or 0
+    rockets_launched = force_launches
   })
 end
 
@@ -11364,6 +17392,7 @@ remote.add_interface("factorio_companion", {
   test_approve_mission = mission_api.test_approve_mission,
   test_register_fixture = mission_api.test_register_fixture,
   test_report = mission_api.test_fixture_report,
+  test_spectator_status = mission_api.test_spectator_status,
   test_mutate = mission_api.test_fixture_mutate,
   test_cancel = mission_api.test_cancel_task
 })
@@ -11384,6 +17413,10 @@ end)
 
 script.on_event(defines.events.on_tick, function(event)
   tick_worker_movement()
+  if event.tick % 30 == 0 then
+    mission_api.tick_fixture_intermediate_flow_repairs()
+    mission_api.tick_fixture_rail_feeder_repairs()
+  end
   if event.tick % 120 == 0 then
     for player_key, open in pairs(ensure_storage().gui_open) do
       if open then

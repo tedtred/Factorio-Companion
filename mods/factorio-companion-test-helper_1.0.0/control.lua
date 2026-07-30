@@ -1,3 +1,9 @@
+local function fresh_world_mode()
+  return script.active_mods[
+    "factorio-companion-fresh-test-marker"
+  ] ~= nil
+end
+
 local function call_companion(method, payload)
   if remote.interfaces.factorio_companion == nil or
     remote.interfaces.factorio_companion[method] == nil then
@@ -166,6 +172,277 @@ local function probe_assembler_inserter_connections()
   return {ok = true, connections = result}
 end
 
+local SPECTATOR_FRAME = "fc_fixture_spectator_frame"
+local SPECTATOR_FREE = "fc_fixture_spectator_free"
+local SPECTATOR_WORKER = "fc_fixture_spectator_worker"
+local SPECTATOR_TRAIN = "fc_fixture_spectator_train"
+
+local function spectator_status()
+  local ok, result = pcall(function()
+    return call_companion("test_spectator_status", {})
+  end)
+  if not ok then
+    return {ok = false, error = tostring(result)}
+  end
+  return result
+end
+
+local function spectator_permission_group()
+  local group = game.permissions.get_group("fc-fixture-spectator")
+  if group == nil then
+    group = game.permissions.create_group("fc-fixture-spectator")
+  end
+  for _, action in pairs(defines.input_action) do
+    group.set_allows_action(action, false)
+  end
+  for _, name in ipairs({
+    "start_walking",
+    "stop_walking",
+    "open_gui",
+    "close_gui",
+    "gui_click",
+    "gui_selection_state_changed",
+    "gui_checked_state_changed",
+    "gui_value_changed",
+    "gui_switch_state_changed",
+    "toggle_map",
+    "zoom_in",
+    "zoom_out",
+    "zoom_in_alternative",
+    "zoom_out_alternative",
+    "drag_map"
+  }) do
+    local action = defines.input_action[name]
+    if action ~= nil then
+      group.set_allows_action(action, true)
+    end
+  end
+  return group
+end
+
+local function spectator_frame(player)
+  local frame = player.gui.left[SPECTATOR_FRAME]
+  if frame ~= nil then
+    return frame
+  end
+  frame = player.gui.left.add({
+    type = "frame",
+    name = SPECTATOR_FRAME,
+    direction = "vertical",
+    caption = "Factorio Companion Campaign"
+  })
+  frame.style.minimal_width = 360
+  frame.add({type = "label", name = "mission"})
+  frame.add({type = "label", name = "research"})
+  frame.add({type = "label", name = "catalog"})
+  frame.add({type = "label", name = "science"})
+  frame.add({type = "label", name = "rail"})
+  frame.add({type = "label", name = "workers"})
+  frame.add({type = "label", name = "budget"})
+  frame.add({type = "label", name = "verification"})
+  local controls = frame.add({type = "flow", direction = "horizontal"})
+  controls.add({
+    type = "button",
+    name = SPECTATOR_FREE,
+    caption = "Free camera"
+  })
+  controls.add({
+    type = "button",
+    name = SPECTATOR_WORKER,
+    caption = "Follow worker"
+  })
+  controls.add({
+    type = "button",
+    name = SPECTATOR_TRAIN,
+    caption = "Follow train"
+  })
+  return frame
+end
+
+local function first_active_mission(status)
+  for _, mission in ipairs(status.missions or {}) do
+    if not tostring(mission.id or ""):find("%-military$") then
+      return mission
+    end
+  end
+  return (status.missions or {})[1]
+end
+
+local function update_spectator_overlay(player, status)
+  local frame = spectator_frame(player)
+  local mission = first_active_mission(status) or {}
+  frame.mission.caption =
+    "Stage: " .. tostring(mission.current_stage_id or "not staged") ..
+    " [" .. tostring(mission.status or "idle") .. "]"
+  frame.research.caption =
+    "Research: " .. tostring((status.research or {}).current or "none") ..
+    " (" .. string.format(
+      "%.1f%%",
+      100 * (tonumber((status.research or {}).progress) or 0)
+    ) .. ")"
+  frame.catalog.caption =
+    "Catalog: " .. tostring(mission.catalog_completed or 0) .. "/" ..
+    tostring(mission.catalog_total or 0) .. " | " ..
+    tostring(mission.architecture or "unselected")
+  local science_parts = {}
+  for _, item in ipairs({
+    "automation-science-pack",
+    "logistic-science-pack",
+    "military-science-pack",
+    "chemical-science-pack",
+    "production-science-pack",
+    "utility-science-pack"
+  }) do
+    if (status.science or {})[item] ~= nil then
+      table.insert(
+        science_parts,
+        item:gsub("%-science%-pack", "") .. "=" ..
+        tostring((status.science or {})[item])
+      )
+    end
+  end
+  frame.science.caption = "Science totals: " .. table.concat(science_parts, " ")
+  frame.rail.caption =
+    "Rail deliveries: " .. tostring(status.rail_deliveries or 0) ..
+    " | trains " .. tostring(#(status.trains or {}))
+  frame.workers.caption =
+    "Workers: " .. tostring(#(status.workers or {})) ..
+    " | tick " .. tostring(status.tick or 0) ..
+    " | speed " .. tostring(status.speed or 1)
+  frame.budget.caption =
+    "Budget used: power " .. string.format(
+      "%.0f kW",
+      tonumber(mission.consumed_power_kw) or 0
+    ) .. ", area " .. string.format(
+      "%.0f tiles",
+      tonumber(mission.consumed_area_tiles) or 0
+    )
+  local verification = (status.verification or {})[1] or {}
+  frame.verification.caption =
+    "Verification: " .. tostring(verification.status or "idle") ..
+    " " .. tostring(verification.note or mission.blocker or "")
+end
+
+local function configure_spectator(player)
+  local group = spectator_permission_group()
+  group.add_player(player)
+  player.set_controller({type = defines.controllers.spectator})
+  player.cheat_mode = false
+  storage.spectator_follow = storage.spectator_follow or {}
+  storage.spectator_follow[player.index] = {kind = "free", index = 0}
+  update_spectator_overlay(player, spectator_status())
+end
+
+local function enable_spectator_mode(spec)
+  spec = spec or {}
+  local speed = tonumber(spec.speed) or 4
+  if speed ~= 1 and speed ~= 4 and speed ~= 10 and speed ~= 64 then
+    return {ok = false, error = "watch speed must be 1, 4, 10, or 64"}
+  end
+  storage.spectator_mode = true
+  storage.spectator_speed = speed
+  storage.spectator_follow = storage.spectator_follow or {}
+  game.speed = speed
+  for _, player in pairs(game.connected_players) do
+    configure_spectator(player)
+  end
+  return {
+    ok = true,
+    speed = game.speed,
+    address = "127.0.0.1:34197",
+    permission_group = "fc-fixture-spectator"
+  }
+end
+
+local function spectator_follow_target(player, status)
+  local follow = (storage.spectator_follow or {})[player.index]
+  if follow == nil or follow.kind == "free" then
+    return
+  end
+  local values = follow.kind == "worker" and
+    (status.workers or {}) or (status.trains or {})
+  if #values == 0 then
+    follow.kind = "free"
+    return
+  end
+  follow.index = math.max(1, math.min(#values, tonumber(follow.index) or 1))
+  local target = values[follow.index]
+  local position = target and target.position
+  local surface = target and target.surface
+  if position ~= nil and surface ~= nil and game.surfaces[surface] ~= nil then
+    player.teleport(position, game.surfaces[surface])
+  end
+end
+
+local function spectator_tick(event)
+  if not storage.spectator_mode or event.tick % 30 ~= 0 then
+    return
+  end
+  local status = spectator_status()
+  if not status.ok then
+    return
+  end
+  for _, player in pairs(game.connected_players) do
+    update_spectator_overlay(player, status)
+    spectator_follow_target(player, status)
+  end
+end
+
+local function spectator_gui_click(event)
+  if not storage.spectator_mode or event.element == nil or
+    not event.element.valid then
+    return
+  end
+  local player = game.get_player(event.player_index)
+  if player == nil then
+    return
+  end
+  storage.spectator_follow = storage.spectator_follow or {}
+  local follow = storage.spectator_follow[player.index] or {
+    kind = "free",
+    index = 0
+  }
+  if event.element.name == SPECTATOR_FREE then
+    follow = {kind = "free", index = 0}
+  elseif event.element.name == SPECTATOR_WORKER then
+    follow = {
+      kind = "worker",
+      index = follow.kind == "worker" and follow.index + 1 or 1
+    }
+  elseif event.element.name == SPECTATOR_TRAIN then
+    follow = {
+      kind = "train",
+      index = follow.kind == "train" and follow.index + 1 or 1
+    }
+  end
+  storage.spectator_follow[player.index] = follow
+end
+
+local function fresh_world_status()
+  local surface = game.surfaces.nauvis or game.surfaces[1]
+  local force = game.forces.player
+  local researched = {}
+  for name, technology in pairs(force.technologies) do
+    if technology.researched then
+      table.insert(researched, name)
+    end
+  end
+  table.sort(researched)
+  local fixture_tiles = surface.find_tiles_filtered({
+    area = {{-64, -64}, {64, 64}},
+    name = "refined-concrete",
+    limit = 1
+  })
+  return {
+    ok = true,
+    marker_enabled = fresh_world_mode(),
+    fixture_initialized = storage.fixture ~= nil,
+    refined_concrete_near_spawn = #fixture_tiles,
+    researched_technologies = researched,
+    game_speed = game.speed
+  }
+end
+
 remote.add_interface("factorio_companion_test_helper", {
   approve = function(plan_id)
     return call_companion("test_approve", plan_id)
@@ -189,6 +466,15 @@ remote.add_interface("factorio_companion_test_helper", {
   fixture = function()
     return storage.fixture or {}
   end,
+  watch = function(spec)
+    return enable_spectator_mode(spec)
+  end,
+  spectator_status = function()
+    return spectator_status()
+  end,
+  fresh_status = function()
+    return fresh_world_status()
+  end,
   probe_inserter_directions = function()
     return probe_inserter_directions()
   end,
@@ -211,6 +497,9 @@ commands.add_command("fctest", "Fixture-only RCON bridge.", function(command)
     report = "test_report",
     mutate = "test_mutate",
     cancel = "test_cancel",
+    watch = "watch",
+    spectator_status = "spectator_status",
+    fresh_status = "fresh_status",
     probe_inserters = "probe_inserter_directions",
     probe_miners = "probe_mining_directions",
     probe_assembler_inserters = "probe_assembler_inserter_connections"
@@ -220,7 +509,7 @@ commands.add_command("fctest", "Fixture-only RCON bridge.", function(command)
     return
   end
   local payload = argument
-  if method == "mutate" then
+  if method == "mutate" or method == "watch" then
     local ok, decoded = pcall(helpers.json_to_table, argument)
     if not ok then
       rcon.print(helpers.table_to_json({ok = false, error = "invalid fixture JSON"}))
@@ -229,7 +518,13 @@ commands.add_command("fctest", "Fixture-only RCON bridge.", function(command)
     payload = decoded
   end
   local result
-  if method == "probe_inserters" then
+  if method == "watch" then
+    result = enable_spectator_mode(payload)
+  elseif method == "spectator_status" then
+    result = spectator_status()
+  elseif method == "fresh_status" then
+    result = fresh_world_status()
+  elseif method == "probe_inserters" then
     result = probe_inserter_directions()
   elseif method == "probe_miners" then
     result = probe_mining_directions()
@@ -242,5 +537,26 @@ commands.add_command("fctest", "Fixture-only RCON bridge.", function(command)
 end)
 
 local fixture = require("fixture")
-script.on_init(fixture.on_init)
-script.on_event(defines.events.on_tick, fixture.on_tick)
+script.on_init(function()
+  if not fresh_world_mode() then
+    fixture.on_init()
+  end
+  storage.fresh_world_mode = fresh_world_mode()
+  storage.spectator_mode = storage.spectator_mode or false
+  storage.spectator_follow = storage.spectator_follow or {}
+end)
+script.on_event(defines.events.on_tick, function(event)
+  if not fresh_world_mode() then
+    fixture.on_tick(event)
+  end
+  spectator_tick(event)
+end)
+script.on_event(defines.events.on_player_joined_game, function(event)
+  if storage.spectator_mode then
+    local player = game.get_player(event.player_index)
+    if player ~= nil then
+      configure_spectator(player)
+    end
+  end
+end)
+script.on_event(defines.events.on_gui_click, spectator_gui_click)
