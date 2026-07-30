@@ -125,6 +125,21 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("local WORKER_SUPPLY_ARRIVAL_DISTANCE = 2.5", CONTROL)
         self.assertIn("mission_api.finish_worker_movement", supply_trip)
         self.assertIn("source_positions[first].x + source_positions[second].x", CONTROL)
+        self.assertIn(
+            "worker_supply_origin(task, surface, needed_items, worker)",
+            supply_trip,
+        )
+        self.assertIn(
+            "distance(candidate, worker.position) <= 0.1",
+            CONTROL,
+        )
+        self.assertIn(
+            "mission_api.worker_position_is_stable",
+            CONTROL[
+                CONTROL.index("local function worker_supply_origin") :
+                CONTROL.index("local function worker_logistic_network")
+            ],
+        )
 
     def test_worker_keeps_walking_while_a_physical_path_is_pending(self):
         request_start = CONTROL.index("local function request_worker_path")
@@ -140,6 +155,9 @@ class LuaStaticTests(unittest.TestCase):
             "direction_toward(entity.position, destination)",
             request_path,
         )
+        self.assertIn("radius = 0.25", request_path)
+        self.assertIn("path_resolution_modifier = 1", request_path)
+        self.assertIn("max_gap_size = 0", request_path)
 
         pending_start = CONTROL.index(
             'if record.path_status == "pending" then',
@@ -610,6 +628,32 @@ class LuaStaticTests(unittest.TestCase):
             '"input endpoint belt egress is blocked"',
             CONTROL,
         )
+        self.assertIn(
+            'source_mode == "local_output_buffer"',
+            CONTROL,
+        )
+        self.assertIn(
+            'source_mode == "managed_output_buffer"',
+            CONTROL,
+        )
+        self.assertIn(
+            '"local input mining drill does not feed the approved chest"',
+            CONTROL,
+        )
+        self.assertIn(
+            '"managed output inserter does not feed the approved chest"',
+            CONTROL,
+        )
+        self.assertIn("action.destination_target_counts == true", CONTROL)
+        self.assertIn(
+            "target_count - destination.get_item_count(name)",
+            CONTROL,
+        )
+        self.assertIn(
+            'if unit_number == nil and entity_name == "" then',
+            CONTROL,
+        )
+        self.assertIn('if entity_name ~= "" then', CONTROL)
         self.assertIn(
             "local MAX_SITE_CONTEXT_RESOURCE_SAMPLES_PER_NAME = 512",
             CONTROL,

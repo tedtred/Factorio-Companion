@@ -4988,6 +4988,16 @@ class MiningCapabilityPlanner:
             if fluid_requirements
             else ()
         )
+        local_output_buffers = bool(
+            sketch.strategy_preferences.get(
+                "local_output_buffers",
+                False,
+            )
+        )
+        if local_output_buffers and fluid_requirements:
+            raise MissionStrategyRequired(
+                "local mining output buffers do not support fluid-assisted ores"
+            )
         allocated_fluid_endpoint_ids = {
             allocation.endpoint_id
             for allocation in fluid_allocations
@@ -5196,7 +5206,9 @@ class MiningCapabilityPlanner:
                                 )
                             )
                             for distance in (
-                                range(1, 3) if requires_fluid else ()
+                                range(1, 7)
+                                if local_output_buffers
+                                else (range(1, 3) if requires_fluid else ())
                             )
                         }
                         lateral_offset = (
@@ -5371,13 +5383,24 @@ class MiningCapabilityPlanner:
                 }[direction]
                 direct_output = not requires_fluid
                 if direct_output:
-                    chest_action = ""
+                    chest_action = (
+                        add_build(
+                            chest_name,
+                            chest,
+                            Direction.NORTH,
+                            f"local-buffer:{item}",
+                            block_id,
+                        )
+                        if local_output_buffers
+                        else ""
+                    )
                     drill_action = add_build(
                         "electric-mining-drill",
                         drill,
                         direction,
                         f"mine:{item}",
                         block_id,
+                        ((chest_action,) if chest_action else ()),
                     )
                     egress_inserter_position = None
                     egress_belt_position = chest
@@ -5490,6 +5513,82 @@ class MiningCapabilityPlanner:
                 self._rate_per_drill(item)
                 * mining_productivity_multiplier
             )
+            if local_output_buffers:
+                remaining_rate = build_rates[item]
+                for endpoint_index, source in enumerate(
+                    sorted(
+                        source_buffers[item],
+                        key=lambda value: (
+                            value["position"].y,
+                            value["position"].x,
+                        ),
+                    ),
+                    1,
+                ):
+                    endpoint_rate = min(remaining_rate, rate_per_drill)
+                    if endpoint_rate <= 0:
+                        break
+                    remaining_rate -= endpoint_rate
+                    chest_position = source["position"]
+                    endpoint_id = (
+                        f"fc-mission-input-{self.mission.spec.id}-"
+                        f"{self.stage.id}-{item}-{endpoint_index:02d}"
+                    )
+                    register_id = f"register-{item}-{endpoint_index:02d}"
+                    actions.append(
+                        PlanAction(
+                            register_id,
+                            "register_input",
+                            f"Register local {item} mining buffer.",
+                            {
+                                "endpoint_id": endpoint_id,
+                                "entity": chest_name,
+                                "item": item,
+                                "rate_per_minute": endpoint_rate,
+                                "position": chest_position.to_dict(),
+                                "owner_player": (
+                                    self.mission.spec.owner_player
+                                ),
+                                "block_id": (
+                                    f"mining-{item}-{endpoint_index:02d}"
+                                ),
+                                "source_mode": "local_output_buffer",
+                                "source_entity": "electric-mining-drill",
+                                "source_position": source[
+                                    "drill_position"
+                                ].to_dict(),
+                                "source_direction": source["direction"],
+                            },
+                            depends_on=(
+                                source["chest_action"],
+                                source["drill_action"],
+                            ),
+                            idempotency_key=(
+                                f"{self.mission.spec.id}:"
+                                f"{self.stage.id}:{register_id}"
+                            ),
+                        )
+                    )
+                    endpoint_contracts.append(
+                        {
+                            "endpoint_id": endpoint_id,
+                            "item": item,
+                            "rate_per_minute": endpoint_rate,
+                            "position": chest_position.to_dict(),
+                            "source_mode": "local_output_buffer",
+                            "source_entity": "electric-mining-drill",
+                            "source_position": source[
+                                "drill_position"
+                            ].to_dict(),
+                            "source_direction": source["direction"],
+                        }
+                    )
+                if remaining_rate > 1e-6:
+                    raise MissionStrategyRequired(
+                        f"{item} local buffers are short "
+                        f"{remaining_rate:g}/min"
+                    )
+                continue
             if rate_per_drill > collector_capacity + 1e-6:
                 raise MissionStrategyRequired(
                     f"{item} drill output {rate_per_drill:g}/min exceeds "
@@ -7021,8 +7120,7 @@ class SmeltingCapabilityPlanner:
             )
         )
         lane_spacing = 3
-        # The next row begins immediately after the prior row's six-tile
-        # registered output egress.
+        # Keep enough vertical service space for independent ore and fuel routes.
         row_spacing = 16
         row_offsets: dict[str, int] = {}
         first_source_port_y = source_port_y_by_item[
@@ -7284,10 +7382,6 @@ class SmeltingCapabilityPlanner:
                         chest = collector.offset(0, 2)
                         fixed.add(_position_tile(collector.offset(0, 1)))
                     fixed.add(_position_tile(chest))
-                    fixed.update(
-                        _position_tile(chest.offset(0, distance))
-                        for distance in range(1, 7)
-                    )
             candidate_coal_ys = [
                 math.floor(candidate_y + row_offsets[output_item] - 4)
                 for output_item in ordered_outputs
@@ -7692,7 +7786,9 @@ class SmeltingCapabilityPlanner:
             lane_offsets = tuple(
                 offset for group in lane_groups for offset in group
             )
-            direct_output_inserters: list[str] = []
+            direct_output_inserters: list[
+                tuple[str, str, Position, int]
+            ] = []
             for index, lane_offset in enumerate(lane_offsets):
                 lane = Position(
                     base_x + lane_offset,
@@ -7732,14 +7828,24 @@ class SmeltingCapabilityPlanner:
                     output_dependencies.append(
                         output_belts[math.floor(lane.x)]
                     )
+                output_inserter_position = lane.offset(
+                    0,
+                    output_inserter_offset,
+                )
+                output_inserter_direction = Direction.NORTH
                 direct_output_inserters.append(
-                    add_build(
+                    (
+                        add_build(
+                            "inserter",
+                            output_inserter_position,
+                            output_inserter_direction,
+                            f"output:{output_item}",
+                            block_id,
+                            depends_on=tuple(output_dependencies),
+                        ),
                         "inserter",
-                        lane.offset(0, output_inserter_offset),
-                        Direction.NORTH,
-                        f"output:{output_item}",
-                        block_id,
-                        depends_on=tuple(output_dependencies),
+                        output_inserter_position,
+                        output_inserter_direction,
                     )
                 )
 
@@ -7748,7 +7854,12 @@ class SmeltingCapabilityPlanner:
                 per_chest_rate = output_contract_rates[output_item][collector_index]
                 block_id = f"smelting-{output_item}-buffer-{collector_index + 1:02d}"
                 if compact_direct_outputs:
-                    collector_inserter = direct_output_inserters[
+                    (
+                        collector_inserter,
+                        source_entity,
+                        source_position,
+                        source_direction,
+                    ) = direct_output_inserters[
                         collector_index
                     ]
                     output_chest_position = Position(
@@ -7756,10 +7867,13 @@ class SmeltingCapabilityPlanner:
                         row_center_y + output_belt_offset,
                     )
                 else:
+                    source_entity = collector_inserter_name
+                    source_position = Position(collector_x, output_y + 1)
+                    source_direction = Direction.NORTH
                     collector_inserter = add_build(
-                        collector_inserter_name,
-                        Position(collector_x, output_y + 1),
-                        Direction.NORTH,
+                        source_entity,
+                        source_position,
+                        source_direction,
                         f"collect:{output_item}",
                         block_id,
                         depends_on=(output_belts[math.floor(collector_x)],),
@@ -7775,12 +7889,6 @@ class SmeltingCapabilityPlanner:
                     f"buffer:{output_item}",
                     block_id,
                     depends_on=(collector_inserter,),
-                )
-                egress_inserter_position = output_chest_position.offset(0, 1)
-                egress_belt_position = output_chest_position.offset(0, 2)
-                egress_tiles.update(
-                    _position_tile(output_chest_position.offset(0, distance))
-                    for distance in range(1, 7)
                 )
                 endpoint_id = (
                     f"fc-mission-input-{self.mission.spec.id}-"
@@ -7802,13 +7910,10 @@ class SmeltingCapabilityPlanner:
                                 "position": output_chest_position.to_dict(),
                                 "owner_player": self.mission.spec.owner_player,
                                 "block_id": block_id,
-                                "egress_direction": Direction.SOUTH,
-                                "egress_inserter_position": (
-                                    egress_inserter_position.to_dict()
-                                ),
-                                "egress_belt_position": (
-                                    egress_belt_position.to_dict()
-                                ),
+                                "source_mode": "managed_output_buffer",
+                                "source_entity": source_entity,
+                                "source_position": source_position.to_dict(),
+                                "source_direction": source_direction,
                             },
                             depends_on=(output_chest,),
                             idempotency_key=(
@@ -7823,13 +7928,10 @@ class SmeltingCapabilityPlanner:
                             "item": output_item,
                             "rate_per_minute": per_chest_rate,
                             "position": output_chest_position.to_dict(),
-                            "egress_direction": Direction.SOUTH,
-                            "egress_inserter_position": (
-                                egress_inserter_position.to_dict()
-                            ),
-                            "egress_belt_position": (
-                                egress_belt_position.to_dict()
-                            ),
+                            "source_mode": "managed_output_buffer",
+                            "source_entity": source_entity,
+                            "source_position": source_position.to_dict(),
+                            "source_direction": source_direction,
                         }
                     )
 

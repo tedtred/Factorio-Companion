@@ -57,6 +57,27 @@ class CopilotModelTests(unittest.TestCase):
 
         self.assertEqual(restored, endpoint)
 
+    def test_input_endpoint_round_trips_local_producer_contract(self):
+        endpoint = InputEndpoint(
+            "iron-mine-1",
+            "iron-ore",
+            30,
+            43,
+            Position(10.5, 20.5),
+            0,
+            "player",
+            "nauvis",
+            2,
+            source_mode="local_output_buffer",
+            source_entity="electric-mining-drill",
+            source_position=Position(10.5, 22.5),
+            source_direction=0,
+        )
+
+        restored = InputEndpoint.from_dict(endpoint.to_dict())
+
+        self.assertEqual(restored, endpoint)
+
     def test_fluid_endpoint_round_trips_connection_and_temperature(self):
         endpoint = FluidEndpoint(
             "lubricant-tank",

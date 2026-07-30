@@ -2884,6 +2884,78 @@ class MissionEngineTests(unittest.TestCase):
             {"copper-ore": 30, "iron-ore": 60},
         )
 
+        local_sketch = replace(
+            sketch,
+            id=f"{sketch.id}-local",
+            strategy_preferences={
+                **sketch.strategy_preferences,
+                "local_output_buffers": True,
+            },
+        )
+        local_plan = MiningCapabilityPlanner(
+            mission,
+            stage,
+            mining_snapshot,
+            catalog,
+        ).compile(local_sketch, mining_capability)
+        self.assertNotIn("transport-belt", local_plan.required_items)
+        self.assertNotIn("inserter", local_plan.required_items)
+        self.assertEqual(local_plan.required_items["steel-chest"], 2)
+        local_actions = {
+            action.id: action for action in local_plan.actions
+        }
+        for action in local_plan.actions:
+            if action.payload.get("entity") != "electric-mining-drill":
+                continue
+            self.assertEqual(len(action.depends_on), 1)
+            self.assertEqual(
+                local_actions[action.depends_on[0]].payload.get("entity"),
+                "steel-chest",
+            )
+        self.assertEqual(
+            len(
+                [
+                    action
+                    for action in local_plan.actions
+                    if action.type == "register_input"
+                ]
+            ),
+            2,
+        )
+        local_build_tiles = {
+            (
+                math.floor(
+                    Position.from_dict(action.payload["position"]).x
+                ),
+                math.floor(
+                    Position.from_dict(action.payload["position"]).y
+                ),
+            )
+            for action in local_plan.actions
+            if action.type == "build"
+        }
+        for action in local_plan.actions:
+            if action.type != "register_input":
+                continue
+            self.assertEqual(
+                action.payload["source_mode"],
+                "local_output_buffer",
+            )
+            self.assertEqual(
+                action.payload["source_entity"],
+                "electric-mining-drill",
+            )
+            self.assertNotIn("egress_inserter_position", action.payload)
+            self.assertNotIn("egress_belt_position", action.payload)
+            source_position = Position.from_dict(
+                action.payload["source_position"]
+            )
+            source_tile = (
+                math.floor(source_position.x),
+                math.floor(source_position.y),
+            )
+            self.assertIn(source_tile, local_build_tiles)
+
     def test_campaign_mining_uses_measured_safe_transfer_buffers(self):
         outputs = {
             "iron-ore": 1200,
@@ -3968,64 +4040,40 @@ class MissionEngineTests(unittest.TestCase):
                 for action in plan.actions
             )
         )
-        build_tiles = {
-            (
-                math.floor(
-                    Position.from_dict(action.payload["position"]).x
-                ),
-                math.floor(
-                    Position.from_dict(action.payload["position"]).y
-                ),
-            )
-            for action in plan.actions
-            if action.type == "build"
-        }
-        world_blocker_tiles = {
-            (
-                math.floor(
-                    Position.from_dict(value["position"]).x
-                ),
-                math.floor(
-                    Position.from_dict(value["position"]).y
-                ),
-            )
-            for value in (
-                *smelting_snapshot.site_context["blockers"],
-                *smelting_snapshot.site_context["power_poles"],
-            )
-        }
+        actions_by_id = {action.id: action for action in plan.actions}
         for action in plan.actions:
             if action.type != "register_input":
                 continue
             chest = Position.from_dict(action.payload["position"])
-            egress_inserter = Position.from_dict(
-                action.payload["egress_inserter_position"]
+            source_position = Position.from_dict(
+                action.payload["source_position"]
             )
-            egress_belt = Position.from_dict(
-                action.payload["egress_belt_position"]
+            self.assertEqual(
+                action.payload["source_mode"],
+                "managed_output_buffer",
             )
-            self.assertEqual(action.payload["egress_direction"], Direction.SOUTH)
-            self.assertEqual(egress_inserter, chest.offset(0, 1))
-            self.assertEqual(egress_belt, chest.offset(0, 2))
-            self.assertNotIn(
-                (math.floor(egress_inserter.x), math.floor(egress_inserter.y)),
-                build_tiles,
+            self.assertEqual(
+                action.payload["source_direction"],
+                Direction.NORTH,
             )
-            self.assertNotIn(
-                (math.floor(egress_belt.x), math.floor(egress_belt.y)),
-                build_tiles,
+            self.assertEqual(source_position.offset(0, 1), chest)
+            source_action = next(
+                candidate
+                for candidate in plan.actions
+                if candidate.type == "build"
+                and candidate.payload.get("entity")
+                == action.payload["source_entity"]
+                and candidate.payload.get("position")
+                == action.payload["source_position"]
             )
-            self.assertNotIn(
-                (
-                    math.floor(egress_inserter.x),
-                    math.floor(egress_inserter.y),
-                ),
-                world_blocker_tiles,
+            self.assertEqual(
+                source_action.payload["direction"],
+                action.payload["source_direction"],
             )
-            self.assertNotIn(
-                (math.floor(egress_belt.x), math.floor(egress_belt.y)),
-                world_blocker_tiles,
-            )
+            output_chest_action = actions_by_id[action.depends_on[0]]
+            self.assertIn(source_action.id, output_chest_action.depends_on)
+            self.assertNotIn("egress_inserter_position", action.payload)
+            self.assertNotIn("egress_belt_position", action.payload)
         self.assertNotIn(
             (-25, -3),
             {

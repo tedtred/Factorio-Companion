@@ -8008,7 +8008,7 @@ local function total_supply_items(force_name, surface_name, position, reach_dist
   return counts
 end
 
-local function worker_supply_origin(task, surface, items)
+local function worker_supply_origin(task, surface, items, worker)
   local requested = false
   for _, count in pairs(items or {}) do
     if (tonumber(count) or 0) > 0 then
@@ -8023,6 +8023,12 @@ local function worker_supply_origin(task, surface, items)
   local chests = state.supply_chests[supply_key(task.force)] or {}
   local candidates = {}
   local source_positions = {}
+  if worker ~= nil and worker.valid then
+    table.insert(candidates, {
+      x = worker.position.x,
+      y = worker.position.y
+    })
+  end
   for _, unit_number in ipairs(sorted_keys(chests)) do
     local chest = chests[unit_number]
     if chest.surface == surface.name then
@@ -8032,9 +8038,24 @@ local function worker_supply_origin(task, surface, items)
           x = entity.position.x,
           y = entity.position.y
         }
-        table.insert(candidates, position)
         if #source_positions < 32 then
           table.insert(source_positions, position)
+        end
+        if worker ~= nil and worker.valid then
+          local approaches = mission_api.worker_approach_positions(
+            surface,
+            get_force(task.force),
+            position,
+            worker,
+            worker.position,
+            false,
+            WORKER_SUPPLY_ARRIVAL_DISTANCE
+          )
+          for _, approach in ipairs(approaches) do
+            table.insert(candidates, approach)
+          end
+        else
+          table.insert(candidates, position)
         end
       end
     end
@@ -8050,14 +8071,26 @@ local function worker_supply_origin(task, surface, items)
   local best_candidate = nil
   local best_coverage = 0
   for _, candidate in ipairs(candidates) do
+    local is_current_position = worker ~= nil and worker.valid and
+      distance(candidate, worker.position) <= 0.1
+    local is_stable = worker == nil or not worker.valid or
+      is_current_position or mission_api.worker_position_is_stable(
+        surface,
+        get_force(task.force),
+        candidate,
+        worker
+      )
     -- Workers stop beside a chest or midpoint. Keep two tiles of margin so
     -- every chest counted here remains reachable from the standing position.
-    local available = total_supply_items(
-      task.force,
-      surface.name,
-      candidate,
-      WORKER_REACH_DISTANCE - 2
-    )
+    local available = {}
+    if is_stable then
+      available = total_supply_items(
+        task.force,
+        surface.name,
+        candidate,
+        WORKER_REACH_DISTANCE - 2
+      )
+    end
     local sufficient = true
     local coverage = 0
     for name, count in pairs(items or {}) do
@@ -8316,9 +8349,11 @@ local function request_worker_path(record, entity, destination)
       start = entity.position,
       goal = destination,
       force = entity.force,
-      radius = 1,
+      radius = 0.25,
       can_open_gates = true,
       pathfind_flags = {cache = false},
+      path_resolution_modifier = 1,
+      max_gap_size = 0,
       entity_to_ignore = entity
     })
   end)
@@ -8967,6 +9002,7 @@ mission_api.approved_entity_by_unit_number = function(
   entity_name,
   approved_position
 )
+  entity_name = trim(entity_name)
   unit_number = tonumber(unit_number)
   if unit_number ~= nil and unit_number <= 0 then
     unit_number = nil
@@ -8978,18 +9014,24 @@ mission_api.approved_entity_by_unit_number = function(
     end)
   end
   if entity ~= nil and entity.valid and entity.surface == surface and
-    entity.name == entity_name then
+    (entity_name == "" or entity.name == entity_name) then
     return entity
+  end
+  if unit_number == nil and entity_name == "" then
+    return nil
   end
   local position = table_to_position(approved_position)
   if position == nil then
     return nil
   end
-  local candidates = surface.find_entities_filtered({
-    name = entity_name,
+  local filter = {
     position = position,
     radius = unit_number == nil and 1 or WORKER_REACH_DISTANCE
-  })
+  }
+  if entity_name ~= "" then
+    filter.name = entity_name
+  end
+  local candidates = surface.find_entities_filtered(filter)
   table.sort(candidates, function(left, right)
     local left_distance = distance(left.position, position)
     local right_distance = distance(right.position, position)
@@ -9804,6 +9846,14 @@ mission_api.worker_transfer_inventory = function(
   if source == destination then
     return false, "transfer source and destination are identical"
   end
+  if action.destination_target_counts == true then
+    for name, target_count in pairs(items) do
+      items[name] = math.max(
+        0,
+        target_count - destination.get_item_count(name)
+      )
+    end
+  end
   for _, owner in ipairs({source_owner, destination_owner}) do
     if owner ~= worker and owner.position ~= nil and
       distance(worker.position, owner.position) >
@@ -10042,6 +10092,15 @@ mission_api.worker_set_direction = function(
 end
 
 local function store_input_egress(endpoint, action)
+  local source_mode = trim(action.source_mode)
+  if source_mode ~= "" then
+    endpoint.source_mode = source_mode
+    endpoint.source_entity = trim(action.source_entity)
+    local source_position = table_to_position(action.source_position)
+    endpoint.source_position =
+      source_position and position_to_table(source_position) or nil
+    endpoint.source_direction = tonumber(action.source_direction)
+  end
   local egress_inserter_position =
     table_to_position(action.egress_inserter_position)
   local egress_belt_position =
@@ -10057,7 +10116,59 @@ local function store_input_egress(endpoint, action)
     position_to_table(egress_belt_position)
 end
 
+mission_api.validate_input_source = function(surface, force, action)
+  local source_mode = trim(action.source_mode)
+  local endpoint_position = table_to_position(action.position)
+  local source_position = table_to_position(action.source_position)
+  local source_name = trim(action.source_entity)
+  if endpoint_position == nil or source_position == nil or source_name == "" then
+    return false, "input endpoint source contract is incomplete"
+  end
+  local source = surface.find_entity(source_name, source_position)
+  local expected_type = nil
+  if source_mode == "local_output_buffer" then
+    expected_type = "mining-drill"
+  elseif source_mode == "managed_output_buffer" then
+    expected_type = "inserter"
+  else
+    return false, "input endpoint source mode is unsupported"
+  end
+  if source == nil or not source.valid or source.force.name ~= force.name or
+    source.type ~= expected_type then
+    if source_mode == "local_output_buffer" then
+      return false, "approved local input mining drill is missing"
+    end
+    return false, "approved managed output inserter is missing"
+  end
+  local source_direction = tonumber(action.source_direction)
+  if source_direction ~= nil and source.direction ~= source_direction then
+    if source_mode == "local_output_buffer" then
+      return false, "local input mining drill direction changed after approval"
+    end
+    return false, "managed output inserter direction changed after approval"
+  end
+  local drop_position = nil
+  pcall(function()
+    drop_position = table_to_position(source.drop_position)
+  end)
+  if drop_position == nil or distance(drop_position, endpoint_position) > 0.75 then
+    if source_mode == "local_output_buffer" then
+      return false, "local input mining drill does not feed the approved chest"
+    end
+    return false, "managed output inserter does not feed the approved chest"
+  end
+  return true, nil
+end
+
 local function validate_input_egress(surface, force, action)
+  local source_mode = trim(action.source_mode)
+  if source_mode == "local_output_buffer" or
+    source_mode == "managed_output_buffer" then
+    return mission_api.validate_input_source(surface, force, action)
+  end
+  if source_mode ~= "" then
+    return false, "input endpoint source mode is unsupported"
+  end
   local raw_inserter = action.egress_inserter_position
   local raw_belt = action.egress_belt_position
   if raw_inserter == nil and raw_belt == nil then
@@ -13117,7 +13228,7 @@ local function bridge_work_package_step(payload)
         task.progress_note
       )
     end
-    local origin = worker_supply_origin(task, surface, needed_items)
+    local origin = worker_supply_origin(task, surface, needed_items, worker)
     if origin == nil then
       local message = "registered same-surface depot is missing"
       block_work_package(task, package, record, message)

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from factorio_companion.blueprint_ir import BlueprintEntity, BlueprintIR
 from factorio_companion.copilot_models import (
     GoalSpec,
+    InputEndpoint,
     PlanAction,
     PlanRevision,
 )
@@ -21,6 +22,7 @@ from factorio_companion.fresh_bootstrap import (
     bootstrap_mission,
     bootstrap_worker_supply_targets,
     compile_power_direction_repair,
+    compile_power_fuel_delivery,
     inventory_preparation_plan,
     project_hand_crafting,
     select_bootstrap_site,
@@ -429,6 +431,84 @@ class FreshBootstrapTests(unittest.TestCase):
             {"x": -40.5, "y": 2.5},
         )
 
+    def test_power_fuel_delivery_tops_up_from_registered_mining(self):
+        mission = bootstrap_mission("fuel-delivery", "capability-hash")
+        power = PlanRevision(
+            "power-plan",
+            1,
+            GoalSpec(
+                "power",
+                "power",
+                "power",
+                1,
+                "player",
+                "nauvis",
+            ),
+            "Power",
+            "Power",
+            (),
+            entity_previews=(
+                {
+                    "name": "wooden-chest",
+                    "position": {"x": -40.5, "y": 2.5},
+                    "role": "fuel-buffer",
+                },
+            ),
+        )
+        endpoint = InputEndpoint(
+            "coal-buffer",
+            "coal",
+            30,
+            123,
+            Position(40.5, -20.5),
+            0,
+            "player",
+            "nauvis",
+            1,
+            source_mode="local_output_buffer",
+        )
+        site = BootstrapSite(
+            Position(0, 0),
+            {
+                "left": -48,
+                "top": -48,
+                "right": 48,
+                "bottom": 48,
+            },
+            {},
+            (),
+            (0.0, 0, 0.0, 0.0, 0.0),
+        )
+
+        plan = compile_power_fuel_delivery(
+            mission,
+            "bootstrap-1",
+            power,
+            endpoint,
+            site,
+            {},
+            craft_catalog(),
+            world_profile_fingerprint="world",
+            seed=42,
+        )
+
+        self.assertEqual(plan.required_items, {})
+        self.assertEqual(len(plan.actions), 2)
+        withdraw, deliver = plan.actions
+        self.assertEqual(withdraw.payload["source_unit_number"], 123)
+        self.assertEqual(
+            withdraw.payload["source_endpoint_id"],
+            "coal-buffer",
+        )
+        self.assertTrue(withdraw.payload["destination_target_counts"])
+        self.assertTrue(withdraw.payload["wait_for_items"])
+        self.assertEqual(deliver.depends_on, (withdraw.id,))
+        self.assertTrue(deliver.payload["destination_target_counts"])
+        self.assertEqual(deliver.payload["destination_position"], {
+            "x": -40.5,
+            "y": 2.5,
+        })
+
     def test_temporary_furnaces_load_a_cycle_before_unloading(self):
         mission = bootstrap_mission("batches", "capability-hash")
         site = BootstrapSite(
@@ -491,6 +571,72 @@ class FreshBootstrapTests(unittest.TestCase):
             "bootstrap-batch-order-unload-iron-ore-01-01",
             second_cycle_load.depends_on,
         )
+
+    def test_registered_extraction_replaces_repeat_hand_mining(self):
+        mission = bootstrap_mission("registered-ore", "capability-hash")
+        site = BootstrapSite(
+            Position(0, 0),
+            {
+                "left": -48,
+                "top": -48,
+                "right": 48,
+                "bottom": 48,
+            },
+            {},
+            (),
+            (0.0, 0, 0.0, 0.0, 0.0),
+        )
+
+        plan, _ = inventory_preparation_plan(
+            mission,
+            "bootstrap-1",
+            {},
+            site,
+            {
+                "resource_samples_by_name": {
+                    "coal": [{"position": {"x": 20, "y": 20}}],
+                    "iron-ore": [{"position": {"x": 10, "y": 10}}],
+                },
+                "blockers": [],
+            },
+            craft_catalog(),
+            stage_suffix="plates",
+            plan_suffix="registered-source",
+            targets={"transport-belt": 100},
+            furnace_positions=(Position(-2, 0), Position(2, 0)),
+            material_sources=(
+                {
+                    "id": "mission-iron-1",
+                    "item": "iron-ore",
+                    "entity": "wooden-chest",
+                    "position": {"x": 10.5, "y": 12.5},
+                    "rate_per_minute": 30,
+                },
+            ),
+            world_profile_fingerprint="world",
+            seed=424242,
+        )
+
+        iron_actions = [
+            action
+            for action in plan.actions
+            if action.payload.get("item") == "iron-ore"
+            or "iron-ore" in action.payload.get("items", {})
+        ]
+        self.assertTrue(iron_actions)
+        self.assertTrue(
+            all(action.type != "mine_entity" for action in iron_actions)
+        )
+        withdrawal = next(
+            action
+            for action in iron_actions
+            if action.type == "transfer_inventory"
+        )
+        self.assertEqual(
+            withdrawal.payload["source_endpoint_id"],
+            "mission-iron-1",
+        )
+        self.assertTrue(withdrawal.payload["wait_for_items"])
 
     def test_mining_contract_binds_the_surveyed_resource_patch(self):
         context = {

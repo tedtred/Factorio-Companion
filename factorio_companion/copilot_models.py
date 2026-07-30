@@ -110,6 +110,10 @@ class InputEndpoint:
     egress_inserter_position: Position | None = None
     egress_belt_position: Position | None = None
     egress_available: bool | None = None
+    source_mode: str = ""
+    source_entity: str = ""
+    source_position: Position | None = None
+    source_direction: int | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "InputEndpoint":
@@ -149,6 +153,18 @@ class InputEndpoint:
                 if data.get("egress_available") is not None
                 else None
             ),
+            source_mode=str(data.get("source_mode", "")),
+            source_entity=str(data.get("source_entity", "")),
+            source_position=(
+                Position.from_dict(data.get("source_position"))
+                if data.get("source_position") is not None
+                else None
+            ),
+            source_direction=(
+                int(data["source_direction"])
+                if data.get("source_direction") is not None
+                else None
+            ),
         )
 
     @property
@@ -180,6 +196,14 @@ class InputEndpoint:
             ] = self.egress_inserter_position.to_dict()
         if self.egress_belt_position is not None:
             data["egress_belt_position"] = self.egress_belt_position.to_dict()
+        if self.source_mode:
+            data["source_mode"] = self.source_mode
+        if self.source_entity:
+            data["source_entity"] = self.source_entity
+        if self.source_position is not None:
+            data["source_position"] = self.source_position.to_dict()
+        if self.source_direction is not None:
+            data["source_direction"] = self.source_direction
         return data
 
 

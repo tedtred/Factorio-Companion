@@ -14,6 +14,7 @@ from .blueprint_ir import (
 )
 from .copilot_models import (
     GoalSpec,
+    InputEndpoint,
     LayoutContract,
     MissionEnvelope,
     MissionSpec,
@@ -45,8 +46,9 @@ FRESH_BOOTSTRAP_PLANNER_VERSION = "fresh-bootstrap-v1"
 BOOTSTRAP_RADIUS = 384
 SURVEY_SECTOR_RADIUS = 96
 TEMPORARY_FURNACE_COUNT = 8
-STEAM_FUEL_RESERVE = 800
+STEAM_FUEL_RESERVE = 200
 STEAM_FUEL_PRIME = 5
+STEAM_FUEL_OPERATING_TARGET = 700
 REQUIRED_STARTING_RESOURCES = frozenset(
     {"coal", "copper-ore", "iron-ore", "stone"}
 )
@@ -1507,6 +1509,159 @@ def compile_power_direction_repair(
     )
 
 
+def compile_power_fuel_delivery(
+    mission: MissionState,
+    bootstrap_id: str,
+    power_plan: PlanRevision,
+    coal_endpoint: InputEndpoint,
+    site: BootstrapSite,
+    site_context: dict[str, Any],
+    catalog: PrototypeCatalog,
+    *,
+    world_profile_fingerprint: str,
+    seed: int,
+    target_count: int = STEAM_FUEL_OPERATING_TARGET,
+    registry: GeometryTemplateRegistry | None = None,
+) -> PlanRevision:
+    if coal_endpoint.item != "coal" or coal_endpoint.unit_number <= 0:
+        raise FreshBootstrapError(
+            "steam fuel delivery requires an authoritative coal chest endpoint"
+        )
+    if target_count <= 0 or target_count > 800:
+        raise FreshBootstrapError(
+            "steam fuel delivery target must fit one wooden chest"
+        )
+    fuel_buffer = next(
+        (
+            value
+            for value in power_plan.entity_previews
+            if value.get("role") == "fuel-buffer"
+            and value.get("name") == "wooden-chest"
+        ),
+        None,
+    )
+    if fuel_buffer is None:
+        raise FreshBootstrapError(
+            "stored power plan has no approved wooden fuel buffer"
+        )
+    stage = _stage(mission, "plates")
+    buffer_position = Position.from_dict(fuel_buffer.get("position"))
+    source_position = coal_endpoint.position
+    withdraw = PlanAction(
+        "bootstrap-withdraw-operating-coal",
+        "transfer_inventory",
+        "Withdraw the operating coal target from powered extraction.",
+        {
+            "bootstrap_id": bootstrap_id,
+            "bootstrap_phase": "plates",
+            "position": source_position.to_dict(),
+            "source_kind": "entity",
+            "source_unit_number": coal_endpoint.unit_number,
+            "source_position": source_position.to_dict(),
+            "source_inventory": "chest",
+            "destination_kind": "worker",
+            "items": {"coal": target_count},
+            "destination_target_counts": True,
+            "wait_for_items": True,
+            "source_endpoint_id": coal_endpoint.id,
+        },
+        idempotency_key=(
+            f"{mission.spec.id}:{stage.id}:withdraw-operating-coal"
+        ),
+    )
+    deliver = PlanAction(
+        "bootstrap-deliver-operating-coal",
+        "transfer_inventory",
+        "Deliver mined coal to the approved persistent steam buffer.",
+        {
+            "bootstrap_id": bootstrap_id,
+            "bootstrap_phase": "plates",
+            "position": buffer_position.to_dict(),
+            "source_kind": "worker",
+            "destination_kind": "entity",
+            "destination_entity": "wooden-chest",
+            "destination_position": buffer_position.to_dict(),
+            "destination_inventory": "chest",
+            "items": {"coal": target_count},
+            "destination_target_counts": True,
+        },
+        depends_on=(withdraw.id,),
+        idempotency_key=(
+            f"{mission.spec.id}:{stage.id}:deliver-operating-coal"
+        ),
+    )
+    ir = BlueprintIR(
+        "Physical bootstrap steam fuel delivery",
+        capability_fingerprint=mission.capability_fingerprint,
+    )
+    registry = registry or GeometryTemplateRegistry.load_default()
+    contract = make_layout_contract(
+        ir,
+        registry,
+        (),
+        capability_fingerprint=mission.capability_fingerprint,
+        world_profile_fingerprint=world_profile_fingerprint,
+        site_context=site_context,
+        seed=seed,
+        routes=(
+            {
+                "id": "bootstrap-worker-coal-delivery",
+                "material_kind": "item",
+                "material_name": "coal",
+                "tile_count": math.ceil(
+                    math.dist(
+                        (source_position.x, source_position.y),
+                        (buffer_position.x, buffer_position.y),
+                    )
+                ),
+            },
+        ),
+        production_core_bounds=dict(site.bounds),
+        catalog=catalog,
+    )
+    actions = (withdraw, deliver)
+    package = WorkPackage(
+        "bootstrap-power-fuel-delivery-package",
+        tuple(value.id for value in actions),
+        {},
+        (tuple(value.id for value in actions),),
+        supply_mode="bootstrap",
+    )
+    return PlanRevision(
+        plan_id=(
+            f"fc-plan-{mission.spec.id}-{stage.id}-power-fuel-delivery"
+        ),
+        revision=1,
+        goal=_goal(mission, stage, "power-fuel-delivery"),
+        title="Physical bootstrap steam fuel delivery",
+        summary=(
+            "Move machine-produced coal from its authoritative mining buffer "
+            "to the approved steam-power buffer before sustained construction."
+        ),
+        actions=actions,
+        acceptance_criteria=(
+            "Coal is withdrawn only from the approved powered mining endpoint.",
+            "The persistent fuel buffer reaches its deterministic target.",
+            "Retries do not overfill or duplicate coal.",
+        ),
+        anchor=buffer_position,
+        planner_version=FRESH_BOOTSTRAP_PLANNER_VERSION,
+        work_packages=(package,),
+        revision_schema=5,
+        mission_id=mission.spec.id,
+        mission_stage_id=stage.id,
+        mission_envelope_hash=mission.envelope.envelope_hash,
+        mission_quote={
+            "materials": {},
+            "power_kw": 0,
+            "area_tiles": 0,
+            "capability_fingerprint": mission.capability_fingerprint,
+            "strategy_id": FRESH_BOOTSTRAP_PLANNER_VERSION,
+        },
+        layout_contract=contract,
+    )
+
+
 def _resource_patch_contract(
     site_context: dict[str, Any],
     name: str,
@@ -1576,6 +1731,7 @@ def inventory_preparation_plan(
     build_temporary_furnaces: bool = False,
     furnace_positions: tuple[Position, ...] = (),
     clear_plan: PlanRevision | None = None,
+    material_sources: Iterable[dict[str, Any]] = (),
     terminal_transfers: tuple[dict[str, Any], ...] = (),
     title: str = "Physical bootstrap inventory preparation",
     summary: str = (
@@ -1667,8 +1823,82 @@ def inventory_preparation_plan(
         ),
     }
     previous_mining = ""
+    sources_by_item: dict[str, list[dict[str, Any]]] = {}
+    for source in material_sources:
+        item = str(source.get("item", ""))
+        if item:
+            sources_by_item.setdefault(item, []).append(dict(source))
+    for item in sources_by_item:
+        sources_by_item[item].sort(
+            key=lambda value: (
+                float(value.get("position", {}).get("y", 0)),
+                float(value.get("position", {}).get("x", 0)),
+                str(value.get("id", "")),
+            )
+        )
+
     for item, amount in sorted(mine_amounts.items()):
         if amount <= 0:
+            continue
+        sources = sources_by_item.get(item, [])
+        if sources:
+            rates = [
+                max(0.0, float(value.get("rate_per_minute", 0)))
+                for value in sources
+            ]
+            total_rate = sum(rates)
+            if total_rate <= 0:
+                rates = [1.0 for _ in sources]
+                total_rate = float(len(sources))
+            allocations = [
+                math.floor(amount * rate / total_rate)
+                for rate in rates
+            ]
+            for index in range(amount - sum(allocations)):
+                allocations[index % len(allocations)] += 1
+            for source_index, (source, allocation) in enumerate(
+                zip(sources, allocations, strict=True),
+                1,
+            ):
+                if allocation <= 0:
+                    continue
+                position = Position.from_dict(source.get("position"))
+                source_id = str(source.get("id", source_index))
+                action = PlanAction(
+                    (
+                        f"{action_prefix}-withdraw-{item}-"
+                        f"{source_index:02d}"
+                    ),
+                    "transfer_inventory",
+                    (
+                        f"Withdraw {allocation} {item} from registered "
+                        "electric extraction."
+                    ),
+                    {
+                        "bootstrap_id": bootstrap_id,
+                        "bootstrap_phase": stage_suffix,
+                        "position": position.to_dict(),
+                        "source_kind": "entity",
+                        "source_entity": str(
+                            source.get("entity", "wooden-chest")
+                        ),
+                        "source_position": position.to_dict(),
+                        "source_inventory": "chest",
+                        "destination_kind": "worker",
+                        "items": {item: allocation},
+                        "wait_for_items": True,
+                        "source_endpoint_id": source_id,
+                    },
+                    depends_on=(
+                        (previous_mining,) if previous_mining else ()
+                    ),
+                    idempotency_key=(
+                        f"{mission.spec.id}:{stage.id}:{plan_suffix}:"
+                        f"withdraw:{item}:{source_id}"
+                    ),
+                )
+                actions.append(action)
+                previous_mining = action.id
             continue
         position = resource_position(item)
         patch_contract = _resource_patch_contract(

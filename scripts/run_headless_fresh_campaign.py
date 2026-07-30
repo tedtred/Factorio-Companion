@@ -28,11 +28,11 @@ from factorio_companion.copilot_models import (
 )
 from factorio_companion.fresh_bootstrap import (
     BOOTSTRAP_RADIUS,
-    DEFAULT_DEPOT_STOCK,
     BootstrapSite,
     bootstrap_mission,
     bootstrap_worker_supply_targets,
     compile_power_direction_repair,
+    compile_power_fuel_delivery,
     compile_power_fuel_buffer,
     compile_power_layout,
     inventory_preparation_plan,
@@ -442,7 +442,7 @@ def drive_plan(
         if step.type == StepType.EXECUTE_PACKAGES:
             for package in task.work_packages:
                 if package.get("status") != "complete":
-                    bridge.bootstrap_step(
+                    response = bridge.bootstrap_step(
                         1,
                         "nauvis",
                         "player",
@@ -451,6 +451,12 @@ def drive_plan(
                         compact=True,
                         max_actions=16,
                     )
+                    if response.get("status") == "blocked":
+                        response_task = response.get("task") or {}
+                        raise RuntimeError(
+                            f"{task_id} blocked: "
+                            f"{response.get('error') or response_task.get('blocker') or 'unknown package blocker'}"
+                        )
         else:
             bridge.worker_step(task.id, step)
         if (
@@ -901,6 +907,7 @@ def compile_domain_plan(
             "allow_natural_obstacle_clearing": domain == "smelting",
             "source_aligned_rows": domain == "smelting",
             "compact_direct_outputs": domain == "smelting",
+            "local_output_buffers": domain == "mining",
         },
         acceptance_metrics=dict(rates),
         capability_fingerprint=capabilities.fingerprint,
@@ -1001,6 +1008,20 @@ def replenish_domain_supply(
         site.center,
         radius=plan_context_radius(plan, site.center),
     )
+    material_sources = tuple(
+        {
+            "id": endpoint.id,
+            "item": endpoint.item,
+            "entity": "wooden-chest",
+            "position": endpoint.position.to_dict(),
+            "rate_per_minute": endpoint.rate_per_minute,
+            "unit_number": endpoint.unit_number,
+        }
+        for endpoint in bridge.inputs("player", "nauvis", 1)
+        if endpoint.id.startswith(
+            f"fc-mission-input-{mission.spec.id}-"
+        )
+    )
     stock, projection = inventory_preparation_plan(
         mission,
         bootstrap_id,
@@ -1016,6 +1037,7 @@ def replenish_domain_supply(
         targets=missing,
         furnace_positions=furnace_positions,
         clear_plan=plan,
+        material_sources=material_sources,
         terminal_transfers=(
             {
                 "description": (
@@ -1772,6 +1794,24 @@ def main(argv: list[str] | None = None) -> int:
             depot_position = Position.from_dict(
                 bootstrap.depot.get("position")
             )
+            plates_stage = next(
+                value
+                for value in mission.stages
+                if value.id.endswith("-plates")
+            )
+            mining_path = artifact_dir / "mining-plan.json"
+            mining = compile_domain_plan(
+                bridge,
+                mission,
+                plates_stage,
+                Position.from_dict(site_data["center"]),
+                dict(site_data["bounds"]),
+                catalog,
+                domain="mining",
+                rates=MINING_RATES,
+            )
+            write_json(mining_path, mining.to_dict())
+            mining_stock = dict(mining.required_items)
             supply_stock, projection = inventory_preparation_plan(
                 mission,
                 bootstrap.id,
@@ -1781,7 +1821,7 @@ def main(argv: list[str] | None = None) -> int:
                 catalog,
                 stage_suffix="supply",
                 plan_suffix="supply-stock",
-                targets=DEFAULT_DEPOT_STOCK,
+                targets=mining_stock,
                 furnace_positions=furnace_positions,
                 terminal_transfers=(
                     {
@@ -1797,15 +1837,15 @@ def main(argv: list[str] | None = None) -> int:
                         ),
                         "destination_position": depot_position.to_dict(),
                         "destination_inventory": "chest",
-                        "items": DEFAULT_DEPOT_STOCK,
+                        "items": mining_stock,
                     },
                 ),
                 world_profile_fingerprint=profile.profile_fingerprint,
                 seed=args.seed,
                 title="Post-unlock construction supply",
                 summary=(
-                    "Use the live unlocked catalog to craft and stock "
-                    "the deterministic electric construction manifest."
+                    "Use the live unlocked catalog to craft and stock the "
+                    "exact deterministic local-buffer mining manifest."
                 ),
             )
             write_json(
@@ -1986,6 +2026,8 @@ def main(argv: list[str] | None = None) -> int:
             for value in mission.stages
             if value.id.endswith("-plates")
         )
+        mining_path = artifact_dir / "mining-plan.json"
+        mining = load_plan(mining_path)
         if phase_index < CHECKPOINT_PHASES.index("mining"):
             catalog = PrototypeCatalog.from_dict(
                 bridge.prototype_catalog("player", page_size=200)
@@ -1995,16 +2037,18 @@ def main(argv: list[str] | None = None) -> int:
                 mission.spec.id,
             )
             mission = with_live_capabilities(bridge, mission)
-            mining = compile_domain_plan(
-                bridge,
-                mission,
-                plates_stage,
-                Position.from_dict(site_data["center"]),
-                dict(site_data["bounds"]),
-                catalog,
-                domain="mining",
-                rates=MINING_RATES,
-            )
+            if mining is None:
+                mining = compile_domain_plan(
+                    bridge,
+                    mission,
+                    plates_stage,
+                    Position.from_dict(site_data["center"]),
+                    dict(site_data["bounds"]),
+                    catalog,
+                    domain="mining",
+                    rates=MINING_RATES,
+                )
+                write_json(mining_path, mining.to_dict())
             bridge = replenish_domain_supply(
                 scenario,
                 bridge,
@@ -2099,6 +2143,89 @@ def main(argv: list[str] | None = None) -> int:
             phase_index = CHECKPOINT_PHASES.index("smelting-stock")
 
         if phase_index < CHECKPOINT_PHASES.index("plates"):
+            fuel_delivery_progress = dict(
+                progress.get("power_fuel_delivery") or {}
+            )
+            if not fuel_delivery_progress.get("complete"):
+                catalog = PrototypeCatalog.from_dict(
+                    bridge.prototype_catalog("player", page_size=200)
+                )
+                mission = authoritative_mission(
+                    bridge,
+                    mission.spec.id,
+                )
+                mission = with_live_capabilities(bridge, mission)
+                coal_endpoints = tuple(
+                    sorted(
+                        (
+                            endpoint
+                            for endpoint in bridge.inputs(
+                                "player",
+                                "nauvis",
+                                1,
+                            )
+                            if endpoint.item == "coal"
+                            and endpoint.id.startswith(
+                                f"fc-mission-input-{mission.spec.id}-"
+                            )
+                        ),
+                        key=lambda endpoint: (
+                            endpoint.position.y,
+                            endpoint.position.x,
+                            endpoint.id,
+                        ),
+                    )
+                )
+                if not coal_endpoints:
+                    raise RuntimeError(
+                        "smelting has no authoritative powered coal endpoint"
+                    )
+                fuel_delivery = compile_power_fuel_delivery(
+                    mission,
+                    bootstrap.id,
+                    power,
+                    coal_endpoints[0],
+                    site,
+                    planning_context(
+                        bridge,
+                        observed_context,
+                        site.center,
+                    ),
+                    catalog,
+                    world_profile_fingerprint=(
+                        profile.profile_fingerprint
+                    ),
+                    seed=args.seed,
+                )
+                write_json(
+                    artifact_dir / "power-fuel-delivery-plan.json",
+                    fuel_delivery.to_dict(),
+                )
+                stage_plan(bridge, fuel_delivery, artifact_dir)
+                bridge = drive_plan(
+                    scenario,
+                    bridge,
+                    fuel_delivery,
+                    args.timeout,
+                    bootstrap_id=bootstrap.id,
+                    recovery=recovery,
+                    exercise_restarts=False,
+                )
+                progress["power_fuel_delivery"] = {
+                    "complete": True,
+                    "plan_id": fuel_delivery.plan_id,
+                    "revision_hash": fuel_delivery.revision_hash,
+                    "source_endpoint_id": coal_endpoints[0].id,
+                }
+                progress["power_gate"] = assert_power_gate(bridge, site)
+                progress["recovery"] = recovery
+                checkpoint(
+                    scenario,
+                    bridge,
+                    store,
+                    progress,
+                    "smelting-stock",
+                )
             if (
                 smelting is None
                 or smelting.planner_version
