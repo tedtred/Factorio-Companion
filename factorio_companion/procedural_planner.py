@@ -1854,6 +1854,59 @@ class ProceduralPlanner:
             raise ValueError("a reachable existing electric pole is required near the plan site")
         self._require_solid_entities(catalog)
 
+        compact_supported = all(
+            len(node.recipe.ingredients)
+            == sum(
+                1
+                for ingredient in node.recipe.ingredients
+                if ingredient.type == "item"
+            )
+            and 1 <= len(node.recipe.ingredients) <= 3
+            for node in nodes
+        )
+        if (
+            not goal.constraints.get("legacy_coordinate_planner")
+            and compact_supported
+        ):
+            from .compact_production import (
+                CompactSolidProductionCompiler,
+            )
+
+            compiled_goal = GoalSpec(
+                **{
+                    **goal.to_dict(),
+                    "target_item": target_item,
+                    "target_rate": target_rate,
+                }
+            )
+            estimated_power = sum(
+                node.machine_count * node.machine.energy_usage_kw
+                for node in nodes
+            )
+            return CompactSolidProductionCompiler().compile(
+                compiled_goal,
+                snapshot,
+                catalog,
+                nodes,
+                endpoints,
+                allocations,
+                anchor,
+                revision,
+                verification_targets=self._verification_targets(
+                    target_item,
+                    target_rate,
+                    nodes,
+                ),
+                risk=self._assess_risk(
+                    compiled_goal,
+                    [(node, anchor, 0) for node in nodes],
+                    estimated_power,
+                ),
+                planner_workers=goal.constraints.get(
+                    "planner_workers"
+                ),
+            )
+
         construction_bounds = goal.constraints.get("construction_bounds")
         site_blocker_values = tuple(
             goal.constraints.get("site_blockers") or ()
@@ -6287,11 +6340,26 @@ def _validate_material_flows(
                 ordered_belts.append(action)
         if not ordered_belts:
             raise ValueError(f"material flow {flow.id} has no transport belt actions")
-        route_start = Position.from_dict(ordered_belts[0].payload.get("position"))
-        route_end = Position.from_dict(ordered_belts[-1].payload.get("position"))
-        if len(ordered_belts) > _maximum_route_tiles(route_start, route_end):
+        inter_port_belts = [
+            action
+            for action in ordered_belts
+            if action.payload.get("template_role")
+            == "inter-port-route"
+            and ":internal:" not in str(
+                action.payload.get("flow_id", "")
+            )
+        ]
+        detour_belts = inter_port_belts or ordered_belts
+        route_start = Position.from_dict(
+            detour_belts[0].payload.get("position")
+        )
+        route_end = Position.from_dict(
+            detour_belts[-1].payload.get("position")
+        )
+        if len(detour_belts) > _maximum_route_tiles(route_start, route_end):
             raise ValueError(
-                f"material flow {flow.id} uses {len(ordered_belts)} belts for a "
+                f"material flow {flow.id} uses {len(detour_belts)} route "
+                "belts for a "
                 "disproportionately long detour"
             )
         for belt in ordered_belts:

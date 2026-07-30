@@ -187,7 +187,7 @@ class GenericProductionTests(unittest.TestCase):
         second = compiler.compile(goal, self.snapshot())
         self.assertEqual(first.to_dict(), second.to_dict())
         self.assertEqual(first.planner_version, "generic-production-v1")
-        self.assertEqual(first.revision_schema, 4)
+        self.assertEqual(first.revision_schema, 5)
         self.assertEqual(
             [endpoint.id for endpoint in first.fluid_endpoints],
             ["lubricant-source"],

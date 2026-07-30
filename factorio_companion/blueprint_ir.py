@@ -577,7 +577,16 @@ class BlueprintIR:
             if catalog is not None:
                 prototype = _catalog_entity(catalog, entity.name)
                 if (
-                    (prototype is None or not prototype.available)
+                    (
+                        (
+                            prototype is None
+                            and catalog.strict_entities
+                        )
+                        or (
+                            prototype is not None
+                            and not prototype.available
+                        )
+                    )
                     and entity.name not in known_available_entities
                 ):
                     issues.append(

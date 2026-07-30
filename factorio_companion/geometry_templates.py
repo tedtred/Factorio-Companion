@@ -22,6 +22,8 @@ from .copilot_models import (
     GeometryTemplateInstance,
     GeometryTemplateSpec,
     GoalSpec,
+    InputAllocation,
+    InputEndpoint,
     LayoutContract,
     LayoutScore,
     MaterialFlow,
@@ -194,6 +196,7 @@ class GeometryTemplateRegistry:
         decoded = NativeBlueprintCodec().decode(spec.blueprint_string)
         blueprint = dict(decoded.get("blueprint") or {})
         replacements = dict(substitutions or {})
+        bindings = dict(port_bindings or {})
         if recipe:
             recipe_spec = catalog.recipes.get(recipe)
             if recipe_spec is None or not recipe_spec.enabled:
@@ -225,6 +228,11 @@ class GeometryTemplateRegistry:
             }
             if block_id:
                 metadata["block_id"] = block_id
+            role_port_id = _port_id_for_template_role(role)
+            bound_material = bindings.get(role_port_id, "")
+            if bound_material:
+                metadata["material_item"] = bound_material
+                metadata["port_id"] = role_port_id
             item = _placement_item(catalog, name)
             if item:
                 metadata["item"] = item
@@ -255,7 +263,6 @@ class GeometryTemplateRegistry:
             )
             for index, raw in enumerate(blueprint.get("tiles", []), 1)
         )
-        bindings = dict(port_bindings or {})
         ports = tuple(
             BlueprintPort(
                 id=str(raw.get("id", "")),
@@ -454,6 +461,9 @@ class BlueprintActionCompiler:
         verification: VerificationSpec | None = None,
         risk: RiskAssessment | None = None,
         package_count: int = 2,
+        input_endpoints: tuple[InputEndpoint, ...] = (),
+        input_allocations: tuple[InputAllocation, ...] = (),
+        expected_metrics: dict[str, float] | None = None,
     ) -> PlanRevision:
         ir.validate(catalog).require()
         actions: list[PlanAction] = []
@@ -494,9 +504,24 @@ class BlueprintActionCompiler:
                 "template_version",
                 "template_role",
                 "role",
+                "material_item",
+                "material_name",
+                "filter_item",
+                "source_endpoint_id",
+                "power_parent_position",
+                "power_parent_entity",
             ):
-                if entity.metadata.get(key) not in {None, ""}:
-                    payload[key] = entity.metadata[key]
+                value = entity.metadata.get(key)
+                if value is not None and value != "":
+                    payload[key] = value
+            if (
+                entity.name in {"transport-belt", "underground-belt"}
+                and "material_item" not in payload
+                and entity.metadata.get("material_name")
+            ):
+                payload["material_item"] = entity.metadata[
+                    "material_name"
+                ]
             dependency_entities = tuple(
                 str(value)
                 for value in entity.metadata.get("depends_on", [])
@@ -572,12 +597,15 @@ class BlueprintActionCompiler:
             ),
             risk=risk or RiskAssessment(),
             anchor=anchor,
+            expected_metrics=dict(expected_metrics or {}),
             planner_version=BLUEPRINT_MODULAR_PLANNER_VERSION,
+            input_endpoints=input_endpoints,
             work_packages=tuple(packages),
             verification=verification,
             revision_schema=5,
             production_blocks=production_blocks,
             material_flows=material_flows,
+            input_allocations=input_allocations,
             layout_contract=layout_contract,
         )
 
@@ -670,3 +698,17 @@ def _ir_anchor(ir: BlueprintIR) -> Position:
         (bounds.left + bounds.right) / 2,
         (bounds.top + bounds.bottom) / 2,
     )
+
+
+def _port_id_for_template_role(role: str) -> str:
+    if role.startswith("input-belt-"):
+        return "input-" + role.rsplit("-", 1)[-1]
+    if role.startswith("input-inserter-"):
+        return "input-" + role.rsplit("-", 1)[-1]
+    if role == "output-belt" or role == "output-inserter":
+        return "output"
+    if role == "fluid-output":
+        return "output"
+    if role.startswith("fluid-input-"):
+        return role
+    return ""

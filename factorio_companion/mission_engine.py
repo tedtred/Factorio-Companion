@@ -2967,10 +2967,27 @@ class SolidAssemblyCapabilityPlanner:
                 },
                 "anchor_offset_x": desired_x - player_x - 16,
                 "anchor_offset_y": desired_y - player_y,
+                "minimum_output_buffers": max(
+                    1,
+                    int(
+                        self.stage.verification.get(
+                            "minimum_output_buffers",
+                            1,
+                        )
+                    ),
+                ),
             },
         )
         base = self._compile_goal(goal)
-        base = self._register_output_contracts(base, target, target_rate)
+        if not self.stage.verification.get(
+            "defer_output_registration",
+            False,
+        ):
+            base = self._register_output_contracts(
+                base,
+                target,
+                target_rate,
+            )
         power_kw = float(base.expected_metrics.get("estimated_power_kw", 0))
         quote = {
             "materials": dict(base.required_items),
@@ -3575,6 +3592,8 @@ class UraniumProcessingCapabilityPlanner:
                 "domain": "solid-assembly",
                 "target_item": "uranium-235",
                 "target_rate_per_minute": roll_rate,
+                "minimum_output_buffers": 2,
+                "defer_output_registration": True,
             },
         )
         adapter = SolidAssemblyCapabilityPlanner(

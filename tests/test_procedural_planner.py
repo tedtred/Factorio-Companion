@@ -293,8 +293,11 @@ class ProceduralPlannerTests(unittest.TestCase):
         first = planner.plan(goal, snapshot)
         second = planner.plan(goal, snapshot)
         self.assertEqual(first.to_dict(), second.to_dict())
-        self.assertEqual(first.planner_version, "nauvis-solid-v3")
-        self.assertEqual(first.revision_schema, 2)
+        self.assertEqual(first.planner_version, "blueprint-modular-v1")
+        self.assertEqual(first.revision_schema, 5)
+        core = first.layout_contract.production_core_bounds
+        self.assertLessEqual(core["right"] - core["left"], 32)
+        self.assertLessEqual(core["bottom"] - core["top"], 32)
         self.assertEqual(len(first.work_packages), 2)
         self.assertEqual(
             set().union(*(set(package.action_ids) for package in first.work_packages)),
@@ -1586,8 +1589,11 @@ class ProceduralPlannerTests(unittest.TestCase):
         first = planner.plan(goal, snapshot)
         second = planner.plan(goal, snapshot)
         self.assertEqual(first.to_dict(), second.to_dict())
-        self.assertEqual(first.planner_version, "nauvis-solid-v3")
-        self.assertEqual(first.revision_schema, 2)
+        self.assertEqual(first.planner_version, "blueprint-modular-v1")
+        self.assertEqual(first.revision_schema, 5)
+        core = first.layout_contract.production_core_bounds
+        self.assertLessEqual(core["right"] - core["left"], 64)
+        self.assertLessEqual(core["bottom"] - core["top"], 64)
         self.assertEqual(
             [(block.recipe, block.machine_count) for block in first.production_blocks],
             [
@@ -1638,15 +1644,38 @@ class ProceduralPlannerTests(unittest.TestCase):
                 for action in flow_actions
                 if action.payload.get("entity") == "transport-belt"
             ]
+            route_belts = [
+                action
+                for action in belts
+                if action.payload.get("template_role")
+                == "inter-port-route"
+                and ":internal:"
+                not in str(action.payload.get("flow_id", ""))
+            ]
+            detour_belts = route_belts or belts
             self.assertLessEqual(
-                len(belts),
+                len(detour_belts),
                 _maximum_route_tiles(
-                    Position.from_dict(belts[0].payload["position"]),
-                    Position.from_dict(belts[-1].payload["position"]),
+                    Position.from_dict(
+                        detour_belts[0].payload["position"]
+                    ),
+                    Position.from_dict(
+                        detour_belts[-1].payload["position"]
+                    ),
                 ),
                 flow.id,
             )
             source_inserter = flow_actions[0]
+            if source_inserter.payload.get("entity") not in {
+                "fast-inserter",
+                "long-handed-inserter",
+            }:
+                self.assertEqual(
+                    source_inserter.payload.get("template_role"),
+                    "output-belt",
+                    flow.id,
+                )
+                continue
             source_position = (
                 endpoint_by_id[flow.source_endpoint_id].position
                 if flow.source_endpoint_id
@@ -1656,10 +1685,16 @@ class ProceduralPlannerTests(unittest.TestCase):
             )
             self.assertEqual(
                 source_inserter.payload["direction"],
-                _direction_toward(
-                    Position.from_dict(source_inserter.payload["position"]),
-                    source_position,
-                ),
+                (
+                    _direction_toward(
+                        Position.from_dict(
+                            source_inserter.payload["position"]
+                        ),
+                        source_position,
+                    )
+                    + 8
+                )
+                % 16,
                 flow.id,
             )
 
@@ -1681,9 +1716,9 @@ class ProceduralPlannerTests(unittest.TestCase):
             )
             if machine is None:
                 continue
-            pickup = machine
-            if action.payload.get("port_id"):
-                pickup = next(
+            drop_target = machine
+            if action.payload.get("template_role") == "output-inserter":
+                drop_target = next(
                     dependency
                     for dependency in dependencies
                     if dependency.payload.get("entity") == "transport-belt"
@@ -1692,7 +1727,7 @@ class ProceduralPlannerTests(unittest.TestCase):
                 action.payload["direction"],
                 _direction_toward(
                     Position.from_dict(action.payload["position"]),
-                    Position.from_dict(pickup.payload["position"]),
+                    Position.from_dict(drop_target.payload["position"]),
                 ),
                 action.id,
             )
@@ -1722,20 +1757,30 @@ class ProceduralPlannerTests(unittest.TestCase):
                 f"{action.id} is outside electric-pole supply coverage",
             )
         connected_poles = [Position(-6, -6)]
-        for action in pole_actions:
-            position = Position.from_dict(action.payload["position"])
-            self.assertTrue(
-                any(
+        remaining_poles = list(pole_positions)
+        while remaining_poles:
+            newly_connected = [
+                position
+                for position in remaining_poles
+                if any(
                     math.hypot(
                         position.x - connected.x,
                         position.y - connected.y,
                     )
                     <= 8.5
                     for connected in connected_poles
-                ),
-                f"{action.id} is not wired to the existing network",
+                )
+            ]
+            self.assertTrue(
+                newly_connected,
+                "planned electric poles contain a disconnected component",
             )
-            connected_poles.append(position)
+            connected_poles.extend(newly_connected)
+            remaining_poles = [
+                position
+                for position in remaining_poles
+                if position not in newly_connected
+            ]
 
     def test_terminal_flows_enter_input_belts_upstream_of_consumers(self):
         endpoints = [
@@ -1941,33 +1986,57 @@ class ProceduralPlannerTests(unittest.TestCase):
             for action in plan.actions
             if action.payload.get("block_id") == cable_block_id
             and action.payload.get("entity") == "fast-inserter"
-            and not action.payload.get("flow_id")
-            and not action.payload.get("port_id")
+            and action.payload.get("template_role") == "output-inserter"
         ]
         cable_flows = [
             flow for flow in plan.material_flows
             if flow.item == "copper-cable"
         ]
-        self.assertEqual(len(cable_chests), 10)
+        circuit_block_id = blocks["electronic-circuit"].id
+        circuit_collectors = [
+            action
+            for action in plan.actions
+            if action.payload.get("block_id") == circuit_block_id
+            and action.payload.get("template_role")
+            == "managed-output-inserter"
+        ]
+        circuit_chests = [
+            action
+            for action in plan.actions
+            if action.payload.get("block_id") == circuit_block_id
+            and action.payload.get("template_role") == "output-buffer"
+        ]
+        self.assertEqual(len(cable_chests), 0)
         self.assertEqual(len(cable_output_inserters), 10)
-        self.assertEqual(len(cable_flows), 10)
+        self.assertEqual(len(cable_flows), 1)
         self.assertEqual(
             {flow.rate_per_minute for flow in cable_flows},
-            {90},
+            {900},
+        )
+        cable_source = action_by_id[cable_flows[0].action_ids[0]]
+        self.assertEqual(
+            cable_source.payload.get("template_role"),
+            "output-belt",
         )
         self.assertEqual(
-            {
-                action_by_id[flow.action_ids[0]].depends_on[0]
-                for flow in cable_flows
-            },
-            cable_chests,
+            cable_source.payload.get("block_id"),
+            cable_block_id,
         )
+        self.assertEqual(len(circuit_collectors), 3)
+        self.assertEqual(len(circuit_chests), 3)
         self.assertTrue(
-            any(
-                set(left.action_ids) & set(right.action_ids)
-                for index, left in enumerate(cable_flows)
-                for right in cable_flows[index + 1 :]
+            all(
+                collector.depends_on
+                and action_by_id[collector.depends_on[0]].payload.get(
+                    "template_role"
+                )
+                == "output-belt"
+                for collector in circuit_collectors
             )
+        )
+        self.assertEqual(
+            {chest.depends_on[0] for chest in circuit_chests},
+            {collector.id for collector in circuit_collectors},
         )
         machine_positions = [
             Position.from_dict(action.payload["position"])
@@ -2192,7 +2261,7 @@ class ProceduralPlannerTests(unittest.TestCase):
             _validate_material_flows(actions, flows)
 
         with patch(
-            "factorio_companion.procedural_planner."
+            "factorio_companion.compact_production."
             "_validate_material_flows",
             side_effect=reject_first,
         ):
@@ -2267,7 +2336,7 @@ class ProceduralPlannerTests(unittest.TestCase):
             Position.from_dict(source_action.payload["position"]),
             endpoint.egress_inserter_position,
         )
-        self.assertEqual(source_action.payload["direction"], Direction.WEST)
+        self.assertEqual(source_action.payload["direction"], Direction.EAST)
         self.assertEqual(source_action.payload["filter_item"], "iron-plate")
 
     def test_same_item_endpoint_runways_merge_out_of_adjacent_bank(self):
