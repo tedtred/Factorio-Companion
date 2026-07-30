@@ -5,6 +5,10 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from .copilot_models import (
+    BootstrapActionProgress,
+    BootstrapInventoryLedger,
+)
 from .models import Position
 
 
@@ -243,6 +247,17 @@ class BootstrapState:
     started_tick: int = 0
     updated_tick: int = 0
     synthetic_start: bool = False
+    mode: str = "joined"
+    mission_id: str = ""
+    active_plan_id: str = ""
+    inventory_manifest_hash: str = ""
+    inventory_ledger: BootstrapInventoryLedger = field(
+        default_factory=BootstrapInventoryLedger
+    )
+    survey_queue: tuple[dict[str, Any], ...] = ()
+    phase_checkpoints: dict[str, int] = field(default_factory=dict)
+    action_progress: tuple[BootstrapActionProgress, ...] = ()
+    measured_rates: dict[str, float] = field(default_factory=dict)
 
     @classmethod
     def from_dict(
@@ -286,6 +301,34 @@ class BootstrapState:
             started_tick=int(data.get("started_tick", 0)),
             updated_tick=int(data.get("updated_tick", 0)),
             synthetic_start=bool(data.get("synthetic_start", False)),
+            mode=str(data.get("mode", "joined")),
+            mission_id=str(data.get("mission_id", "")),
+            active_plan_id=str(data.get("active_plan_id", "")),
+            inventory_manifest_hash=str(
+                data.get("inventory_manifest_hash", "")
+            ),
+            inventory_ledger=BootstrapInventoryLedger.from_dict(
+                data.get("inventory_ledger")
+            ),
+            survey_queue=tuple(
+                dict(value) for value in data.get("survey_queue", [])
+            ),
+            phase_checkpoints={
+                str(name): int(tick)
+                for name, tick in (
+                    data.get("phase_checkpoints") or {}
+                ).items()
+            },
+            action_progress=tuple(
+                BootstrapActionProgress.from_dict(value)
+                for value in data.get("action_progress", [])
+            ),
+            measured_rates={
+                str(name): float(rate)
+                for name, rate in (
+                    data.get("measured_rates") or {}
+                ).items()
+            },
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -307,4 +350,20 @@ class BootstrapState:
             "started_tick": self.started_tick,
             "updated_tick": self.updated_tick,
             "synthetic_start": self.synthetic_start,
+            "mode": self.mode,
+            "mission_id": self.mission_id,
+            "active_plan_id": self.active_plan_id,
+            "inventory_manifest_hash": self.inventory_manifest_hash,
+            "inventory_ledger": self.inventory_ledger.to_dict(),
+            "survey_queue": [
+                dict(value) for value in self.survey_queue
+            ],
+            "phase_checkpoints": dict(self.phase_checkpoints),
+            "action_progress": [
+                value.to_dict() for value in self.action_progress
+            ],
+            "measured_rates": {
+                name: float(rate)
+                for name, rate in self.measured_rates.items()
+            },
         }

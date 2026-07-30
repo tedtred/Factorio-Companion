@@ -20,4 +20,4 @@ where = ["."]
 include = ["factorio_companion*"]
 
 [tool.setuptools.package-data]
-factorio_companion = ["data/*.json"]
+factorio_companion = ["data/*.json", "data/blueprints/*.json"]

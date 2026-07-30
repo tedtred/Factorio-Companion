@@ -15,6 +15,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - name: Install blueprint authoring validator
+        run: pip install factorio-draftsman==3.3.1
+      - name: Validate owned compact blueprint templates
+        run: >-
+          python scripts/build_geometry_template_manifest.py
+          --check
+          --draftsman
       - name: Run Python and Lua contract tests
         run: python -m unittest discover -s tests -v
       - name: Package production mod

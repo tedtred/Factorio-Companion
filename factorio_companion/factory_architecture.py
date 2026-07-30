@@ -606,6 +606,29 @@ def default_module_templates() -> tuple[ModuleTemplate, ...]:
         "railhead",
     ):
         fluid = capability == "fluid-production"
+        geometry_template_ids = {
+            "production": (
+                "solid-one-input-v1",
+                "solid-two-input-v1",
+                "solid-three-input-v1",
+            ),
+            "fluid-production": (
+                "fluid-1-input-v1",
+                "fluid-2-input-v1",
+            ),
+            "science": (
+                "solid-one-input-v1",
+                "solid-two-input-v1",
+                "solid-three-input-v1",
+            ),
+            "batch-mall": (
+                "solid-one-input-v1",
+                "solid-two-input-v1",
+                "solid-three-input-v1",
+            ),
+            "smelting": ("furnace-row-v1",),
+            "power": ("steam-one-boiler-two-engine-v1",),
+        }.get(capability, ())
         result.append(
             ModuleTemplate(
                 id=f"module-{capability}-32-v1",
@@ -650,6 +673,7 @@ def default_module_templates() -> tuple[ModuleTemplate, ...]:
                 ),
                 architectures=architectures,
                 expansion_cells=1,
+                geometry_template_ids=geometry_template_ids,
             )
         )
     return tuple(result)

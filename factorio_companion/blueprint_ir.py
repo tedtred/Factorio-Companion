@@ -1042,8 +1042,9 @@ class DraftsmanBlueprintAdapter:
                         entity.position.x,
                         entity.position.y,
                     ),
-                    "direction": entity.direction,
                 }
+                if entity.direction:
+                    arguments["direction"] = entity.direction
                 if entity.recipe:
                     arguments["recipe"] = entity.recipe
                 if entity.belt_to_ground_type:

@@ -1,0 +1,715 @@
+{
+  "manifest_hash": "e0d3670b946af4b4a6e5c0389f03ffa976b5f5f229264c80d747a1188a4d530f",
+  "manifest_schema": 1,
+  "templates": [
+    {
+      "blueprint_string": "0eNqF0dtqAyEQBuBXWeZaIXts19tAX6KU4popHRgPuFoagu9em5b0Ikn3RlHm+2fEEyycMURyCdQJ0CVKhCuo59/D8dVlu2AE1Qpw2iIoCBQQBAS/1mLvvuEnKNkJONatLUVc4W4L9//g/oLNO1oymmVgXSe+itmdU3a3QoaNCX6mv9l/3KD9fTpdqMUDZSuR0aRIRgbPeO8BfSkvAiihrfDvgwSwXpDr3ZM2yUfyzd7boF31zRtnOjStJBdyagwy1/oPjOs5fJy6eZjn8XGYHupSyheh36Y5",
+      "capability": "fluid-machine-cell",
+      "entity_roles": {
+        "1": "fluid-input-1",
+        "2": "fluid-input-1",
+        "3": "machine",
+        "4": "fluid-output",
+        "5": "fluid-output",
+        "6": "power"
+      },
+      "height": 5,
+      "id": "fluid-1-input-v1",
+      "parameters": {
+        "machine_count": {
+          "maximum": 4,
+          "minimum": 1
+        }
+      },
+      "ports": [
+        {
+          "capacity_per_minute": 12000.0,
+          "direction": "input",
+          "facing": 12,
+          "id": "fluid-input-1",
+          "material_kind": "fluid",
+          "position": {
+            "x": -4,
+            "y": -1
+          }
+        },
+        {
+          "capacity_per_minute": 12000.0,
+          "direction": "output",
+          "facing": 4,
+          "id": "output",
+          "material_kind": "fluid",
+          "position": {
+            "x": 4,
+            "y": 1
+          }
+        },
+        {
+          "capacity_per_minute": 1.0,
+          "direction": "input",
+          "facing": 8,
+          "id": "power",
+          "material_kind": "power",
+          "position": {
+            "x": 0,
+            "y": 3
+          }
+        }
+      ],
+      "requirements": {
+        "fluid_ingredient_count": 1,
+        "machine_type": "assembling-machine"
+      },
+      "rotations": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "service_margin": 1,
+      "throughput_per_minute": 12000.0,
+      "variant": "1-fluid-input",
+      "version": 1,
+      "width": 7
+    },
+    {
+      "blueprint_string": "0eNqN0ttqAyEQBuBXWeZaIdlTsntb6EuUUlwzpQPjAVdLQ/Dda0NJL7LdzY2i+P0ziheYOKEPZCOMF0AbKRLOML78Ls5vNpkJA4x7AVYZhBE8eQQB3s3lsLM/8AtGWQs4l2mfs7jD9RZuVnDzWOVF2z5WeNF2N6s/0JBWLD2r8lJ3KbtryG4ppN9oYKX3wwZdaf14owZPlIxERh0Daekd438XaHJ+FUARTYF/H0MAqwm57D0rHV0gVz0545UtvnrnRKeqlmR9ipVG5nL+E8N8De/6emiHoTu2/aEMOX8D0W3M8g==",
+      "capability": "fluid-machine-cell",
+      "entity_roles": {
+        "1": "fluid-input-1",
+        "2": "fluid-input-1",
+        "3": "fluid-input-2",
+        "4": "fluid-input-2",
+        "5": "machine",
+        "6": "fluid-output",
+        "7": "fluid-output",
+        "8": "power"
+      },
+      "height": 5,
+      "id": "fluid-2-input-v1",
+      "parameters": {
+        "machine_count": {
+          "maximum": 4,
+          "minimum": 1
+        }
+      },
+      "ports": [
+        {
+          "capacity_per_minute": 12000.0,
+          "direction": "input",
+          "facing": 12,
+          "id": "fluid-input-1",
+          "material_kind": "fluid",
+          "position": {
+            "x": -4,
+            "y": -1
+          }
+        },
+        {
+          "capacity_per_minute": 12000.0,
+          "direction": "input",
+          "facing": 12,
+          "id": "fluid-input-2",
+          "material_kind": "fluid",
+          "position": {
+            "x": -4,
+            "y": 1
+          }
+        },
+        {
+          "capacity_per_minute": 12000.0,
+          "direction": "output",
+          "facing": 4,
+          "id": "output",
+          "material_kind": "fluid",
+          "position": {
+            "x": 4,
+            "y": 1
+          }
+        },
+        {
+          "capacity_per_minute": 1.0,
+          "direction": "input",
+          "facing": 8,
+          "id": "power",
+          "material_kind": "power",
+          "position": {
+            "x": 0,
+            "y": 3
+          }
+        }
+      ],
+      "requirements": {
+        "fluid_ingredient_count": 2,
+        "machine_type": "assembling-machine"
+      },
+      "rotations": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "service_margin": 1,
+      "throughput_per_minute": 12000.0,
+      "variant": "2-fluid-input",
+      "version": 1,
+      "width": 7
+    },
+    {
+      "blueprint_string": "0eNqV191qwjAABeBXkVy3o03S39vBXmKMUV2EgiYlTbeJ9N0X3aZjznnOjaA1H03ISU/3YrmZzOB7G0S7F8aGPvRmFO3j15fds522S+NFmyfCdlsjWjEGZ026nrztVkYkYnBjHOXsQXgXbVomYifabJ6TC0TCiLyOKBT5x9Co8XMyL703q89rcfwvsTiJwXd2HJwP6dJswh9zq++yo5qq22yJsxXBVjhbEmyNswXBNjirCTbPcFcxbo67knEl7uaMq2A3Y1gNs9Td4kmjFhdPGrUX8KRRWxdPGhO0HE8acyxIPGjMISbxnF0/cutL9hyzZXwsGJ/2djQ+xGvXHnapBFhFsBJnNc4SaoGrxBKcM3ZzSRGuQjgJczXA4VoDaFemernVVcbXCyBBKufrBcJKvl4grOLrBcJqvl4gbMG3C4Qt+XKBsBXfLRC2pqsFojZ0swBUndHFAlFzulcgqqRrBaIqulUgqqZLBaIWdKdA1JKuFFF9SkQfzPbwsDy9Tidi08WB8beHbhWc793i3m2HzkZhsXaT/37nXHj3Fv/9avx4xItSNrppilqXVfyY5w84Oior",
+      "capability": "furnace-row",
+      "entity_roles": {
+        "1": "furnace",
+        "10": "ore-belt",
+        "11": "ore-belt",
+        "12": "ore-belt",
+        "13": "ore-belt",
+        "14": "ore-belt",
+        "15": "ore-belt",
+        "16": "ore-belt",
+        "17": "ore-belt",
+        "18": "ore-belt",
+        "19": "ore-belt",
+        "2": "furnace",
+        "20": "ore-belt",
+        "21": "ore-belt",
+        "22": "ore-inserter",
+        "23": "ore-inserter",
+        "24": "ore-inserter",
+        "25": "ore-inserter",
+        "26": "output-inserter",
+        "27": "output-inserter",
+        "28": "output-inserter",
+        "29": "output-inserter",
+        "3": "furnace",
+        "30": "plate-belt",
+        "31": "plate-belt",
+        "32": "plate-belt",
+        "33": "plate-belt",
+        "34": "plate-belt",
+        "35": "plate-belt",
+        "36": "plate-belt",
+        "37": "plate-belt",
+        "38": "plate-belt",
+        "39": "plate-belt",
+        "4": "furnace",
+        "40": "plate-belt",
+        "41": "plate-belt",
+        "42": "plate-belt",
+        "43": "plate-belt",
+        "44": "plate-belt",
+        "45": "plate-belt",
+        "46": "plate-belt",
+        "5": "ore-belt",
+        "6": "ore-belt",
+        "7": "ore-belt",
+        "8": "ore-belt",
+        "9": "ore-belt"
+      },
+      "height": 7,
+      "id": "furnace-row-v1",
+      "parameters": {
+        "furnace_count": {
+          "maximum": 12,
+          "minimum": 1
+        }
+      },
+      "ports": [
+        {
+          "capacity_per_minute": 900.0,
+          "direction": "input",
+          "facing": 12,
+          "id": "ore-input",
+          "material_kind": "item",
+          "position": {
+            "x": -9,
+            "y": -3
+          }
+        },
+        {
+          "capacity_per_minute": 450.0,
+          "direction": "input",
+          "facing": 4,
+          "id": "fuel-input",
+          "material_kind": "item",
+          "position": {
+            "x": 9,
+            "y": -3
+          }
+        },
+        {
+          "capacity_per_minute": 900.0,
+          "direction": "output",
+          "facing": 4,
+          "id": "plate-output",
+          "material_kind": "item",
+          "position": {
+            "x": 9,
+            "y": 3
+          }
+        }
+      ],
+      "requirements": {
+        "fuel_mode": "belt",
+        "furnace_count": 4
+      },
+      "rotations": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "service_margin": 1,
+      "throughput_per_minute": 75.0,
+      "variant": "four-furnace",
+      "version": 1,
+      "width": 17
+    },
+    {
+      "blueprint_string": "0eNqV1d1qgzAUB/BXkXMdh99Vbwt7iTFGtIftQD4kSceK+O4LLaywtvTkRkLk/DTJ/+gKkzri4sgEGFdAEygQehjfVjiQwzmQNTA24nLr9GGOekIHYynASI0wQnDS+MW6kE+oAghYrKdL2Qo/MObNSyHgFAf1toknbMVn6wS25rNVAtvw2TKBbdlskaB2bDXlXXdsNWVje7aakoKBrT6ObH/bCcUfS8ajC3Hy9qAuXHXm/gPXXpLeo54Umc9cy/mLDOblI6x4vuCySg8oYx/LOjmgHLVJDihHbZMDylG75IBy1F1yQDn57Nn5vB/Pa9t4LZXKUcWHOZrzxSq892E+W+W2vQuggDoWXn8yApSMS4pzr3IO1pHN9lYv0kQg81bRIbMx9WSWY8hmVCpWfKPzZ7/tqqEZhrZvul28bNsvf107Hg==",
+      "capability": "solid-machine-cell",
+      "entity_roles": {
+        "1": "input-belt-1",
+        "10": "input-inserter-1",
+        "11": "machine",
+        "12": "output-belt",
+        "13": "output-belt",
+        "14": "output-belt",
+        "15": "output-belt",
+        "16": "output-belt",
+        "17": "output-belt",
+        "18": "output-inserter",
+        "19": "power",
+        "2": "input-belt-1",
+        "3": "input-belt-1",
+        "4": "input-belt-1",
+        "5": "input-belt-1",
+        "6": "input-belt-1",
+        "7": "input-belt-1",
+        "8": "input-belt-1",
+        "9": "input-belt-1"
+      },
+      "height": 7,
+      "id": "solid-one-input-v1",
+      "parameters": {
+        "machine_row_length": {
+          "maximum": 8,
+          "minimum": 1
+        }
+      },
+      "ports": [
+        {
+          "capacity_per_minute": 900.0,
+          "direction": "input",
+          "facing": 12,
+          "id": "input-1",
+          "material_kind": "item",
+          "position": {
+            "x": -5,
+            "y": -3
+          }
+        },
+        {
+          "capacity_per_minute": 900.0,
+          "direction": "output",
+          "facing": 4,
+          "id": "output",
+          "material_kind": "item",
+          "position": {
+            "x": 5,
+            "y": 3
+          }
+        },
+        {
+          "capacity_per_minute": 1.0,
+          "direction": "input",
+          "facing": 12,
+          "id": "power",
+          "material_kind": "power",
+          "position": {
+            "x": -3,
+            "y": 1
+          }
+        }
+      ],
+      "requirements": {
+        "ingredient_count": 1,
+        "long_handed_inserter": false
+      },
+      "rotations": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "service_margin": 1,
+      "throughput_per_minute": 900.0,
+      "variant": "one-input",
+      "version": 1,
+      "width": 9
+    },
+    {
+      "blueprint_string": "0eNqd1t1qwjAUwPFXkXPdjDb90PZ2sJcYY8R6mIE0KUkcE/Hdlyms27TzHG9ErPk1hPzTHmBtdjh6bSN0B0AbddQYoHs+wEZ77KN2FroqO1/av9rdsEYPXZGBVQNCB9ErG0bno1ijiZDB6II+DzvAB3Siesgz2H99OR6zG6yksyWDLemsZLAVnS0YbE1mc4bakFXOXJdklbOwK7LK2QUtWZ3fsqvLEvJv1jj7JrbKbnAjtA3oY/rD5fKeaUmgp8rmOfHL+ytIuiBvr2BR3pF9SXCrO7qnuPUd4VPc5o7yKe6Snz6FXfHbp7AtP34CK3N+/RS24OdPYSU/CQpb8ougsBU/CApb83ugsA07B4q6ZNdQXjtb5VSVCgGHtdHp+B9Uv9UWRXFljicrv2pNKYWIaES/xXBtw/8g/n/jyQkHv5yfUDnVEgZljECTbuZ1L0ZncG5i6RHykoGOOKRx05tlBkalBU6/Pak+Oq/d4tENo7Jp/CI4ozeLuPWI6aE57uKiR2PSmHf04XSDupFt1bb1qmqW6eN4/AT4x4h0",
+      "capability": "solid-machine-cell",
+      "entity_roles": {
+        "1": "input-belt-2",
+        "10": "input-inserter-2",
+        "11": "input-inserter-1",
+        "12": "input-inserter-3",
+        "13": "input-belt-1",
+        "14": "input-belt-1",
+        "15": "input-belt-1",
+        "16": "input-belt-1",
+        "17": "input-belt-1",
+        "18": "input-belt-1",
+        "19": "input-belt-1",
+        "2": "input-belt-2",
+        "20": "input-belt-1",
+        "21": "input-belt-1",
+        "22": "input-belt-3",
+        "23": "input-belt-3",
+        "24": "input-belt-3",
+        "25": "input-belt-3",
+        "26": "input-belt-3",
+        "27": "input-belt-3",
+        "28": "machine",
+        "29": "output-buffer",
+        "3": "input-belt-2",
+        "30": "output-inserter",
+        "31": "power",
+        "4": "input-belt-2",
+        "5": "input-belt-2",
+        "6": "input-belt-2",
+        "7": "input-belt-2",
+        "8": "input-belt-2",
+        "9": "input-belt-2"
+      },
+      "height": 8,
+      "id": "solid-three-input-v1",
+      "parameters": {
+        "parallel_cells": {
+          "maximum": 8,
+          "minimum": 1
+        }
+      },
+      "ports": [
+        {
+          "capacity_per_minute": 900.0,
+          "direction": "input",
+          "facing": 12,
+          "id": "input-1",
+          "material_kind": "item",
+          "position": {
+            "x": -5,
+            "y": -3
+          }
+        },
+        {
+          "capacity_per_minute": 900.0,
+          "direction": "input",
+          "facing": 12,
+          "id": "input-2",
+          "material_kind": "item",
+          "position": {
+            "x": -5,
+            "y": -4
+          }
+        },
+        {
+          "capacity_per_minute": 900.0,
+          "direction": "input",
+          "facing": 12,
+          "id": "input-3",
+          "material_kind": "item",
+          "position": {
+            "x": -5,
+            "y": 3
+          }
+        },
+        {
+          "capacity_per_minute": 120.0,
+          "direction": "output",
+          "facing": 4,
+          "id": "output",
+          "material_kind": "item",
+          "position": {
+            "x": 3,
+            "y": 0
+          }
+        },
+        {
+          "capacity_per_minute": 1.0,
+          "direction": "input",
+          "facing": 4,
+          "id": "power",
+          "material_kind": "power",
+          "position": {
+            "x": 3,
+            "y": 2
+          }
+        }
+      ],
+      "requirements": {
+        "ingredient_count": 3,
+        "long_handed_inserter": true
+      },
+      "rotations": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "service_margin": 1,
+      "throughput_per_minute": 120.0,
+      "variant": "three-input",
+      "version": 1,
+      "width": 9
+    },
+    {
+      "blueprint_string": "0eNqd1l1rgzAUBuC/Iudah8aPqreD/YkxRrRhDcREknRbEf/7sgoTVkvP8UZEzePX+0Yn6NRZjFZqD+0EQnvppXDQvk5wlFb0XhoNbREvuy7v+jx0wkKbxaD5IKAFb7l2o7E+6YTyEMNonFyGTfANbVI8pTFcflfmOX7AMjybE9gczzICW+DZjMCWaDYlqBVapVzrAa1SHmyNVikpaNDq/cjWt01I/1hl9Edy4voojonUTlgfDrh9vAvNEPTasvtccs/bKC3b0doc4eY7aotxix29xbjljuJi3IreXAx7oFcXw9b07mLYhl5eBMtSensX9j+0loo7J4ZOydDagfcnqUWSbbyqK5YiLpHRY4W585ycKoxakEOFUUtypjBqRY4URj2QE5U/nrNZjZizF41txnOtjxu4UolQ4WRW9slolNiaUK9WNs9vMUgvhjBw/aeLQfFwS2HbC++9sdJEz2YYuQ5A5IySx8h/mfCxGs8+6oVSYcSnsO7qlxVriqYp66I6hMU8/wAjPlwM",
+      "capability": "solid-machine-cell",
+      "entity_roles": {
+        "1": "input-belt-2",
+        "10": "input-inserter-2",
+        "11": "input-inserter-1",
+        "12": "input-belt-1",
+        "13": "input-belt-1",
+        "14": "input-belt-1",
+        "15": "input-belt-1",
+        "16": "input-belt-1",
+        "17": "input-belt-1",
+        "18": "input-belt-1",
+        "19": "input-belt-1",
+        "2": "input-belt-2",
+        "20": "input-belt-1",
+        "21": "machine",
+        "22": "output-belt",
+        "23": "output-belt",
+        "24": "output-belt",
+        "25": "output-belt",
+        "26": "output-belt",
+        "27": "output-belt",
+        "28": "output-inserter",
+        "29": "power",
+        "3": "input-belt-2",
+        "4": "input-belt-2",
+        "5": "input-belt-2",
+        "6": "input-belt-2",
+        "7": "input-belt-2",
+        "8": "input-belt-2",
+        "9": "input-belt-2"
+      },
+      "height": 8,
+      "id": "solid-two-input-v1",
+      "parameters": {
+        "machine_row_length": {
+          "maximum": 8,
+          "minimum": 1
+        }
+      },
+      "ports": [
+        {
+          "capacity_per_minute": 900.0,
+          "direction": "input",
+          "facing": 12,
+          "id": "input-1",
+          "material_kind": "item",
+          "position": {
+            "x": -5,
+            "y": -3
+          }
+        },
+        {
+          "capacity_per_minute": 900.0,
+          "direction": "input",
+          "facing": 12,
+          "id": "input-2",
+          "material_kind": "item",
+          "position": {
+            "x": -5,
+            "y": -4
+          }
+        },
+        {
+          "capacity_per_minute": 900.0,
+          "direction": "output",
+          "facing": 4,
+          "id": "output",
+          "material_kind": "item",
+          "position": {
+            "x": 5,
+            "y": 3
+          }
+        },
+        {
+          "capacity_per_minute": 1.0,
+          "direction": "input",
+          "facing": 12,
+          "id": "power",
+          "material_kind": "power",
+          "position": {
+            "x": -3,
+            "y": 1
+          }
+        }
+      ],
+      "requirements": {
+        "ingredient_count": 2,
+        "long_handed_inserter": true
+      },
+      "rotations": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "service_margin": 1,
+      "throughput_per_minute": 900.0,
+      "variant": "two-input",
+      "version": 1,
+      "width": 9
+    },
+    {
+      "blueprint_string": "0eNqN0sFqhDAQBuBXkTknZddVW3Mt9CXKskQdaCAmYTK2FfHdG1eQdrssXnLI5P9mYDJBYwcMZByDmgAdGzYYQb1P0BnClo13oAqxlsaLG/oGCdRRgNM9goJmIIckjYtInEoCgo9mzU3wDUqmtyOowzyL6ZbJNyb22lqJNrUk08rgLf6nVul4lR6Od9pcJu1i8MSyQct3piueDr/me6gW+9XTfrXcr+Z/1Bun2pwv7zt0sv3AeEfZiLMAw9gvO9w+gQCrU/N096Zb9mR89ur7oF3KZ5H1suIsDiHYMesw+CXxiRSvfFnldVHX5UtRPadjnn8AdDrK7g==",
+      "capability": "starter-depot",
+      "entity_roles": {
+        "1": "depot-input",
+        "2": "power",
+        "3": "supply-input",
+        "4": "supply-input",
+        "5": "supply-input",
+        "6": "supply-depot"
+      },
+      "height": 2,
+      "id": "starter-depot-v1",
+      "parameters": {},
+      "ports": [
+        {
+          "capacity_per_minute": 900.0,
+          "direction": "input",
+          "facing": 12,
+          "id": "supply-input",
+          "material_kind": "item",
+          "position": {
+            "x": -5,
+            "y": 0
+          }
+        },
+        {
+          "capacity_per_minute": 1000.0,
+          "direction": "bidirectional",
+          "facing": 8,
+          "id": "worker-access",
+          "material_kind": "item",
+          "position": {
+            "x": 0,
+            "y": 2
+          }
+        },
+        {
+          "capacity_per_minute": 1.0,
+          "direction": "input",
+          "facing": 4,
+          "id": "power",
+          "material_kind": "power",
+          "position": {
+            "x": 1,
+            "y": 1
+          }
+        }
+      ],
+      "requirements": {
+        "bootstrap_legal": true
+      },
+      "rotations": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "service_margin": 2,
+      "throughput_per_minute": 900.0,
+      "variant": "wooden-chest",
+      "version": 1,
+      "width": 6
+    },
+    {
+      "blueprint_string": "0eNqV1N1ugyAUB/BXMecaFutX1dsme4llWdCdLGQIBOiyxvjuozZxptaKN1yg/5+A59BDI86oDZcO6h5QOu44WqjfevjkBlvHlYQ6I7dHlw957ho0UB8ISNYh1NAoLvwMAa0sv73ewy/UMYGLH4eBbFDJRFmHrKMov7jEJViMIE23xXSXGABmE+gMk1Yr42iDwi1Jmr7EwevMw9lkB1uEs4cd7DGYjXeoZbC6Z61VsLrnYA9xMLteBuWSnTXT2Ug0lEuLxq13FU1G9d6ZdVLHhKAo/EcNb6lW4kH5J7Pyv6f+W0hzvZqNH2azjWz6JJsHZVf2XwSFH2ePG1n6bNXlVng6rncC3GF3/dXTxUtAMF9Ffu6VtU4ZrqKT6jSTHoisY9dKiMabLGqEar994AeNHfm8SKqsqvIyK45+GIY/gnjqGw==",
+      "capability": "steam-power",
+      "entity_roles": {
+        "1": "boiler",
+        "10": "fuel-belt",
+        "11": "fuel-inserter",
+        "12": "power-output",
+        "13": "steam",
+        "14": "steam",
+        "15": "steam",
+        "16": "steam",
+        "17": "water-input",
+        "18": "water-input",
+        "2": "steam-engine",
+        "3": "steam-engine",
+        "4": "fuel-belt",
+        "5": "fuel-belt",
+        "6": "fuel-belt",
+        "7": "fuel-belt",
+        "8": "fuel-belt",
+        "9": "fuel-belt"
+      },
+      "height": 9,
+      "id": "steam-one-boiler-two-engine-v1",
+      "parameters": {},
+      "ports": [
+        {
+          "capacity_per_minute": 3600.0,
+          "direction": "input",
+          "facing": 12,
+          "id": "water-input",
+          "material_kind": "fluid",
+          "position": {
+            "x": -4,
+            "y": 0
+          }
+        },
+        {
+          "capacity_per_minute": 120.0,
+          "direction": "input",
+          "facing": 12,
+          "id": "fuel-input",
+          "material_kind": "item",
+          "position": {
+            "x": -4,
+            "y": -3
+          }
+        },
+        {
+          "capacity_per_minute": 1800.0,
+          "direction": "output",
+          "facing": 4,
+          "id": "power-output",
+          "material_kind": "power",
+          "position": {
+            "x": 2,
+            "y": 3
+          }
+        }
+      ],
+      "requirements": {
+        "boiler_count": 1,
+        "power_output_kw": 1800,
+        "steam_engine_count": 2
+      },
+      "rotations": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "service_margin": 2,
+      "throughput_per_minute": 1800.0,
+      "variant": "one-boiler-two-engine",
+      "version": 1,
+      "width": 12
+    }
+  ]
+}

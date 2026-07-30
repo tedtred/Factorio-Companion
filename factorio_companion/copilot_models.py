@@ -805,6 +805,286 @@ class ModulePort:
 
 
 @dataclass(frozen=True)
+class GeometryTemplateSpec:
+    id: str
+    version: int
+    capability: str
+    variant: str
+    blueprint_string: str
+    width: int
+    height: int
+    service_margin: int
+    ports: tuple[dict[str, Any], ...]
+    rotations: tuple[int, ...] = (0,)
+    throughput_per_minute: float = 0.0
+    requirements: dict[str, Any] = field(default_factory=dict)
+    parameters: dict[str, Any] = field(default_factory=dict)
+    entity_roles: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def fingerprint(self) -> str:
+        encoded = json.dumps(
+            self.to_dict(),
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: dict[str, Any],
+    ) -> "GeometryTemplateSpec":
+        return cls(
+            id=str(data.get("id", "")),
+            version=int(data.get("version", 1)),
+            capability=str(data.get("capability", "")),
+            variant=str(data.get("variant", "")),
+            blueprint_string=str(data.get("blueprint_string", "")),
+            width=max(1, int(data.get("width", 1))),
+            height=max(1, int(data.get("height", 1))),
+            service_margin=max(0, int(data.get("service_margin", 0))),
+            ports=tuple(dict(value) for value in data.get("ports", [])),
+            rotations=tuple(
+                int(value) % 4 for value in data.get("rotations", [0])
+            ),
+            throughput_per_minute=float(
+                data.get("throughput_per_minute", 0)
+            ),
+            requirements=dict(data.get("requirements") or {}),
+            parameters=dict(data.get("parameters") or {}),
+            entity_roles={
+                str(name): str(value)
+                for name, value in (
+                    data.get("entity_roles") or {}
+                ).items()
+            },
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "version": self.version,
+            "capability": self.capability,
+            "variant": self.variant,
+            "blueprint_string": self.blueprint_string,
+            "width": self.width,
+            "height": self.height,
+            "service_margin": self.service_margin,
+            "ports": [dict(value) for value in self.ports],
+            "rotations": list(self.rotations),
+            "throughput_per_minute": float(
+                self.throughput_per_minute
+            ),
+            "requirements": dict(self.requirements),
+            "parameters": dict(self.parameters),
+            "entity_roles": dict(self.entity_roles),
+        }
+
+
+@dataclass(frozen=True)
+class GeometryTemplateInstance:
+    id: str
+    template_id: str
+    template_version: int
+    template_fingerprint: str
+    block_id: str
+    position: Position
+    rotation: int
+    port_bindings: dict[str, str] = field(default_factory=dict)
+    bounds: dict[str, float] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: dict[str, Any],
+    ) -> "GeometryTemplateInstance":
+        return cls(
+            id=str(data.get("id", "")),
+            template_id=str(data.get("template_id", "")),
+            template_version=int(data.get("template_version", 1)),
+            template_fingerprint=str(
+                data.get("template_fingerprint", "")
+            ),
+            block_id=str(data.get("block_id", "")),
+            position=Position.from_dict(data.get("position")),
+            rotation=int(data.get("rotation", 0)) % 4,
+            port_bindings={
+                str(name): str(value)
+                for name, value in (
+                    data.get("port_bindings") or {}
+                ).items()
+            },
+            bounds={
+                str(name): float(value)
+                for name, value in (data.get("bounds") or {}).items()
+            },
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "template_id": self.template_id,
+            "template_version": self.template_version,
+            "template_fingerprint": self.template_fingerprint,
+            "block_id": self.block_id,
+            "position": {
+                "x": float(self.position.x),
+                "y": float(self.position.y),
+            },
+            "rotation": self.rotation,
+            "port_bindings": dict(self.port_bindings),
+            "bounds": {
+                name: float(value)
+                for name, value in self.bounds.items()
+            },
+        }
+
+
+@dataclass(frozen=True)
+class LayoutScore:
+    area: float
+    route_tiles: int
+    underground_pairs: int
+    pole_count: int
+    material_count: int
+    canonical_fingerprint: str
+
+    @property
+    def ordering_key(
+        self,
+    ) -> tuple[float, int, int, int, int, str]:
+        return (
+            float(self.area),
+            self.route_tiles,
+            self.underground_pairs,
+            self.pole_count,
+            self.material_count,
+            self.canonical_fingerprint,
+        )
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "LayoutScore":
+        return cls(
+            area=float(data.get("area", 0)),
+            route_tiles=int(data.get("route_tiles", 0)),
+            underground_pairs=int(data.get("underground_pairs", 0)),
+            pole_count=int(data.get("pole_count", 0)),
+            material_count=int(data.get("material_count", 0)),
+            canonical_fingerprint=str(
+                data.get("canonical_fingerprint", "")
+            ),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "area": float(self.area),
+            "route_tiles": self.route_tiles,
+            "underground_pairs": self.underground_pairs,
+            "pole_count": self.pole_count,
+            "material_count": self.material_count,
+            "canonical_fingerprint": self.canonical_fingerprint,
+        }
+
+
+@dataclass(frozen=True)
+class LayoutContract:
+    compiler_version: str
+    template_manifest_hash: str
+    blueprint_ir_fingerprint: str
+    capability_fingerprint: str
+    world_profile_fingerprint: str
+    site_context_hash: str
+    seed: int
+    instances: tuple[GeometryTemplateInstance, ...]
+    routes: tuple[dict[str, Any], ...]
+    bounds: dict[str, float]
+    production_core_bounds: dict[str, float]
+    score: LayoutScore
+    layout_schema: int = 1
+
+    @property
+    def fingerprint(self) -> str:
+        encoded = json.dumps(
+            self.to_dict(),
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: dict[str, Any] | None,
+    ) -> "LayoutContract | None":
+        if not data:
+            return None
+        return cls(
+            compiler_version=str(data.get("compiler_version", "")),
+            template_manifest_hash=str(
+                data.get("template_manifest_hash", "")
+            ),
+            blueprint_ir_fingerprint=str(
+                data.get("blueprint_ir_fingerprint", "")
+            ),
+            capability_fingerprint=str(
+                data.get("capability_fingerprint", "")
+            ),
+            world_profile_fingerprint=str(
+                data.get("world_profile_fingerprint", "")
+            ),
+            site_context_hash=str(data.get("site_context_hash", "")),
+            seed=int(data.get("seed", 0)),
+            instances=tuple(
+                GeometryTemplateInstance.from_dict(value)
+                for value in data.get("instances", [])
+            ),
+            routes=tuple(dict(value) for value in data.get("routes", [])),
+            bounds={
+                str(name): float(value)
+                for name, value in (data.get("bounds") or {}).items()
+            },
+            production_core_bounds={
+                str(name): float(value)
+                for name, value in (
+                    data.get("production_core_bounds") or {}
+                ).items()
+            },
+            score=LayoutScore.from_dict(
+                dict(data.get("score") or {})
+            ),
+            layout_schema=int(data.get("layout_schema", 1)),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "layout_schema": self.layout_schema,
+            "compiler_version": self.compiler_version,
+            "template_manifest_hash": self.template_manifest_hash,
+            "blueprint_ir_fingerprint": self.blueprint_ir_fingerprint,
+            "capability_fingerprint": self.capability_fingerprint,
+            "world_profile_fingerprint": (
+                self.world_profile_fingerprint
+            ),
+            "site_context_hash": self.site_context_hash,
+            "seed": self.seed,
+            "instances": [
+                value.to_dict() for value in self.instances
+            ],
+            "routes": [dict(value) for value in self.routes],
+            "bounds": {
+                name: float(value)
+                for name, value in self.bounds.items()
+            },
+            "production_core_bounds": {
+                name: float(value)
+                for name, value in self.production_core_bounds.items()
+            },
+            "score": self.score.to_dict(),
+        }
+
+
+@dataclass(frozen=True)
 class ModuleTemplate:
     id: str
     version: int
@@ -815,6 +1095,7 @@ class ModuleTemplate:
     ports: tuple[ModulePort, ...]
     architectures: tuple[FactoryArchitecture, ...]
     expansion_cells: int = 0
+    geometry_template_ids: tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ModuleTemplate":
@@ -834,10 +1115,14 @@ class ModuleTemplate:
                 for value in data.get("architectures", [])
             ),
             expansion_cells=int(data.get("expansion_cells", 0)),
+            geometry_template_ids=tuple(
+                str(value)
+                for value in data.get("geometry_template_ids", [])
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "id": self.id,
             "version": self.version,
             "capability": self.capability,
@@ -850,6 +1135,11 @@ class ModuleTemplate:
             ],
             "expansion_cells": self.expansion_cells,
         }
+        if self.geometry_template_ids:
+            data["geometry_template_ids"] = list(
+                self.geometry_template_ids
+            )
+        return data
 
 
 @dataclass(frozen=True)
@@ -2012,6 +2302,7 @@ class WorkPackage:
     assigned_worker: str = ""
     current_batch: int = 0
     current_action: int = 0
+    supply_mode: str = "depot"
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "WorkPackage":
@@ -2027,10 +2318,11 @@ class WorkPackage:
             assigned_worker=str(data.get("assigned_worker", "")),
             current_batch=int(data.get("current_batch", 0)),
             current_action=int(data.get("current_action", 0)),
+            supply_mode=str(data.get("supply_mode", "depot")),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "id": self.id,
             "action_ids": list(self.action_ids),
             "required_items": dict(self.required_items),
@@ -2040,6 +2332,9 @@ class WorkPackage:
             "current_batch": self.current_batch,
             "current_action": self.current_action,
         }
+        if self.supply_mode != "depot":
+            data["supply_mode"] = self.supply_mode
+        return data
 
 
 @dataclass(frozen=True)
@@ -2313,6 +2608,96 @@ class VerificationSpec:
 
 
 @dataclass(frozen=True)
+class BootstrapInventoryLedger:
+    initial: dict[str, int] = field(default_factory=dict)
+    current: dict[str, int] = field(default_factory=dict)
+    produced: dict[str, int] = field(default_factory=dict)
+    consumed: dict[str, int] = field(default_factory=dict)
+    reserved: dict[str, int] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: dict[str, Any] | None,
+    ) -> "BootstrapInventoryLedger":
+        value = data or {}
+
+        def counts(name: str) -> dict[str, int]:
+            return {
+                str(item): int(count)
+                for item, count in (
+                    value.get(name) or {}
+                ).items()
+            }
+
+        return cls(
+            initial=counts("initial"),
+            current=counts("current"),
+            produced=counts("produced"),
+            consumed=counts("consumed"),
+            reserved=counts("reserved"),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "initial": dict(self.initial),
+            "current": dict(self.current),
+            "produced": dict(self.produced),
+            "consumed": dict(self.consumed),
+            "reserved": dict(self.reserved),
+        }
+
+    @property
+    def fingerprint(self) -> str:
+        encoded = json.dumps(
+            self.to_dict(),
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+
+@dataclass(frozen=True)
+class BootstrapActionProgress:
+    action_id: str
+    action_type: str
+    status: str = "pending"
+    expected_amount: int = 0
+    completed_amount: int = 0
+    started_tick: int = 0
+    updated_tick: int = 0
+    details: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: dict[str, Any],
+    ) -> "BootstrapActionProgress":
+        return cls(
+            action_id=str(data.get("action_id", "")),
+            action_type=str(data.get("action_type", "")),
+            status=str(data.get("status", "pending")),
+            expected_amount=int(data.get("expected_amount", 0)),
+            completed_amount=int(data.get("completed_amount", 0)),
+            started_tick=int(data.get("started_tick", 0)),
+            updated_tick=int(data.get("updated_tick", 0)),
+            details=dict(data.get("details") or {}),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "action_id": self.action_id,
+            "action_type": self.action_type,
+            "status": self.status,
+            "expected_amount": self.expected_amount,
+            "completed_amount": self.completed_amount,
+            "started_tick": self.started_tick,
+            "updated_tick": self.updated_tick,
+            "details": dict(self.details),
+        }
+
+
+@dataclass(frozen=True)
 class PlanRevision:
     plan_id: str
     revision: int
@@ -2341,6 +2726,7 @@ class PlanRevision:
     mission_quote: dict[str, Any] = field(default_factory=dict)
     fluid_endpoints: tuple[FluidEndpoint, ...] = ()
     fluid_allocations: tuple[FluidAllocation, ...] = ()
+    layout_contract: LayoutContract | None = None
 
     @property
     def revision_hash(self) -> str:
@@ -2397,6 +2783,9 @@ class PlanRevision:
             fluid_allocations=tuple(
                 FluidAllocation.from_dict(item)
                 for item in data.get("fluid_allocations", [])
+            ),
+            layout_contract=LayoutContract.from_dict(
+                data.get("layout_contract")
             ),
         )
 
@@ -2654,6 +3043,12 @@ class PlanRevision:
                         item.to_dict() for item in self.fluid_allocations
                     ],
                 }
+            )
+        if self.revision_schema >= 5:
+            data["layout_contract"] = (
+                self.layout_contract.to_dict()
+                if self.layout_contract is not None
+                else None
             )
         return data
 
