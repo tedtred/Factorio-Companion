@@ -368,6 +368,103 @@ class BridgeTests(unittest.TestCase):
             "bootstrap:1:player:nauvis",
         )
 
+    def test_schema_nine_bootstrap_protocol_uses_authoritative_inventory(self):
+        class BootstrapRcon(FakeRcon):
+            def execute(self, command):
+                self.commands.append(command)
+                payload = json.loads(command.removeprefix("/fcbridge "))
+                if payload["action"] == "template_catalog":
+                    return json.dumps(
+                        {
+                            "ok": True,
+                            "manifest_hash": "templates-1",
+                            "templates": [{"id": "starter-depot-v1"}],
+                        }
+                    )
+                if payload["action"] == "layout_quote":
+                    return json.dumps(
+                        {
+                            "ok": True,
+                            "layout_quote": {
+                                "planner_version": "fresh-bootstrap-v1",
+                                "route_count": 2,
+                            },
+                        }
+                    )
+                bootstrap = {
+                    "id": "bootstrap-1",
+                    "owner_player": 1,
+                    "force": "player",
+                    "surface": "nauvis",
+                    "origin": {"x": 0, "y": 0},
+                    "world_profile_fingerprint": "world-1",
+                    "mission_id": "mission-1",
+                    "mission_envelope_hash": "envelope-1",
+                    "inventory_manifest_hash": "inventory-1",
+                    "worker_ids": ["worker-1"],
+                }
+                return json.dumps(
+                    {
+                        "ok": True,
+                        "bootstrap_state": bootstrap,
+                        "status": "working",
+                    }
+                )
+
+        rcon = BootstrapRcon()
+        bridge = FactorioBridge(rcon)
+        state = bridge.bootstrap_start(
+            1,
+            "nauvis",
+            "player",
+            "mission-1",
+            "envelope-1",
+        )
+        self.assertEqual(state.mission_envelope_hash, "envelope-1")
+        start = json.loads(rcon.commands[-1].removeprefix("/fcbridge "))
+        self.assertEqual(start["action"], "bootstrap_start")
+        self.assertNotIn("initial_inventory", start)
+        self.assertNotIn("synthetic_start", start)
+        self.assertEqual(
+            start["idempotency_key"],
+            "bootstrap-start:mission-1:envelope-1",
+        )
+
+        bridge.bootstrap_status(1, "nauvis", "player")
+        status = json.loads(rcon.commands[-1].removeprefix("/fcbridge "))
+        self.assertNotIn("idempotency_key", status)
+
+        bridge.bootstrap_step(
+            1,
+            "nauvis",
+            "player",
+            task_id="task-1",
+            package_id="package-1",
+            max_actions=64,
+        )
+        step = json.loads(rcon.commands[-1].removeprefix("/fcbridge "))
+        self.assertEqual(step["max_actions"], 32)
+        self.assertNotIn("idempotency_key", step)
+
+        bridge.bootstrap_cancel(
+            1,
+            "nauvis",
+            "player",
+            "bootstrap-1",
+        )
+        cancel = json.loads(rcon.commands[-1].removeprefix("/fcbridge "))
+        self.assertEqual(
+            cancel["idempotency_key"],
+            "bootstrap-cancel:bootstrap-1",
+        )
+
+        catalog = bridge.template_catalog()
+        self.assertEqual(catalog["manifest_hash"], "templates-1")
+        quote = bridge.layout_quote(
+            layout_contract={"planner_version": "fresh-bootstrap-v1"}
+        )
+        self.assertEqual(quote["route_count"], 2)
+
     def test_reads_paginated_authoritative_rail_services(self):
         class RailRcon(FakeRcon):
             def execute(self, command):

@@ -357,6 +357,127 @@ class FactorioBridge:
         )
         return BootstrapState.from_dict(response.get("bootstrap_state"))
 
+    def bootstrap_start(
+        self,
+        player_index: int,
+        surface: str,
+        force: str,
+        mission_id: str,
+        envelope_hash: str,
+        *,
+        origin: dict[str, float] | None = None,
+    ) -> BootstrapState:
+        response = self._request(
+            {
+                "action": "bootstrap_start",
+                "player_index": player_index,
+                "surface": surface,
+                "force": force,
+                "mission_id": mission_id,
+                "envelope_hash": envelope_hash,
+                "origin": origin,
+            },
+            idempotency_key=(
+                f"bootstrap-start:{mission_id}:{envelope_hash}"
+            ),
+        )
+        state = BootstrapState.from_dict(
+            dict(response.get("bootstrap_state") or {})
+        )
+        if state is None:
+            raise BridgeError("bridge returned no bootstrap state")
+        return state
+
+    def bootstrap_status(
+        self,
+        player_index: int,
+        surface: str,
+        force: str,
+    ) -> BootstrapState | None:
+        response = self._request(
+            {
+                "action": "bootstrap_status",
+                "player_index": player_index,
+                "surface": surface,
+                "force": force,
+            }
+        )
+        return BootstrapState.from_dict(response.get("bootstrap_state"))
+
+    def bootstrap_step(
+        self,
+        player_index: int,
+        surface: str,
+        force: str,
+        *,
+        task_id: str = "",
+        package_id: str = "",
+        compact: bool = True,
+        max_actions: int = 1,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "action": "bootstrap_step",
+            "player_index": player_index,
+            "surface": surface,
+            "force": force,
+        }
+        if task_id:
+            payload["task_id"] = task_id
+        if package_id:
+            payload["package_id"] = package_id
+        if compact:
+            payload["compact"] = True
+        if max_actions > 1:
+            payload["max_actions"] = min(32, int(max_actions))
+        return self._request(payload)
+
+    def bootstrap_cancel(
+        self,
+        player_index: int,
+        surface: str,
+        force: str,
+        bootstrap_id: str,
+    ) -> BootstrapState:
+        response = self._request(
+            {
+                "action": "bootstrap_cancel",
+                "player_index": player_index,
+                "surface": surface,
+                "force": force,
+                "bootstrap_id": bootstrap_id,
+            },
+            idempotency_key=f"bootstrap-cancel:{bootstrap_id}",
+        )
+        state = BootstrapState.from_dict(
+            dict(response.get("bootstrap_state") or {})
+        )
+        if state is None:
+            raise BridgeError("bridge returned no bootstrap state")
+        return state
+
+    def template_catalog(self) -> dict[str, Any]:
+        return self._request(
+            {
+                "action": "template_catalog",
+                "limit": 100,
+            }
+        )
+
+    def layout_quote(
+        self,
+        *,
+        plan_id: str = "",
+        layout_contract: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        response = self._request(
+            {
+                "action": "layout_quote",
+                "plan_id": plan_id,
+                "layout_contract": layout_contract,
+            }
+        )
+        return dict(response.get("layout_quote") or {})
+
     def rail_services(
         self,
         *,

@@ -249,6 +249,7 @@ class BootstrapState:
     synthetic_start: bool = False
     mode: str = "joined"
     mission_id: str = ""
+    mission_envelope_hash: str = ""
     active_plan_id: str = ""
     inventory_manifest_hash: str = ""
     inventory_ledger: BootstrapInventoryLedger = field(
@@ -258,6 +259,10 @@ class BootstrapState:
     phase_checkpoints: dict[str, int] = field(default_factory=dict)
     action_progress: tuple[BootstrapActionProgress, ...] = ()
     measured_rates: dict[str, float] = field(default_factory=dict)
+    checkpoint: dict[str, Any] = field(default_factory=dict)
+    worker_state: dict[str, Any] = field(default_factory=dict)
+    depot: dict[str, Any] = field(default_factory=dict)
+    verification_state: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(
@@ -303,6 +308,9 @@ class BootstrapState:
             synthetic_start=bool(data.get("synthetic_start", False)),
             mode=str(data.get("mode", "joined")),
             mission_id=str(data.get("mission_id", "")),
+            mission_envelope_hash=str(
+                data.get("mission_envelope_hash", "")
+            ),
             active_plan_id=str(data.get("active_plan_id", "")),
             inventory_manifest_hash=str(
                 data.get("inventory_manifest_hash", "")
@@ -329,6 +337,12 @@ class BootstrapState:
                     data.get("measured_rates") or {}
                 ).items()
             },
+            checkpoint=dict(data.get("checkpoint") or {}),
+            worker_state=dict(data.get("worker_state") or {}),
+            depot=dict(data.get("depot") or {}),
+            verification_state=dict(
+                data.get("verification_state") or {}
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -352,6 +366,7 @@ class BootstrapState:
             "synthetic_start": self.synthetic_start,
             "mode": self.mode,
             "mission_id": self.mission_id,
+            "mission_envelope_hash": self.mission_envelope_hash,
             "active_plan_id": self.active_plan_id,
             "inventory_manifest_hash": self.inventory_manifest_hash,
             "inventory_ledger": self.inventory_ledger.to_dict(),
@@ -366,4 +381,8 @@ class BootstrapState:
                 name: float(rate)
                 for name, rate in self.measured_rates.items()
             },
+            "checkpoint": dict(self.checkpoint),
+            "worker_state": dict(self.worker_state),
+            "depot": dict(self.depot),
+            "verification_state": dict(self.verification_state),
         }

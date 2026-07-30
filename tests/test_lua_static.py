@@ -565,8 +565,8 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn('domain ~= "supply-stock"', CONTROL)
         self.assertIn('if domain == "supply-stock" then', CONTROL)
 
-    def test_schema_eight_campaigns_world_state_and_package_execution_are_present(self):
-        self.assertIn("local SCHEMA_VERSION = 8", CONTROL)
+    def test_schema_nine_campaigns_world_state_and_package_execution_are_present(self):
+        self.assertIn("local SCHEMA_VERSION = 9", CONTROL)
         self.assertIn("state.catalog_profiles", CONTROL)
         self.assertIn("state.catalog_ledgers", CONTROL)
         self.assertIn("state.architecture_quotes", CONTROL)
@@ -671,6 +671,37 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn('action == "resource_patches"', CONTROL)
         self.assertIn('action == "begin_bootstrap"', CONTROL)
         self.assertIn('action == "bootstrap_state"', CONTROL)
+        self.assertIn('action == "bootstrap_start"', CONTROL)
+        self.assertIn('action == "bootstrap_status"', CONTROL)
+        self.assertIn('action == "bootstrap_step"', CONTROL)
+        self.assertIn('action == "bootstrap_cancel"', CONTROL)
+        self.assertIn('action == "template_catalog"', CONTROL)
+        self.assertIn('action == "layout_quote"', CONTROL)
+        self.assertIn("state.geometry_template_catalog", CONTROL)
+        self.assertIn("bootstrap.inventory_manifest_hash", CONTROL)
+        self.assertIn("bootstrap.inventory_ledger", CONTROL)
+        self.assertIn("bootstrap.action_progress", CONTROL)
+        self.assertIn("bootstrap.phase_checkpoints", CONTROL)
+        self.assertIn("bootstrap.verification_state", CONTROL)
+        self.assertIn("mission_api.freeplay_created_items", CONTROL)
+        self.assertIn(
+            'remote.call("freeplay", "get_created_items")',
+            CONTROL,
+        )
+        self.assertIn("mission_api.fresh_test_marker_enabled()", CONTROL)
+        self.assertIn("mission_api.atomic_control_transfer", CONTROL)
+        self.assertIn("mission_api.worker_survey_sector", CONTROL)
+        self.assertIn("mission_api.worker_mine_entity", CONTROL)
+        self.assertIn("mission_api.worker_hand_craft", CONTROL)
+        self.assertIn("mission_api.worker_transfer_inventory", CONTROL)
+        self.assertIn(
+            'tostring(package.supply_mode or "depot") == "bootstrap"',
+            CONTROL,
+        )
+        self.assertIn(
+            '"bootstrap_cancel ID does not match"',
+            CONTROL,
+        )
         self.assertIn(
             "survey observer worker has not reached the sector center",
             CONTROL,

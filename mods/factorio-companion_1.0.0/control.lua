@@ -12,7 +12,7 @@ local MAX_WATER_ROW_RUNS = 8192
 local WORKER_REACH_DISTANCE = 12
 local WORKER_APPROACH_MARGIN = 4
 local WORKER_SUPPLY_ARRIVAL_DISTANCE = 2.5
-local SCHEMA_VERSION = 8
+local SCHEMA_VERSION = 9
 local DEFAULT_MAX_WORKERS_PER_PLAYER_SURFACE = 2
 local MAX_IDEMPOTENCY_RECORDS = 2000
 local GUI_TOGGLE = "fc_toggle_button"
@@ -105,6 +105,8 @@ local function ensure_storage()
   state.survey_sectors = state.survey_sectors or {}
   state.resource_patches = state.resource_patches or {}
   state.bootstrap_states = state.bootstrap_states or {}
+  state.geometry_template_catalog =
+    state.geometry_template_catalog or {}
   state.fixture_rail_feeder_repairs =
     state.fixture_rail_feeder_repairs or {}
   state.fixture_intermediate_flow_repairs =
@@ -230,6 +232,49 @@ local function ensure_storage()
     state.next_resource_patch_sequence =
       state.next_resource_patch_sequence or 1
     state.schema_version = 8
+  end
+  if state.schema_version < 9 then
+    state.geometry_template_catalog =
+      state.geometry_template_catalog or {}
+    for _, bootstrap in pairs(state.bootstrap_states) do
+      bootstrap.mode = bootstrap.mode or (
+        bootstrap.synthetic_start and "headless-marker" or "joined"
+      )
+      bootstrap.mission_id = bootstrap.mission_id or ""
+      bootstrap.mission_envelope_hash =
+        bootstrap.mission_envelope_hash or ""
+      bootstrap.active_plan_id = bootstrap.active_plan_id or ""
+      bootstrap.inventory_manifest_hash =
+        bootstrap.inventory_manifest_hash or ""
+      bootstrap.inventory_ledger =
+        bootstrap.inventory_ledger or {
+          initial = bootstrap.initial_inventory or {},
+          current = bootstrap.initial_inventory or {},
+          produced = {},
+          consumed = {},
+          reserved = {}
+        }
+      bootstrap.survey_queue = bootstrap.survey_queue or {}
+      bootstrap.action_progress = bootstrap.action_progress or {}
+      bootstrap.phase_checkpoints =
+        bootstrap.phase_checkpoints or {}
+      bootstrap.checkpoint = bootstrap.checkpoint or {}
+      bootstrap.worker_ids = bootstrap.worker_ids or {}
+      bootstrap.worker_state = bootstrap.worker_state or {}
+      bootstrap.depot = bootstrap.depot or {}
+      bootstrap.depot_unit_number =
+        tonumber(bootstrap.depot_unit_number) or 0
+      bootstrap.verification_state =
+        bootstrap.verification_state or {}
+      bootstrap.measured_rates = bootstrap.measured_rates or {}
+      bootstrap.selected_patch_ids =
+        bootstrap.selected_patch_ids or {}
+      bootstrap.selected_site = bootstrap.selected_site or {}
+      bootstrap.blocker = bootstrap.blocker or ""
+      bootstrap.updated_tick =
+        tonumber(bootstrap.updated_tick) or game.tick
+    end
+    state.schema_version = 9
   end
   return state
 end
@@ -1579,6 +1624,97 @@ local function handle_fc(command)
         "Usage: /fc mission approve|cancel|status <mission-id> | " ..
           "architecture <auto|hybrid-rail|rail-city-block|main-bus> " ..
           "[mission-id] | catalog [mission-id]"
+      )
+    end
+    return
+  end
+
+  if action == "bootstrap" then
+    local bootstrap_action, bootstrap_parameters =
+      split_first(rest)
+    bootstrap_action = string.lower(bootstrap_action)
+    bootstrap_parameters = trim(bootstrap_parameters)
+    if bootstrap_action == "start" then
+      local selected = nil
+      for mission_id, mission in pairs(
+        ensure_storage().missions
+      ) do
+        if (
+          bootstrap_parameters == "" or
+          mission_id == bootstrap_parameters
+        ) and
+          mission_api.owner(mission) == player.index and
+          mission_api.force(mission) == player.force.name and
+          mission.status == "active" and
+          mission_api.value_in_list(
+            (mission.envelope or {}).approved_surfaces,
+            player.surface.name
+          ) then
+          selected = mission
+          break
+        end
+      end
+      if selected == nil then
+        print_to_player(
+          player,
+          "Approve a bootstrap mission first, then use " ..
+            "/fc bootstrap start [mission-id]."
+        )
+      else
+        local result = mission_api.bridge_bootstrap_start({
+          player_index = player.index,
+          force = player.force.name,
+          surface = player.surface.name,
+          mission_id = tostring(selected.id or selected.spec.id),
+          envelope_hash = mission_api.envelope_hash(selected)
+        })
+        if result.ok then
+          print_to_player(
+            player,
+            "Bootstrap started with physical worker " ..
+              tostring(
+                (
+                  result.bootstrap_state.worker_ids or {}
+                )[1] or "pending"
+              ) .. "."
+          )
+        else
+          print_to_player(player, tostring(result.error))
+        end
+      end
+    elseif bootstrap_action == "status" or
+      bootstrap_action == "" then
+      local result = mission_api.bridge_bootstrap_status({
+        player_index = player.index,
+        force = player.force.name,
+        surface = player.surface.name
+      })
+      local bootstrap = result.bootstrap_state
+      if bootstrap == nil then
+        print_to_player(player, "No bootstrap is active on this surface.")
+      else
+        print_to_player(
+          player,
+          tostring(bootstrap.id) .. " [" ..
+            tostring(bootstrap.status) .. "] phase " ..
+            tostring(bootstrap.stage) .. "; " ..
+            tostring(bootstrap.blocker or "")
+        )
+      end
+    elseif bootstrap_action == "cancel" then
+      local result = mission_api.bridge_bootstrap_cancel({
+        player_index = player.index,
+        force = player.force.name,
+        surface = player.surface.name
+      })
+      print_to_player(
+        player,
+        result.ok and "Bootstrap cancelled." or tostring(result.error)
+      )
+    else
+      print_to_player(
+        player,
+        "Usage: /fc bootstrap start [mission-id]|status|cancel"
       )
     end
     return
@@ -3393,6 +3529,664 @@ mission_api.bridge_bootstrap_state = function(payload)
   return {
     ok = true,
     bootstrap_state = ensure_storage().bootstrap_states[key]
+  }
+end
+
+mission_api.fresh_test_marker_enabled = function()
+  return script.active_mods[
+    "factorio-companion-fresh-test-marker"
+  ] ~= nil
+end
+
+mission_api.freeplay_created_items = function()
+  local interface = remote.interfaces["freeplay"]
+  if interface ~= nil and interface["get_created_items"] ~= nil then
+    local ok, created_items = pcall(function()
+      return remote.call("freeplay", "get_created_items")
+    end)
+    if ok and type(created_items) == "table" then
+      local result = {}
+      for name, count in pairs(created_items) do
+        local amount = math.max(
+          0,
+          math.floor(tonumber(count) or 0)
+        )
+        if prototypes.item[tostring(name)] ~= nil and amount > 0 then
+          result[tostring(name)] = amount
+        end
+      end
+      if next(result) ~= nil then
+        return result, "freeplay"
+      end
+    end
+  end
+  if mission_api.fresh_test_marker_enabled() then
+    return {
+      ["burner-mining-drill"] = 1,
+      ["firearm-magazine"] = 10,
+      ["iron-plate"] = 8,
+      ["pistol"] = 1,
+      ["stone-furnace"] = 1,
+      ["wood"] = 1
+    }, "fresh-test-marker"
+  end
+  return nil, "Freeplay get_created_items is unavailable"
+end
+
+mission_api.inventory_manifest_hash = function(items)
+  local parts = {}
+  for _, name in ipairs(sorted_keys(items or {})) do
+    table.insert(
+      parts,
+      tostring(name) .. "=" ..
+        tostring(math.floor(tonumber(items[name]) or 0))
+    )
+  end
+  return mission_api.stable_text_hash(table.concat(parts, "|"))
+end
+
+mission_api.inventory_insertable_count = function(inventory, name)
+  local ok, count = pcall(function()
+    return inventory.get_insertable_count({name = name})
+  end)
+  if not ok then
+    ok, count = pcall(function()
+      return inventory.get_insertable_count(name)
+    end)
+  end
+  return ok and (tonumber(count) or 0) or 0
+end
+
+mission_api.atomic_control_transfer = function(source, destination, items)
+  local destination_inventory = destination.get_main_inventory()
+  if destination_inventory == nil or not destination_inventory.valid then
+    return false, "bootstrap worker has no main inventory"
+  end
+  for name, count in pairs(items or {}) do
+    count = math.max(0, math.floor(tonumber(count) or 0))
+    if source.get_item_count(name) < count then
+      return false, "source inventory is missing " ..
+        tostring(count - source.get_item_count(name)) .. " " .. name
+    end
+    if mission_api.inventory_insertable_count(
+      destination_inventory,
+      name
+    ) < count then
+      return false, "bootstrap worker needs space for " ..
+        tostring(count) .. " " .. name
+    end
+  end
+  local transferred = {}
+  for _, name in ipairs(sorted_keys(items or {})) do
+    local count = math.max(
+      0,
+      math.floor(tonumber(items[name]) or 0)
+    )
+    if count > 0 then
+      local removed = source.remove_item({name = name, count = count})
+      if removed ~= count then
+        for _, value in ipairs(transferred) do
+          destination.remove_item({
+            name = value.name,
+            count = value.count
+          })
+          source.insert({
+            name = value.name,
+            count = value.count
+          })
+        end
+        if removed > 0 then
+          source.insert({name = name, count = removed})
+        end
+        return false, "bootstrap inventory removal was partial and rolled back"
+      end
+      local inserted = destination.insert({
+        name = name,
+        count = count
+      })
+      if inserted ~= count then
+        if inserted > 0 then
+          destination.remove_item({name = name, count = inserted})
+        end
+        source.insert({name = name, count = count})
+        for _, value in ipairs(transferred) do
+          destination.remove_item({
+            name = value.name,
+            count = value.count
+          })
+          source.insert({
+            name = value.name,
+            count = value.count
+          })
+        end
+        return false, "bootstrap inventory insertion was partial and rolled back"
+      end
+      table.insert(transferred, {name = name, count = count})
+    end
+  end
+  return true, nil
+end
+
+mission_api.insert_bootstrap_contract = function(worker, items)
+  local inventory = worker.get_main_inventory()
+  if inventory == nil or not inventory.valid then
+    return false, "bootstrap worker has no main inventory"
+  end
+  for name, count in pairs(items or {}) do
+    if mission_api.inventory_insertable_count(inventory, name) <
+      (tonumber(count) or 0) then
+      return false, "bootstrap worker cannot hold the Freeplay contract"
+    end
+  end
+  local inserted_items = {}
+  for _, name in ipairs(sorted_keys(items or {})) do
+    local count = math.max(
+      0,
+      math.floor(tonumber(items[name]) or 0)
+    )
+    local inserted = inventory.insert({name = name, count = count})
+    if inserted ~= count then
+      if inserted > 0 then
+        inventory.remove({name = name, count = inserted})
+      end
+      for _, value in ipairs(inserted_items) do
+        inventory.remove({
+          name = value.name,
+          count = value.count
+        })
+      end
+      return false, "headless Freeplay inventory insertion was partial"
+    end
+    table.insert(inserted_items, {name = name, count = count})
+  end
+  return true, nil
+end
+
+mission_api.spawn_bootstrap_worker = function(
+  state,
+  owner_player,
+  force,
+  surface,
+  origin
+)
+  local spawn_position = surface.find_non_colliding_position(
+    "character",
+    origin,
+    16,
+    0.5,
+    true
+  )
+  if spawn_position == nil then
+    return nil, nil, "no physical bootstrap-worker spawn is available"
+  end
+  local worker = surface.create_entity({
+    name = "character",
+    position = spawn_position,
+    force = force,
+    raise_built = true
+  })
+  if worker == nil or not worker.valid then
+    return nil, nil, "could not create the physical bootstrap worker"
+  end
+  local worker_id = "fc-worker-" .. tostring(owner_player) .. "-" ..
+    tostring(state.next_worker_sequence)
+  state.next_worker_sequence = state.next_worker_sequence + 1
+  local record = {
+    id = worker_id,
+    unit_number = worker.unit_number,
+    name = "character",
+    owner_player = owner_player,
+    force = force.name,
+    surface = surface.name,
+    position = position_to_table(worker.position),
+    status = "idle",
+    current_task = nil,
+    current_package = nil,
+    destination = nil,
+    path = {},
+    path_index = 1,
+    repath_count = 0,
+    last_progress_tick = game.tick,
+    last_position = position_to_table(worker.position),
+    bootstrap_role = "primary"
+  }
+  state.workers[worker_id] = record
+  force.add_chart_tag(surface, {
+    position = worker.position,
+    text = "Bootstrap worker " .. worker_id,
+    icon = {type = "virtual", name = "signal-info"}
+  })
+  return record, worker, nil
+end
+
+mission_api.bootstrap_grant = function(
+  state,
+  mission_id,
+  player_index,
+  force_name,
+  surface_name
+)
+  local mission = state.missions[mission_id]
+  local grant = state.mission_grants[mission_id]
+  if mission == nil or grant == nil or grant.status ~= "active" then
+    return nil, nil, "bootstrap requires an active mission grant"
+  end
+  if grant.envelope_hash ~= mission_api.envelope_hash(mission) then
+    return nil, nil, "bootstrap mission grant is stale"
+  end
+  if mission_api.owner(mission) ~= player_index then
+    return nil, nil, "bootstrap owner does not match the mission"
+  end
+  if mission_api.force(mission) ~= force_name then
+    return nil, nil, "bootstrap force does not match the mission"
+  end
+  local envelope = mission.envelope or {}
+  if not mission_api.value_in_list(
+    envelope.approved_surfaces,
+    surface_name
+  ) then
+    return nil, nil, "bootstrap surface is outside the mission envelope"
+  end
+  for _, required_action in ipairs({
+    "construction",
+    "configuration",
+    "gathering",
+    "hand-crafting"
+  }) do
+    if not mission_api.value_in_list(
+      envelope.allowed_actions,
+      required_action
+    ) then
+      return nil, nil, required_action ..
+        " is outside the bootstrap mission envelope"
+    end
+  end
+  return mission, grant, nil
+end
+
+mission_api.refresh_bootstrap_state = function(bootstrap)
+  if bootstrap == nil then
+    return nil
+  end
+  local state = ensure_storage()
+  local primary_id = tostring(
+    (bootstrap.worker_ids or {})[1] or ""
+  )
+  local record = state.workers[primary_id]
+  local worker = record and resolve_entity(record, "character") or nil
+  if worker ~= nil and worker.valid then
+    bootstrap.worker_state = {
+      id = primary_id,
+      unit_number = worker.unit_number,
+      status = record.status,
+      position = position_to_table(worker.position),
+      inventory = inventory_to_table(worker.get_main_inventory()),
+      current_task = record.current_task,
+      current_package = record.current_package
+    }
+    bootstrap.inventory_ledger =
+      bootstrap.inventory_ledger or {}
+    bootstrap.inventory_ledger.current =
+      inventory_to_table(worker.get_main_inventory())
+  end
+  bootstrap.updated_tick = game.tick
+  return bootstrap
+end
+
+mission_api.bridge_bootstrap_start = function(payload)
+  local state = ensure_storage()
+  local player_index = tonumber(payload.player_index) or 0
+  local force = get_force(payload.force)
+  local surface = get_surface(payload.surface)
+  local mission_id = trim(payload.mission_id)
+  if mission_id == "" then
+    return {ok = false, error = "bootstrap_start requires mission_id"}
+  end
+  local mission, grant, grant_error = mission_api.bootstrap_grant(
+    state,
+    mission_id,
+    player_index,
+    force.name,
+    surface.name
+  )
+  if mission == nil then
+    return {ok = false, error = grant_error}
+  end
+  if trim(payload.envelope_hash) ~= grant.envelope_hash then
+    return {ok = false, error = "bootstrap_start envelope hash is stale"}
+  end
+  local key = mission_api.bootstrap_state_key(
+    player_index,
+    force.name,
+    surface.name
+  )
+  if state.bootstrap_states[key] ~= nil then
+    return {
+      ok = true,
+      bootstrap_state = mission_api.refresh_bootstrap_state(
+        state.bootstrap_states[key]
+      ),
+      duplicate = true
+    }
+  end
+
+  local created_items, contract_source =
+    mission_api.freeplay_created_items()
+  if created_items == nil then
+    return {ok = false, error = contract_source}
+  end
+  local player = find_player(player_index)
+  local marker_start = player == nil and
+    mission_api.fresh_test_marker_enabled()
+  if player == nil and not marker_start then
+    return {
+      ok = false,
+      error = "a connected owner is required outside the fresh test marker"
+    }
+  end
+  local origin = player and player.valid and player.position or
+    table_to_position(payload.origin) or {x = 0, y = 0}
+  if player ~= nil and player.valid and (
+    player.force.name ~= force.name or
+    player.surface.name ~= surface.name
+  ) then
+    return {ok = false, error = "bootstrap owner is on another force or surface"}
+  end
+  local record, worker, worker_error =
+    mission_api.spawn_bootstrap_worker(
+      state,
+      player_index,
+      force,
+      surface,
+      origin
+    )
+  if worker == nil then
+    return {ok = false, error = worker_error}
+  end
+  local transferred
+  local transfer_error
+  if marker_start then
+    transferred, transfer_error =
+      mission_api.insert_bootstrap_contract(worker, created_items)
+  else
+    transferred, transfer_error =
+      mission_api.atomic_control_transfer(
+        player,
+        worker,
+        created_items
+      )
+  end
+  if not transferred then
+    state.workers[record.id] = nil
+    worker.destroy({raise_destroy = true})
+    return {ok = false, error = transfer_error}
+  end
+
+  local total_items = 0
+  for _, count in pairs(created_items) do
+    total_items = total_items + (tonumber(count) or 0)
+  end
+  local profile = mission_api.world_profile_summary(force, surface)
+  local bootstrap = {
+    id = "fc-bootstrap-" .. tostring(player_index) .. "-" ..
+      tostring(surface.index),
+    owner_player = player_index,
+    force = force.name,
+    surface = surface.name,
+    origin = position_to_table(origin),
+    world_profile_fingerprint = profile.profile_fingerprint,
+    status = "surveying",
+    stage = "survey",
+    mode = marker_start and "headless-marker" or "joined",
+    mission_id = mission_id,
+    mission_envelope_hash = grant.envelope_hash,
+    active_plan_id = "",
+    initial_inventory = created_items,
+    inventory_manifest_hash =
+      mission_api.inventory_manifest_hash(created_items),
+    inventory_ledger = {
+      initial = created_items,
+      current = inventory_to_table(worker.get_main_inventory()),
+      produced = {},
+      consumed = {},
+      reserved = {}
+    },
+    selected_patch_ids = {},
+    selected_site = {},
+    survey_queue = {},
+    depot_unit_number = 0,
+    depot = {},
+    worker_ids = {record.id},
+    worker_state = {},
+    blocker = "",
+    phase_checkpoints = {start = game.tick},
+    checkpoint = {
+      phase = "survey",
+      tick = game.tick,
+      completed_action_count = 0
+    },
+    action_progress = {
+      {
+        action_id = "bootstrap-inventory-handoff",
+        action_type = "transfer_inventory",
+        status = "complete",
+        expected_amount = total_items,
+        completed_amount = total_items,
+        started_tick = game.tick,
+        updated_tick = game.tick,
+        details = {contract_source = contract_source}
+      }
+    },
+    verification_state = {},
+    measured_rates = {},
+    started_tick = game.tick,
+    updated_tick = game.tick,
+    synthetic_start = marker_start
+  }
+  record.bootstrap_id = bootstrap.id
+  state.bootstrap_states[key] = bootstrap
+  mission.bootstrap_id = bootstrap.id
+  mission.status = "active"
+  mission.blocker = ""
+  mission_api.refresh_bootstrap_state(bootstrap)
+  add_event("bootstrap_started", {
+    bootstrap_id = bootstrap.id,
+    mission_id = mission_id,
+    envelope_hash = grant.envelope_hash,
+    player_index = player_index,
+    force = force.name,
+    surface = surface.name,
+    worker_id = record.id,
+    inventory_manifest_hash = bootstrap.inventory_manifest_hash,
+    contract_source = contract_source,
+    mode = bootstrap.mode
+  })
+  return {ok = true, bootstrap_state = bootstrap}
+end
+
+mission_api.bridge_bootstrap_status = function(payload)
+  local key = mission_api.bootstrap_state_key(
+    tonumber(payload.player_index) or 0,
+    trim(payload.force),
+    trim(payload.surface)
+  )
+  return {
+    ok = true,
+    bootstrap_state = mission_api.refresh_bootstrap_state(
+      ensure_storage().bootstrap_states[key]
+    )
+  }
+end
+
+mission_api.bridge_bootstrap_cancel = function(payload)
+  local state = ensure_storage()
+  local key = mission_api.bootstrap_state_key(
+    tonumber(payload.player_index) or 0,
+    trim(payload.force),
+    trim(payload.surface)
+  )
+  local bootstrap = state.bootstrap_states[key]
+  if bootstrap == nil then
+    return {ok = false, error = "bootstrap state was not found"}
+  end
+  if trim(payload.bootstrap_id) ~= "" and
+    trim(payload.bootstrap_id) ~= tostring(bootstrap.id) then
+    return {ok = false, error = "bootstrap_cancel ID does not match"}
+  end
+  if bootstrap.status == "complete" then
+    return {ok = false, error = "completed bootstrap cannot be cancelled"}
+  end
+  bootstrap.status = "cancelled"
+  bootstrap.blocker = "Cancelled by the mission owner."
+  bootstrap.cancelled_tick = game.tick
+  bootstrap.updated_tick = game.tick
+  for _, worker_id in ipairs(bootstrap.worker_ids or {}) do
+    local record = state.workers[tostring(worker_id)]
+    local worker = record and resolve_entity(record, "character") or nil
+    if record ~= nil then
+      record.status = "idle"
+      record.current_task = nil
+      record.current_package = nil
+      record.destination = nil
+      record.path = {}
+    end
+    if worker ~= nil and worker.valid then
+      worker.walking_state = {
+        walking = false,
+        direction = defines.direction.north
+      }
+      pcall(function()
+        worker.mining_state = {mining = false}
+      end)
+      pcall(function()
+        while worker.crafting_queue_size > 0 do
+          local queued = worker.crafting_queue[1]
+          worker.cancel_crafting({
+            index = 1,
+            count = queued and queued.count or 1
+          })
+        end
+      end)
+    end
+  end
+  local mission = state.missions[tostring(bootstrap.mission_id or "")]
+  if mission ~= nil and mission.status ~= "cancelled" then
+    mission_api.cancel_record(
+      mission,
+      "companion service",
+      tonumber(bootstrap.owner_player) or 0
+    )
+  end
+  add_event("bootstrap_cancelled", {
+    bootstrap_id = bootstrap.id,
+    mission_id = bootstrap.mission_id,
+    player_index = bootstrap.owner_player
+  })
+  return {
+    ok = true,
+    bootstrap_state = mission_api.refresh_bootstrap_state(bootstrap)
+  }
+end
+
+mission_api.geometry_template_summaries = function()
+  return {
+    {
+      id = "fluid-1-input-v1", version = 1,
+      capability = "fluid-machine-cell", width = 7, height = 5,
+      fingerprint = "a41f4b30ba9139cc4e632557490b69f8772c514748052bdb1e9129d17f031ce0"
+    },
+    {
+      id = "fluid-2-input-v1", version = 1,
+      capability = "fluid-machine-cell", width = 7, height = 5,
+      fingerprint = "35aa3ab7bba2b2176f7528b86a90ca6bf1832cfe6f39d4f8e4750dbb37826824"
+    },
+    {
+      id = "furnace-row-v1", version = 1,
+      capability = "furnace-row", width = 17, height = 7,
+      fingerprint = "6a26e88208189fa0be4cfa2af3df7ab69baf5e78ab3e6afba642013cdd0efa37"
+    },
+    {
+      id = "solid-one-input-v1", version = 1,
+      capability = "solid-machine-cell", width = 9, height = 7,
+      fingerprint = "02cfc030f92d0088cd0c458f81fe71b8c9b9ac78f5e8c6ae4a037726b59829bd"
+    },
+    {
+      id = "solid-three-input-v1", version = 1,
+      capability = "solid-machine-cell", width = 9, height = 8,
+      fingerprint = "81402d7c79f234697340cccc135c696b9fcda1a91847b9cf77620c54b05f2bf9"
+    },
+    {
+      id = "solid-two-input-v1", version = 1,
+      capability = "solid-machine-cell", width = 9, height = 8,
+      fingerprint = "4bfc593bc824d8e130c97bb40d58708679ee70ba8b9a7919f82c7fddc11603cf"
+    },
+    {
+      id = "starter-depot-v1", version = 1,
+      capability = "starter-depot", width = 6, height = 2,
+      fingerprint = "fd73056c0bee4c01df3790443f1edcfc59aef634c3a4549b48c9da730144e1be"
+    },
+    {
+      id = "steam-one-boiler-two-engine-v1", version = 1,
+      capability = "steam-power", width = 12, height = 9,
+      fingerprint = "b16095087f4faea61c5f5e7dec8444b8cc5fabe8baa753ff7303f11df1b1d242"
+    }
+  }
+end
+
+mission_api.bridge_template_catalog = function(payload)
+  local templates = mission_api.geometry_template_summaries()
+  local first, last, next_cursor = page_bounds(payload, #templates)
+  local page = {}
+  for index = first, last do
+    table.insert(page, templates[index])
+  end
+  return {
+    ok = true,
+    manifest_schema = 1,
+    manifest_hash =
+      "e0d3670b946af4b4a6e5c0389f03ffa976b5f5f229264c80d747a1188a4d530f",
+    templates = page,
+    next_cursor = next_cursor
+  }
+end
+
+mission_api.bridge_layout_quote = function(payload)
+  local state = ensure_storage()
+  local plan = state.plans[trim(payload.plan_id)]
+  local contract = plan and plan.layout_contract or
+    payload.layout_contract
+  if type(contract) ~= "table" then
+    return {ok = false, error = "layout contract was not found"}
+  end
+  local score = contract.score or {}
+  local routes = contract.routes or {}
+  local instances = contract.instances or {}
+  if #instances > 1024 or #routes > 4096 then
+    return {ok = false, error = "layout contract exceeds bounded quote limits"}
+  end
+  return {
+    ok = true,
+    layout_quote = {
+      planner_version = tostring(
+        contract.planner_version or
+        (plan and plan.planner_version) or ""
+      ),
+      layout_schema = tonumber(contract.layout_schema) or 1,
+      capability_fingerprint =
+        tostring(contract.capability_fingerprint or ""),
+      world_profile_fingerprint =
+        tostring(contract.world_profile_fingerprint or ""),
+      site_context_hash = tostring(contract.site_context_hash or ""),
+      seed = tonumber(contract.seed) or 0,
+      bounds = contract.bounds or {},
+      production_core_bounds =
+        contract.production_core_bounds or {},
+      score = score,
+      template_count = #instances,
+      route_count = #routes,
+      canonical_fingerprint =
+        tostring(score.canonical_fingerprint or "")
+    }
   }
 end
 
@@ -5523,6 +6317,30 @@ mission_api.validate_subplan = function(plan, task)
     if action_type == "gather_resource" and
       not mission_api.value_in_list(envelope.allowed_actions, "gathering") then
       return false, "mission subplan contains unapproved gathering"
+    end
+    if (
+      action_type == "survey_sector" or
+      action_type == "mine_entity"
+    ) and
+      not mission_api.value_in_list(
+        envelope.allowed_actions,
+        "gathering"
+      ) then
+      return false, "mission subplan contains unapproved bootstrap gathering"
+    end
+    if action_type == "hand_craft" and
+      not mission_api.value_in_list(
+        envelope.allowed_actions,
+        "hand-crafting"
+      ) then
+      return false, "mission subplan contains unapproved hand crafting"
+    end
+    if action_type == "transfer_inventory" and
+      not mission_api.value_in_list(
+        envelope.allowed_actions,
+        "configuration"
+      ) then
+      return false, "mission subplan contains an unapproved inventory transfer"
     end
     if mission_api.risk_rank(risk) > mission_api.risk_rank(envelope.max_risk) then
       return false, "mission subplan action exceeds the approved risk"
@@ -7736,12 +8554,15 @@ mission_api.worker_approach_positions = function(
   build_position,
   worker,
   origin,
-  allow_belts
+  allow_belts,
+  approach_radius
 )
-  local outer_radius = math.floor(
-    WORKER_REACH_DISTANCE - WORKER_APPROACH_MARGIN
-  )
-  local inner_radius = math.max(2, outer_radius - 2)
+  local outer_radius = approach_radius ~= nil and
+    math.max(1, math.floor(tonumber(approach_radius) or 1)) or
+    math.floor(
+      WORKER_REACH_DISTANCE - WORKER_APPROACH_MARGIN
+    )
+  local inner_radius = math.max(1, outer_radius - 2)
   local reference = origin or worker.position
   local candidates = {}
   for offset_x = -outer_radius, outer_radius do
@@ -7913,6 +8734,597 @@ mission_api.approved_entity_by_unit_number = function(
     end
   end
   return nil
+end
+
+mission_api.bootstrap_for_task = function(task, action)
+  local state = ensure_storage()
+  local bootstrap_id = trim(action and action.bootstrap_id)
+  for _, bootstrap in pairs(state.bootstrap_states) do
+    if (
+      bootstrap_id ~= "" and
+      tostring(bootstrap.id or "") == bootstrap_id
+    ) or (
+      bootstrap_id == "" and
+      tostring(bootstrap.mission_id or "") ==
+        tostring(task and task.mission_id or "") and
+      tonumber(bootstrap.owner_player or 0) ==
+        tonumber(
+          task and (
+            task.owner_player or task.target_player
+          ) or 0
+        ) and
+      tostring(bootstrap.force or "") ==
+        tostring(task and task.force or "") and
+      tostring(bootstrap.surface or "") ==
+        tostring(task and task.surface or "")
+    ) then
+      return bootstrap
+    end
+  end
+  return nil
+end
+
+mission_api.bootstrap_action_progress = function(
+  bootstrap,
+  action_id,
+  action_type,
+  expected_amount
+)
+  if bootstrap == nil then
+    return nil
+  end
+  bootstrap.action_progress = bootstrap.action_progress or {}
+  for _, progress in ipairs(bootstrap.action_progress) do
+    if tostring(progress.action_id or "") == tostring(action_id) then
+      return progress
+    end
+  end
+  local progress = {
+    action_id = tostring(action_id),
+    action_type = tostring(action_type),
+    status = "pending",
+    expected_amount = math.max(
+      0,
+      math.floor(tonumber(expected_amount) or 0)
+    ),
+    completed_amount = 0,
+    started_tick = 0,
+    updated_tick = game.tick,
+    details = {}
+  }
+  table.insert(bootstrap.action_progress, progress)
+  return progress
+end
+
+mission_api.update_bootstrap_inventory = function(bootstrap, worker)
+  if bootstrap == nil or worker == nil or not worker.valid then
+    return
+  end
+  bootstrap.inventory_ledger =
+    bootstrap.inventory_ledger or {
+      initial = {},
+      current = {},
+      produced = {},
+      consumed = {},
+      reserved = {}
+    }
+  bootstrap.inventory_ledger.current =
+    inventory_to_table(worker.get_main_inventory())
+  bootstrap.updated_tick = game.tick
+end
+
+mission_api.account_bootstrap_items = function(
+  bootstrap,
+  progress,
+  produced,
+  consumed
+)
+  if bootstrap == nil or progress == nil or
+    progress.details.accounted == true then
+    return
+  end
+  local ledger = bootstrap.inventory_ledger or {}
+  ledger.produced = ledger.produced or {}
+  ledger.consumed = ledger.consumed or {}
+  for name, count in pairs(produced or {}) do
+    ledger.produced[name] =
+      (tonumber(ledger.produced[name]) or 0) +
+      (tonumber(count) or 0)
+  end
+  for name, count in pairs(consumed or {}) do
+    ledger.consumed[name] =
+      (tonumber(ledger.consumed[name]) or 0) +
+      (tonumber(count) or 0)
+  end
+  bootstrap.inventory_ledger = ledger
+  progress.details.accounted = true
+end
+
+mission_api.worker_survey_sector = function(
+  worker,
+  force,
+  action,
+  task,
+  record,
+  action_id
+)
+  local center = table_to_position(action.position)
+  local radius = math.floor(tonumber(action.radius) or 96)
+  local sector_id = trim(action.sector_id)
+  if center == nil or radius ~= 96 or sector_id == "" then
+    return false, "survey_sector requires an immutable 96-tile sector"
+  end
+  if distance(worker.position, center) > 8 then
+    return false, "bootstrap worker has not reached the survey center", true
+  end
+  local bootstrap = mission_api.bootstrap_for_task(task, action)
+  if bootstrap == nil then
+    return false, "survey_sector is not bound to a bootstrap mission"
+  end
+  local progress = mission_api.bootstrap_action_progress(
+    bootstrap,
+    action_id,
+    "survey_sector",
+    1
+  )
+  if progress.status == "complete" then
+    return true, "survey sector was already recorded"
+  end
+  progress.status = "working"
+  progress.started_tick =
+    progress.started_tick ~= 0 and progress.started_tick or game.tick
+  progress.updated_tick = game.tick
+  local response = mission_api.bridge_world_survey({
+    force = force.name,
+    surface = worker.surface.name,
+    center = center,
+    radius = radius,
+    sector_id = sector_id,
+    observer_worker_id = record.id,
+    resource_sample_limit = 2048
+  })
+  if not response.ok then
+    progress.status = "blocked"
+    progress.details.error = tostring(response.error or "survey failed")
+    return false, progress.details.error
+  end
+  progress.status = "complete"
+  progress.completed_amount = 1
+  progress.updated_tick = game.tick
+  progress.details.sector_id = sector_id
+  progress.details.patch_ids =
+    response.survey_sector.patch_ids or {}
+  bootstrap.phase_checkpoints =
+    bootstrap.phase_checkpoints or {}
+  bootstrap.phase_checkpoints[
+    "survey:" .. sector_id
+  ] = game.tick
+  bootstrap.checkpoint = {
+    phase = "survey",
+    tick = game.tick,
+    completed_action_id = action_id,
+    sector_id = sector_id
+  }
+  bootstrap.updated_tick = game.tick
+  return true, "physically surveyed sector " .. sector_id
+end
+
+mission_api.worker_mine_entity = function(
+  worker,
+  surface,
+  force,
+  action,
+  task,
+  action_id
+)
+  local target_name = trim(action.entity or action.resource)
+  local target_position = table_to_position(action.position)
+  local item = trim(action.item)
+  local amount = math.max(
+    1,
+    math.floor(tonumber(action.amount) or 1)
+  )
+  if target_name == "" or target_position == nil or item == "" then
+    return false, "mine_entity has an invalid immutable contract"
+  end
+  if prototypes.item[item] == nil then
+    return false, "mine_entity output item is unavailable"
+  end
+  local bootstrap = mission_api.bootstrap_for_task(task, action)
+  if bootstrap == nil then
+    return false, "mine_entity is not bound to a bootstrap mission"
+  end
+  local progress = mission_api.bootstrap_action_progress(
+    bootstrap,
+    action_id,
+    "mine_entity",
+    amount
+  )
+  local inventory = worker.get_main_inventory()
+  if inventory == nil or not inventory.valid then
+    return false, "bootstrap worker has no mining inventory"
+  end
+  if progress.status == "complete" then
+    return true, "mining action was already complete"
+  end
+  local target = mission_api.approved_entity_by_unit_number(
+    surface,
+    tonumber(action.unit_number),
+    target_name,
+    target_position
+  )
+  if progress.started_tick == 0 then
+    if target == nil or not target.valid then
+      return false, "approved natural mining target is missing"
+    end
+    if target.type ~= "resource" and target.type ~= "tree" and
+      target.type ~= "simple-entity" then
+      return false, "mine_entity may target only resources, trees, or rocks"
+    end
+    if target.force ~= nil and target.force.name ~= "neutral" and
+      target.force.name == force.name then
+      return false, "mine_entity cannot remove force-owned entities"
+    end
+    progress.started_tick = game.tick
+    progress.status = "working"
+    progress.details.starting_item_count =
+      inventory.get_item_count(item)
+    progress.details.target_unit_number =
+      tonumber(target.unit_number) or 0
+    progress.details.target_name = target.name
+    progress.details.target_position =
+      position_to_table(target.position)
+  end
+  local starting_count = tonumber(
+    progress.details.starting_item_count
+  ) or 0
+  local completed = math.max(
+    0,
+    inventory.get_item_count(item) - starting_count
+  )
+  progress.completed_amount = math.min(amount, completed)
+  progress.updated_tick = game.tick
+  if completed >= amount then
+    pcall(function()
+      worker.mining_state = {mining = false}
+    end)
+    progress.status = "complete"
+    mission_api.account_bootstrap_items(
+      bootstrap,
+      progress,
+      {[item] = amount},
+      {}
+    )
+    mission_api.update_bootstrap_inventory(bootstrap, worker)
+    bootstrap.checkpoint = {
+      phase = tostring(bootstrap.stage or "starter"),
+      tick = game.tick,
+      completed_action_id = action_id
+    }
+    return true, "physically mined " .. tostring(amount) .. " " .. item
+  end
+  if target == nil or not target.valid then
+    progress.status = "blocked"
+    return false, "natural mining target was exhausted before its contract"
+  end
+  local reachable = false
+  local ok_reach, value = pcall(function()
+    return worker.can_reach_entity(target)
+  end)
+  if ok_reach then
+    reachable = value
+  else
+    reachable = distance(worker.position, target.position) <= 3
+  end
+  if not reachable then
+    return false, "bootstrap worker is moving into mining reach", true
+  end
+  local ok_mining, mining_error = pcall(function()
+    worker.mining_state = {
+      mining = true,
+      position = target.position
+    }
+  end)
+  if not ok_mining then
+    progress.status = "blocked"
+    progress.details.error = tostring(mining_error)
+    return false, "could not start physical character mining"
+  end
+  progress.status = "working"
+  return false, "physically mining " .. item .. " (" ..
+    tostring(completed) .. "/" .. tostring(amount) .. ")", true
+end
+
+mission_api.worker_hand_craft = function(
+  worker,
+  force,
+  action,
+  task,
+  action_id
+)
+  local recipe_name = trim(action.recipe)
+  local item = trim(action.item)
+  local craft_count = math.max(
+    1,
+    math.floor(tonumber(action.count) or 1)
+  )
+  local expected_amount = math.max(
+    1,
+    math.floor(
+      tonumber(action.amount) or craft_count
+    )
+  )
+  local recipe = force.recipes[recipe_name]
+  if recipe_name == "" or item == "" or recipe == nil or
+    recipe.enabled ~= true then
+    return false, "hand_craft recipe is unavailable or locked"
+  end
+  local bootstrap = mission_api.bootstrap_for_task(task, action)
+  if bootstrap == nil then
+    return false, "hand_craft is not bound to a bootstrap mission"
+  end
+  local progress = mission_api.bootstrap_action_progress(
+    bootstrap,
+    action_id,
+    "hand_craft",
+    expected_amount
+  )
+  local inventory = worker.get_main_inventory()
+  if inventory == nil or not inventory.valid then
+    return false, "bootstrap worker has no crafting inventory"
+  end
+  if progress.status == "complete" then
+    return true, "hand-crafting action was already complete"
+  end
+  if progress.started_tick == 0 then
+    local craftable = worker.get_craftable_count(recipe_name)
+    if craftable < craft_count then
+      return false, "hand_craft is missing legal recipe ingredients"
+    end
+    progress.started_tick = game.tick
+    progress.status = "working"
+    progress.details.starting_item_count =
+      inventory.get_item_count(item)
+    progress.details.recipe = recipe_name
+    progress.details.craft_count = craft_count
+    local queued = worker.begin_crafting({
+      count = craft_count,
+      recipe = recipe_name,
+      silent = false
+    })
+    if queued ~= craft_count then
+      pcall(function()
+        if queued > 0 then
+          worker.cancel_crafting({index = 1, count = queued})
+        end
+      end)
+      progress.status = "blocked"
+      return false, "hand_craft queue insertion was partial and rolled back"
+    end
+  end
+  local starting_count = tonumber(
+    progress.details.starting_item_count
+  ) or 0
+  local completed = math.max(
+    0,
+    inventory.get_item_count(item) - starting_count
+  )
+  progress.completed_amount = math.min(expected_amount, completed)
+  progress.updated_tick = game.tick
+  if completed >= expected_amount then
+    progress.status = "complete"
+    local consumed = {}
+    for _, ingredient in pairs(recipe.ingredients or {}) do
+      if tostring(ingredient.type or "item") == "item" then
+        consumed[tostring(ingredient.name)] =
+          (consumed[tostring(ingredient.name)] or 0) +
+          (tonumber(ingredient.amount) or 0) * craft_count
+      end
+    end
+    mission_api.account_bootstrap_items(
+      bootstrap,
+      progress,
+      {[item] = expected_amount},
+      consumed
+    )
+    mission_api.update_bootstrap_inventory(bootstrap, worker)
+    bootstrap.checkpoint = {
+      phase = tostring(bootstrap.stage or "starter"),
+      tick = game.tick,
+      completed_action_id = action_id
+    }
+    return true, "hand-crafted " .. tostring(expected_amount) .. " " .. item
+  end
+  if worker.crafting_queue_size <= 0 then
+    progress.status = "blocked"
+    return false, "hand-crafting queue ended before its output contract"
+  end
+  progress.status = "working"
+  return false, "hand-crafting " .. item .. " (" ..
+    tostring(completed) .. "/" .. tostring(expected_amount) .. ")", true
+end
+
+mission_api.inventory_for_transfer = function(
+  worker,
+  surface,
+  action,
+  prefix
+)
+  local kind = trim(action[prefix .. "_kind"])
+  if kind == "" and prefix == "source" then
+    kind = "worker"
+  end
+  if kind == "worker" then
+    local worker_id = trim(action[prefix .. "_worker_id"])
+    local selected = worker
+    if worker_id ~= "" then
+      local _, entity = worker_record_by_id(worker_id)
+      selected = entity
+    end
+    if selected == nil or not selected.valid then
+      return nil, nil, "transfer worker is missing"
+    end
+    return selected.get_main_inventory(), selected, nil
+  end
+  if kind == "player" then
+    local player = find_player(
+      tonumber(action[prefix .. "_player_index"])
+    )
+    if player == nil or not player.valid then
+      return nil, nil, "transfer player is unavailable"
+    end
+    return player.get_main_inventory(), player, nil
+  end
+  if kind == "entity" or kind == "chest" then
+    local entity = mission_api.approved_entity_by_unit_number(
+      surface,
+      tonumber(action[prefix .. "_unit_number"]),
+      trim(action[prefix .. "_entity"]),
+      action[prefix .. "_position"]
+    )
+    if entity == nil or not entity.valid then
+      return nil, nil, "approved transfer entity is missing"
+    end
+    local inventory = entity.get_inventory(defines.inventory.chest)
+    if inventory == nil or not inventory.valid then
+      return nil, nil, "approved transfer entity has no chest inventory"
+    end
+    return inventory, entity, nil
+  end
+  return nil, nil, "unsupported transfer inventory kind " .. kind
+end
+
+mission_api.worker_transfer_inventory = function(
+  worker,
+  surface,
+  action,
+  task,
+  action_id
+)
+  local items = {}
+  for name, count in pairs(action.items or {}) do
+    local amount = math.max(
+      0,
+      math.floor(tonumber(count) or 0)
+    )
+    if amount > 0 and prototypes.item[tostring(name)] ~= nil then
+      items[tostring(name)] = amount
+    end
+  end
+  if next(items) == nil and trim(action.item) ~= "" then
+    items[trim(action.item)] = math.max(
+      1,
+      math.floor(tonumber(action.count) or 1)
+    )
+  end
+  if next(items) == nil then
+    return false, "transfer_inventory requires typed item quantities"
+  end
+  local source, source_owner, source_error =
+    mission_api.inventory_for_transfer(
+      worker,
+      surface,
+      action,
+      "source"
+    )
+  if source == nil then
+    return false, source_error
+  end
+  local destination, destination_owner, destination_error =
+    mission_api.inventory_for_transfer(
+      worker,
+      surface,
+      action,
+      "destination"
+    )
+  if destination == nil then
+    return false, destination_error
+  end
+  if source == destination then
+    return false, "transfer source and destination are identical"
+  end
+  for _, owner in ipairs({source_owner, destination_owner}) do
+    if owner ~= worker and owner.position ~= nil and
+      distance(worker.position, owner.position) >
+        WORKER_REACH_DISTANCE then
+      return false, "bootstrap worker is outside transfer reach", true
+    end
+  end
+  for name, count in pairs(items) do
+    if source.get_item_count(name) < count then
+      return false, "transfer source is missing " ..
+        tostring(count - source.get_item_count(name)) .. " " .. name
+    end
+    if mission_api.inventory_insertable_count(
+      destination,
+      name
+    ) < count then
+      return false, "transfer destination needs space for " ..
+        tostring(count) .. " " .. name
+    end
+  end
+  local removed = {}
+  for _, name in ipairs(sorted_keys(items)) do
+    local count = items[name]
+    local removed_count = source.remove({name = name, count = count})
+    if removed_count ~= count then
+      for _, value in ipairs(removed) do
+        source.insert({name = value.name, count = value.count})
+      end
+      if removed_count > 0 then
+        source.insert({name = name, count = removed_count})
+      end
+      return false, "transfer removal was partial and rolled back"
+    end
+    table.insert(removed, {name = name, count = count})
+  end
+  local inserted = {}
+  for _, value in ipairs(removed) do
+    local inserted_count = destination.insert({
+      name = value.name,
+      count = value.count
+    })
+    if inserted_count ~= value.count then
+      if inserted_count > 0 then
+        destination.remove({
+          name = value.name,
+          count = inserted_count
+        })
+      end
+      for _, prior in ipairs(inserted) do
+        destination.remove({
+          name = prior.name,
+          count = prior.count
+        })
+      end
+      for _, prior in ipairs(removed) do
+        source.insert({name = prior.name, count = prior.count})
+      end
+      return false, "transfer insertion was partial and rolled back"
+    end
+    table.insert(inserted, value)
+  end
+  local bootstrap = mission_api.bootstrap_for_task(task, action)
+  local total = 0
+  for _, count in pairs(items) do
+    total = total + count
+  end
+  local progress = mission_api.bootstrap_action_progress(
+    bootstrap,
+    action_id,
+    "transfer_inventory",
+    total
+  )
+  if progress ~= nil then
+    progress.status = "complete"
+    progress.started_tick =
+      progress.started_tick ~= 0 and progress.started_tick or game.tick
+    progress.updated_tick = game.tick
+    progress.completed_amount = total
+    progress.details.items = items
+  end
+  mission_api.update_bootstrap_inventory(bootstrap, worker)
+  return true, "atomically transferred " .. tostring(total) .. " items"
 end
 
 mission_api.worker_gather_resource = function(worker, surface, force, action)
@@ -11036,6 +12448,23 @@ local function bridge_work_package_step(payload)
         task.progress_note
       )
     end
+    if tostring(package.supply_mode or "depot") == "bootstrap" then
+      package.batch_supplied = true
+      package.status = "working"
+      package.supplied_tick = game.tick
+      record.status = "working"
+      task.status = "working"
+      task.progress_note = package.id ..
+        " is using the physical bootstrap inventory"
+      return work_package_response(
+        task,
+        package,
+        record,
+        worker,
+        "working",
+        task.progress_note
+      )
+    end
     local items, item_error = package_batch_items(task, plan, batch)
     if items == nil then
       block_work_package(task, package, record, item_error)
@@ -11213,12 +12642,30 @@ local function bridge_work_package_step(payload)
     action_entity == "splitter"
   )
   local destination = table_to_position(action_payload.position)
+  if destination == nil and action_type == "hand_craft" then
+    destination = worker.position
+  end
   if destination == nil then
-    local message = "build action " .. action_id .. " has no valid position"
+    local message = action_type .. " action " .. action_id ..
+      " has no valid position"
     block_work_package(task, package, record, message)
     return work_package_response(task, package, record, worker, "blocked", message)
   end
-  if distance(worker.position, destination) > WORKER_REACH_DISTANCE then
+  local required_reach = WORKER_REACH_DISTANCE
+  if action_type == "survey_sector" then
+    required_reach = 7.5
+  elseif action_type == "mine_entity" then
+    required_reach = math.max(
+      1.5,
+      math.min(
+        3,
+        tonumber(worker.resource_reach_distance) or 3
+      ) - 0.25
+    )
+  elseif action_type == "transfer_inventory" then
+    required_reach = 6
+  end
+  if distance(worker.position, destination) > required_reach then
     local approach_key = tostring(task.revision_hash) .. ":" .. action_id
     local approach
     if record.approach_action_key == approach_key and
@@ -11244,7 +12691,12 @@ local function bridge_work_package_step(payload)
         destination,
         worker,
         worker_origin(task, surface),
-        allow_belt_approach
+        allow_belt_approach,
+        (
+          action_type == "survey_sector" or
+          action_type == "mine_entity" or
+          action_type == "transfer_inventory"
+        ) and required_reach or nil
       )
       record.approach_action_key = approach_key
       record.approach_destinations = {}
@@ -11362,6 +12814,44 @@ local function bridge_work_package_step(payload)
       force,
       action_payload
     )
+  elseif action_type == "survey_sector" then
+    ok_action, action_message, retryable =
+      mission_api.worker_survey_sector(
+        worker,
+        force,
+        action_payload,
+        task,
+        record,
+        action_id
+      )
+  elseif action_type == "mine_entity" then
+    ok_action, action_message, retryable =
+      mission_api.worker_mine_entity(
+        worker,
+        surface,
+        force,
+        action_payload,
+        task,
+        action_id
+      )
+  elseif action_type == "hand_craft" then
+    ok_action, action_message, retryable =
+      mission_api.worker_hand_craft(
+        worker,
+        force,
+        action_payload,
+        task,
+        action_id
+      )
+  elseif action_type == "transfer_inventory" then
+    ok_action, action_message, retryable =
+      mission_api.worker_transfer_inventory(
+        worker,
+        surface,
+        action_payload,
+        task,
+        action_id
+      )
   elseif action_type == "register_input" then
     ok_action, action_message = mission_api.worker_register_input(
       worker,
@@ -11430,6 +12920,33 @@ local function bridge_work_package_step(payload)
     end
     block_work_package(task, package, record, action_message)
     return work_package_response(task, package, record, worker, "blocked", action_message)
+  end
+  local bootstrap = mission_api.bootstrap_for_task(
+    task,
+    action_payload
+  )
+  local bootstrap_phase = trim(action_payload.bootstrap_phase)
+  if bootstrap ~= nil then
+    if bootstrap_phase ~= "" then
+      bootstrap.stage = bootstrap_phase
+      bootstrap.status = (
+        bootstrap_phase == "plates" and
+        action_payload.bootstrap_complete == true
+      ) and "complete" or "working"
+      bootstrap.phase_checkpoints =
+        bootstrap.phase_checkpoints or {}
+      bootstrap.phase_checkpoints[bootstrap_phase] = game.tick
+    end
+    bootstrap.checkpoint = {
+      phase = tostring(bootstrap.stage or ""),
+      tick = game.tick,
+      completed_action_id = action_id,
+      task_id = task.id,
+      package_id = package.id
+    }
+    bootstrap.active_plan_id = plan.id
+    bootstrap.updated_tick = game.tick
+    mission_api.update_bootstrap_inventory(bootstrap, worker)
   end
   state.executed_actions[action_key] = {
     tick = game.tick,
@@ -11767,7 +13284,9 @@ local function handle_bridge(command)
     action ~= "fluid_inputs" and action ~= "site_context" and
     action ~= "world_profile" and action ~= "world_survey" and
     action ~= "survey_sectors" and action ~= "resource_patches" and
-    action ~= "bootstrap_state" and
+    action ~= "bootstrap_state" and action ~= "bootstrap_status" and
+    action ~= "bootstrap_step" and action ~= "template_catalog" and
+    action ~= "layout_quote" and
     action ~= "rail_services" and
     action ~= "catalog_profile" and action ~= "catalog_status" and
     action ~= "architecture_quotes" and
@@ -11829,6 +13348,16 @@ local function handle_bridge(command)
     response = mission_api.bridge_begin_bootstrap(payload)
   elseif action == "bootstrap_state" then
     response = mission_api.bridge_bootstrap_state(payload)
+  elseif action == "bootstrap_start" then
+    response = mission_api.bridge_bootstrap_start(payload)
+  elseif action == "bootstrap_status" then
+    response = mission_api.bridge_bootstrap_status(payload)
+  elseif action == "bootstrap_cancel" then
+    response = mission_api.bridge_bootstrap_cancel(payload)
+  elseif action == "template_catalog" then
+    response = mission_api.bridge_template_catalog(payload)
+  elseif action == "layout_quote" then
+    response = mission_api.bridge_layout_quote(payload)
   elseif action == "rail_services" then
     response = mission_api.bridge_rail_services(payload)
   elseif action == "catalog_profile" then
@@ -11907,6 +13436,19 @@ local function handle_bridge(command)
       committed_actions = committed_actions + 1
     end
     response.burst_committed = committed_actions
+  elseif action == "bootstrap_step" then
+    if trim(payload.task_id) ~= "" and
+      trim(payload.package_id) ~= "" then
+      response = bridge_work_package_step(payload)
+      local bootstrap_status =
+        mission_api.bridge_bootstrap_status(payload)
+      response.bootstrap_state =
+        bootstrap_status.bootstrap_state
+    else
+      response = mission_api.bridge_bootstrap_status(payload)
+      response.status = response.bootstrap_state and
+        response.bootstrap_state.status or "not_started"
+    end
   elseif action == "say" then
     response = bridge_say(payload)
   elseif action == "publish_alert" then
@@ -12579,7 +14121,7 @@ local function register_command(name, help, handler)
 end
 
 local function register_commands()
-  register_command(COMMAND_NAME, "Factorio Companion. Usage: /fc, /fc <message>, /fc missions, /fc mission approve|cancel|status <id>, /fc mission architecture <auto|hybrid-rail|rail-city-block|main-bus> [id], /fc mission catalog [id], /fc plans, /fc tasks, /fc approve <id>, /fc preview <plan-id>, /fc cancel <task-id>, /fc persona <style>, /fc input add|remove|list, /fc fluid add|remove|list, /fc supply add|remove|list, /fc worker status", handle_fc)
+  register_command(COMMAND_NAME, "Factorio Companion. Usage: /fc, /fc <message>, /fc missions, /fc mission approve|cancel|status <id>, /fc mission architecture <auto|hybrid-rail|rail-city-block|main-bus> [id], /fc mission catalog [id], /fc bootstrap start [mission-id]|status|cancel, /fc plans, /fc tasks, /fc approve <id>, /fc preview <plan-id>, /fc cancel <task-id>, /fc persona <style>, /fc input add|remove|list, /fc fluid add|remove|list, /fc supply add|remove|list, /fc worker status", handle_fc)
   register_command(BRIDGE_COMMAND_NAME, "Private Factorio Companion RCON bridge.", handle_bridge)
 end
 
