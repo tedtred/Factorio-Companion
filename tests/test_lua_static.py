@@ -749,6 +749,22 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("mission_api.atomic_control_transfer", CONTROL)
         self.assertIn("mission_api.worker_survey_sector", CONTROL)
         self.assertIn("mission_api.worker_mine_entity", CONTROL)
+        self.assertIn(
+            "mission_api.bootstrap_character_mining_ticks",
+            CONTROL,
+        )
+        self.assertIn("worker.mine_entity(target)", CONTROL)
+        self.assertIn('"paced-character-fallback"', CONTROL)
+        self.assertIn(
+            "physical character mining made no progress",
+            CONTROL,
+        )
+        self.assertIn("bootstrap.clear_wrecks", CONTROL)
+        self.assertIn("action.remove_only == true", CONTROL)
+        self.assertIn(
+            "crash-site-spaceship-wreck-small-",
+            CONTROL,
+        )
         self.assertIn("resource_patch_bounds", CONTROL)
         self.assertIn("patch_transitions", CONTROL)
         self.assertIn("natural_targets", CONTROL)

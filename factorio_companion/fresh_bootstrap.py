@@ -600,6 +600,7 @@ def compile_power_layout(
     seed: int,
     depot_stock: dict[str, int] | None = None,
     include_lab: bool = True,
+    clear_wrecks: bool = False,
     registry: GeometryTemplateRegistry | None = None,
 ) -> PlanRevision:
     stage = _stage(mission, "power")
@@ -623,7 +624,10 @@ def compile_power_layout(
     water_port_data = next(
         value for value in steam_spec.ports if value["id"] == "water-input"
     )
-    blockers = _hard_blocked_tiles(site_context)
+    blockers = _hard_blocked_tiles(
+        site_context,
+        allow_neutral_wrecks=clear_wrecks,
+    )
     candidates: list[
         tuple[
             tuple[float, int, int, int, str],
@@ -785,12 +789,12 @@ def compile_power_layout(
                         rejected[f"{type(exc).__name__}: {exc}"] += 1
                         continue
                     if any(
-                        _tile(entity.position) in blockers
+                        _entity_intersects_tiles(entity, blockers)
                         for entity in combined.entities
                         if entity.id != pump.id
                     ):
                         rejected[
-                            "compiled entity center intersects a hard blocker"
+                            "compiled entity footprint intersects a hard blocker"
                         ] += 1
                         continue
                     score = (
@@ -1737,6 +1741,7 @@ def inventory_preparation_plan(
     build_temporary_furnaces: bool = False,
     furnace_positions: tuple[Position, ...] = (),
     clear_plan: PlanRevision | None = None,
+    clear_wrecks: bool = False,
     material_sources: Iterable[dict[str, Any]] = (),
     terminal_transfers: tuple[dict[str, Any], ...] = (),
     title: str = "Physical bootstrap inventory preparation",
@@ -1954,6 +1959,7 @@ def inventory_preparation_plan(
             clear_plan,
             site_context,
             catalog,
+            include_wrecks=clear_wrecks,
         )
         if clear_plan is not None
         else ()
@@ -2036,22 +2042,32 @@ def inventory_preparation_plan(
         1,
     ):
         is_tree = str(natural.get("type", "")) == "tree"
+        is_wreck = _is_removable_wreck(natural)
         item = "wood" if is_tree else "stone"
+        payload: dict[str, Any] = {
+            "bootstrap_id": bootstrap_id,
+            "bootstrap_phase": stage_suffix,
+            "entity": str(natural.get("name", "")),
+            "unit_number": int(natural.get("unit_number", 0) or 0),
+            "amount": 1,
+            "position": Position.from_dict(
+                natural.get("position")
+            ).to_dict(),
+        }
+        if is_wreck:
+            payload["remove_only"] = True
+            payload["neutral_wreck"] = True
+        else:
+            payload["item"] = item
         action = PlanAction(
             f"{action_prefix}-clear-natural-{index:03d}",
             "mine_entity",
-            "Physically clear one approved natural bootstrap obstacle.",
-            {
-                "bootstrap_id": bootstrap_id,
-                "bootstrap_phase": stage_suffix,
-                "entity": str(natural.get("name", "")),
-                "unit_number": int(natural.get("unit_number", 0) or 0),
-                "item": item,
-                "amount": 1,
-                "position": Position.from_dict(
-                    natural.get("position")
-                ).to_dict(),
-            },
+            (
+                "Physically clear one approved neutral crash-site wreck."
+                if is_wreck
+                else "Physically clear one approved natural bootstrap obstacle."
+            ),
+            payload,
             idempotency_key=(
                 f"{mission.spec.id}:{stage.id}:{plan_suffix}:natural:"
                 f"{_natural_key(natural)}"
@@ -2937,7 +2953,11 @@ def _water_tiles(context: dict[str, Any]) -> set[tuple[int, int]]:
     return result
 
 
-def _hard_blocked_tiles(context: dict[str, Any]) -> set[tuple[int, int]]:
+def _hard_blocked_tiles(
+    context: dict[str, Any],
+    *,
+    allow_neutral_wrecks: bool = False,
+) -> set[tuple[int, int]]:
     result = set(_water_tiles(context))
     for values in (
         context.get("resource_samples_by_name") or {}
@@ -2949,6 +2969,8 @@ def _hard_blocked_tiles(context: dict[str, Any]) -> set[tuple[int, int]]:
     for value in context.get("blockers", ()):
         blocker_type = str(value.get("type", ""))
         if blocker_type in {"tree", "simple-entity"}:
+            continue
+        if allow_neutral_wrecks and _is_removable_wreck(value):
             continue
         bounds = _record_bounds(value)
         result.update(
@@ -2987,6 +3009,8 @@ def _natural_obstacles_for_plan(
     plan: PlanRevision,
     context: dict[str, Any],
     catalog: PrototypeCatalog,
+    *,
+    include_wrecks: bool = False,
 ) -> tuple[dict[str, Any], ...]:
     footprints: list[AABB] = []
     for preview in plan.entity_previews:
@@ -3008,10 +3032,23 @@ def _natural_obstacles_for_plan(
     return tuple(
         value
         for value in context.get("blockers", ())
-        if str(value.get("type", "")) in {"tree", "simple-entity"}
+        if (
+            str(value.get("type", "")) in {"tree", "simple-entity"}
+            or (include_wrecks and _is_removable_wreck(value))
+        )
         and any(
             _record_bounds(value).intersects(bounds)
             for bounds in footprints
+        )
+    )
+
+
+def _is_removable_wreck(value: dict[str, Any]) -> bool:
+    return (
+        str(value.get("force", "")) == "neutral"
+        and str(value.get("type", "")) == "simple-entity-with-owner"
+        and str(value.get("name", "")).startswith(
+            "crash-site-spaceship-wreck-small-"
         )
     )
 
@@ -3031,22 +3068,40 @@ def _record_bounds(value: dict[str, Any]) -> AABB:
     raw = value.get("bounding_box") or {}
     position = Position.from_dict(value.get("position"))
     if raw:
+        left_top = raw.get("left_top") or {}
+        right_bottom = raw.get("right_bottom") or {}
+        if not isinstance(left_top, dict):
+            left_top = {}
+        if not isinstance(right_bottom, dict):
+            right_bottom = {}
         left = float(
-            raw.get("left_top_x", raw.get("left", position.x - 0.5))
+            raw.get(
+                "left_top_x",
+                raw.get("left", left_top.get("x", position.x - 0.5)),
+            )
         )
         top = float(
-            raw.get("left_top_y", raw.get("top", position.y - 0.5))
+            raw.get(
+                "left_top_y",
+                raw.get("top", left_top.get("y", position.y - 0.5)),
+            )
         )
         right = float(
             raw.get(
                 "right_bottom_x",
-                raw.get("right", position.x + 0.5),
+                raw.get(
+                    "right",
+                    right_bottom.get("x", position.x + 0.5),
+                ),
             )
         )
         bottom = float(
             raw.get(
                 "right_bottom_y",
-                raw.get("bottom", position.y + 0.5),
+                raw.get(
+                    "bottom",
+                    right_bottom.get("y", position.y + 0.5),
+                ),
             )
         )
         if right > left and bottom > top:
@@ -3096,6 +3151,13 @@ def _entity_tiles(
             for y in range(math.floor(bounds.top), math.ceil(bounds.bottom))
         )
     return result
+
+
+def _entity_intersects_tiles(
+    entity: BlueprintEntity,
+    tiles: set[tuple[int, int]],
+) -> bool:
+    return bool(_entity_tiles((entity,)) & tiles)
 
 
 def _rotate(position: Position, turns: int) -> Position:

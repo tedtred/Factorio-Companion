@@ -89,6 +89,7 @@ class WorldStateTests(unittest.TestCase):
             "world-1",
             initial_inventory={"stone-furnace": 1},
             worker_ids=("worker-1",),
+            clear_wrecks=True,
             mode="headless-marker",
             mission_id="mission-1",
             mission_envelope_hash="envelope-1",

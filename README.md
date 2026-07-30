@@ -185,13 +185,19 @@ Run the in-development full Base 1.0 campaign or observe it live:
 ```powershell
 python scripts/run_headless_legacy_campaign.py --architecture hybrid-rail --speed 64
 python scripts/run_headless_legacy_campaign.py --watch --architecture hybrid-rail --speed 4
-python scripts/run_headless_fresh_campaign.py --watch --open-client --speed 4
+python scripts/run_headless_fresh_campaign.py --watch --open-client --speed 4 --clear-wrecks
 ```
 
 Watch mode publishes the private local game server on
 `127.0.0.1:34197` and places joined players in a fixture-only, read-only
 spectator group. The overlay reports mission, research, catalog, science, rail,
 worker, budget, and verification state.
+
+`--clear-wrecks` lets approved bootstrap plans physically remove only neutral
+small Freeplay crash-site debris that overlaps their footprint. The equivalent
+in-game command is `/fc bootstrap start --clear-wrecks [mission-id]`. Large
+wreck containers, force-owned entities, and unrelated structures remain
+protected.
 
 Run the nightly/manual safety cases locally:
 

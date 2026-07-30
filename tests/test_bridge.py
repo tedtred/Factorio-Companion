@@ -430,6 +430,21 @@ class BridgeTests(unittest.TestCase):
             "bootstrap-start:mission-1:envelope-1",
         )
 
+        bridge.bootstrap_start(
+            1,
+            "nauvis",
+            "player",
+            "mission-1",
+            "envelope-1",
+            clear_wrecks=True,
+        )
+        start = json.loads(rcon.commands[-1].removeprefix("/fcbridge "))
+        self.assertTrue(start["clear_wrecks"])
+        self.assertEqual(
+            start["idempotency_key"],
+            "bootstrap-start:mission-1:envelope-1:clear-wrecks",
+        )
+
         bridge.bootstrap_status(1, "nauvis", "player")
         status = json.loads(rcon.commands[-1].removeprefix("/fcbridge "))
         self.assertNotIn("idempotency_key", status)

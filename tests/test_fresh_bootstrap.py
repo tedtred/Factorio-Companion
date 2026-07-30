@@ -15,7 +15,9 @@ from factorio_companion.fresh_bootstrap import (
     FRESH_BOOTSTRAP_PLANNER_VERSION,
     STEAM_FUEL_RESERVE,
     BootstrapSite,
+    _entity_intersects_tiles,
     _fuel_buffer_geometry,
+    _hard_blocked_tiles,
     _resource_patch_contract,
     _starter_power_fluid_guard_tiles,
     _temporary_smelting_fuel,
@@ -109,6 +111,87 @@ def patches() -> tuple[ResourcePatch, ...]:
 
 
 class FreshBootstrapTests(unittest.TestCase):
+    def test_hard_blocked_tiles_use_nested_factorio_collision_box(self):
+        context = {
+            "blockers": [
+                {
+                    "name": "crash-site-spaceship-wreck-small-6",
+                    "type": "simple-entity-with-owner",
+                    "position": {"x": -47.50390625, "y": 11.32421875},
+                    "bounding_box": {
+                        "left_top": {
+                            "x": -47.90234375,
+                            "y": 11.125,
+                        },
+                        "right_bottom": {
+                            "x": -46.00390625,
+                            "y": 12.12109375,
+                        },
+                    },
+                }
+            ]
+        }
+
+        self.assertEqual(
+            _hard_blocked_tiles(context),
+            {
+                (-48, 11),
+                (-47, 11),
+                (-48, 12),
+                (-47, 12),
+            },
+        )
+
+    def test_entity_footprint_detects_blocker_beyond_center_tile(self):
+        engine = BlueprintEntity(
+            "steam-engine",
+            "steam-engine",
+            Position(-46.5, 13.5),
+            entity_type="generator",
+            width=3,
+            height=5,
+        )
+        wreck_tiles = {
+            (-48, 11),
+            (-47, 11),
+            (-48, 12),
+            (-47, 12),
+        }
+
+        self.assertNotIn((-47, 13), wreck_tiles)
+        self.assertTrue(_entity_intersects_tiles(engine, wreck_tiles))
+
+    def test_wrecks_are_optional_hard_blockers(self):
+        context = {
+            "blockers": [
+                {
+                    "name": "crash-site-spaceship-wreck-small-6",
+                    "type": "simple-entity-with-owner",
+                    "force": "neutral",
+                    "position": {"x": -47.50390625, "y": 11.32421875},
+                    "bounding_box": {
+                        "left_top": {
+                            "x": -47.90234375,
+                            "y": 11.125,
+                        },
+                        "right_bottom": {
+                            "x": -46.00390625,
+                            "y": 12.12109375,
+                        },
+                    },
+                }
+            ]
+        }
+
+        self.assertTrue(_hard_blocked_tiles(context))
+        self.assertEqual(
+            _hard_blocked_tiles(
+                context,
+                allow_neutral_wrecks=True,
+            ),
+            set(),
+        )
+
     def test_mission_binds_physical_bootstrap_permissions_and_stages(self):
         mission = bootstrap_mission("unit", "capability-hash")
 

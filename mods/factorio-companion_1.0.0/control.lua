@@ -1662,13 +1662,33 @@ local function handle_fc(command)
     bootstrap_action = string.lower(bootstrap_action)
     bootstrap_parameters = trim(bootstrap_parameters)
     if bootstrap_action == "start" then
+      local requested_mission_id = ""
+      local clear_wrecks = false
+      local invalid_parameter = ""
+      for token in string.gmatch(bootstrap_parameters, "%S+") do
+        if token == "--clear-wrecks" or token == "clear-wrecks" then
+          clear_wrecks = true
+        elseif requested_mission_id == "" then
+          requested_mission_id = token
+        else
+          invalid_parameter = token
+          break
+        end
+      end
+      if invalid_parameter ~= "" then
+        print_to_player(
+          player,
+          "Usage: /fc bootstrap start [--clear-wrecks] [mission-id]"
+        )
+        return
+      end
       local selected = nil
       for mission_id, mission in pairs(
         ensure_storage().missions
       ) do
         if (
-          bootstrap_parameters == "" or
-          mission_id == bootstrap_parameters
+          requested_mission_id == "" or
+          mission_id == requested_mission_id
         ) and
           mission_api.owner(mission) == player.index and
           mission_api.force(mission) == player.force.name and
@@ -1685,7 +1705,7 @@ local function handle_fc(command)
         print_to_player(
           player,
           "Approve a bootstrap mission first, then use " ..
-            "/fc bootstrap start [mission-id]."
+            "/fc bootstrap start [--clear-wrecks] [mission-id]."
         )
       else
         local result = mission_api.bridge_bootstrap_start({
@@ -1693,7 +1713,8 @@ local function handle_fc(command)
           force = player.force.name,
           surface = player.surface.name,
           mission_id = tostring(selected.id or selected.spec.id),
-          envelope_hash = mission_api.envelope_hash(selected)
+          envelope_hash = mission_api.envelope_hash(selected),
+          clear_wrecks = clear_wrecks
         })
         if result.ok then
           print_to_player(
@@ -1703,7 +1724,11 @@ local function handle_fc(command)
                 (
                   result.bootstrap_state.worker_ids or {}
                 )[1] or "pending"
-              ) .. "."
+              ) .. "; neutral wreck clearing " ..
+              (
+                result.bootstrap_state.clear_wrecks and
+                "enabled." or "disabled."
+              )
           )
         else
           print_to_player(player, tostring(result.error))
@@ -1725,7 +1750,9 @@ local function handle_fc(command)
           tostring(bootstrap.id) .. " [" ..
             tostring(bootstrap.status) .. "] phase " ..
             tostring(bootstrap.stage) .. "; " ..
-            tostring(bootstrap.blocker or "")
+            tostring(bootstrap.blocker or "") ..
+            "; wreck clearing " ..
+            (bootstrap.clear_wrecks and "enabled" or "disabled")
         )
       end
     elseif bootstrap_action == "cancel" then
@@ -1741,7 +1768,7 @@ local function handle_fc(command)
     else
       print_to_player(
         player,
-        "Usage: /fc bootstrap start [mission-id]|status|cancel"
+        "Usage: /fc bootstrap start [--clear-wrecks] [mission-id]|status|cancel"
       )
     end
     return
@@ -3835,6 +3862,7 @@ mission_api.refresh_bootstrap_state = function(bootstrap)
   if bootstrap == nil then
     return nil
   end
+  bootstrap.clear_wrecks = bootstrap.clear_wrecks == true
   local state = ensure_storage()
   local primary_id = tostring(
     (bootstrap.worker_ids or {})[1] or ""
@@ -3888,6 +3916,10 @@ mission_api.bridge_bootstrap_start = function(payload)
     surface.name
   )
   if state.bootstrap_states[key] ~= nil then
+    if payload.clear_wrecks ~= nil then
+      state.bootstrap_states[key].clear_wrecks =
+        payload.clear_wrecks == true
+    end
     return {
       ok = true,
       bootstrap_state = mission_api.refresh_bootstrap_state(
@@ -4009,7 +4041,8 @@ mission_api.bridge_bootstrap_start = function(payload)
     craft_trigger_progress = {},
     started_tick = game.tick,
     updated_tick = game.tick,
-    synthetic_start = marker_start
+    synthetic_start = marker_start,
+    clear_wrecks = payload.clear_wrecks == true
   }
   record.bootstrap_id = bootstrap.id
   state.bootstrap_states[key] = bootstrap
@@ -4026,6 +4059,7 @@ mission_api.bridge_bootstrap_start = function(payload)
     surface = surface.name,
     worker_id = record.id,
     inventory_manifest_hash = bootstrap.inventory_manifest_hash,
+    clear_wrecks = bootstrap.clear_wrecks,
     contract_source = contract_source,
     mode = bootstrap.mode
   })
@@ -7955,6 +7989,9 @@ release_task_workers = function(task)
       local entity = resolve_entity(worker, "character")
       if entity ~= nil and entity.valid then
         entity.walking_state = {walking = false, direction = defines.direction.north}
+        pcall(function()
+          entity.mining_state = {mining = false}
+        end)
       end
     end
   end
@@ -9308,6 +9345,37 @@ mission_api.next_bootstrap_resource_target = function(
   return nil
 end
 
+mission_api.bootstrap_character_mining_ticks = function(
+  worker,
+  target
+)
+  local mineable = target.prototype.mineable_properties or {}
+  local mining_time = math.max(
+    0.01,
+    tonumber(mineable.mining_time) or 1
+  )
+  local base_speed = math.max(
+    0.01,
+    tonumber(worker.prototype.mining_speed) or 0.5
+  )
+  local character_modifier = math.max(
+    -0.99,
+    tonumber(worker.character_mining_speed_modifier) or 0
+  )
+  local force_modifier = math.max(
+    -0.99,
+    tonumber(worker.force.manual_mining_speed_modifier) or 0
+  )
+  local effective_speed = math.max(
+    0.01,
+    base_speed * (1 + character_modifier) * (1 + force_modifier)
+  )
+  return math.max(
+    1,
+    math.ceil(60 * mining_time / effective_speed)
+  )
+end
+
 mission_api.worker_mine_entity = function(
   worker,
   surface,
@@ -9319,14 +9387,21 @@ mission_api.worker_mine_entity = function(
   local target_name = trim(action.entity or action.resource)
   local target_position = table_to_position(action.position)
   local item = trim(action.item)
+  local remove_only =
+    action.remove_only == true and action.neutral_wreck == true
   local amount = math.max(
     1,
     math.floor(tonumber(action.amount) or 1)
   )
-  if target_name == "" or target_position == nil or item == "" then
+  if remove_only then
+    amount = 1
+  end
+  if target_name == "" or target_position == nil or (
+    item == "" and not remove_only
+  ) then
     return false, "mine_entity has an invalid immutable contract"
   end
-  if prototypes.item[item] == nil then
+  if not remove_only and prototypes.item[item] == nil then
     return false, "mine_entity output item is unavailable"
   end
   local bootstrap = mission_api.bootstrap_for_task(task, action)
@@ -9389,13 +9464,46 @@ mission_api.worker_mine_entity = function(
       approved_target_position
     )
   end
+  if progress.started_tick ~= 0 and remove_only and (
+    target == nil or not target.valid
+  ) then
+    progress.completed_amount = 1
+    progress.updated_tick = game.tick
+    progress.status = "complete"
+    mission_api.account_bootstrap_items(
+      bootstrap,
+      progress,
+      {},
+      {}
+    )
+    mission_api.update_bootstrap_inventory(bootstrap, worker)
+    bootstrap.checkpoint = {
+      phase = tostring(bootstrap.stage or "starter"),
+      tick = game.tick,
+      completed_action_id = action_id
+    }
+    return true, "physically cleared approved neutral crash-site wreck"
+  end
   if progress.started_tick == 0 then
     if target == nil or not target.valid then
       return false, "approved natural mining target is missing"
     end
+    local approved_wreck =
+      remove_only and bootstrap.clear_wrecks == true and
+      target.force ~= nil and target.force.name == "neutral" and
+      target.type == "simple-entity-with-owner" and
+      string.find(
+        target.name,
+        "crash-site-spaceship-wreck-small-",
+        1,
+        true
+      ) == 1
     if target.type ~= "resource" and target.type ~= "tree" and
-      target.type ~= "simple-entity" then
+      target.type ~= "simple-entity" and not approved_wreck then
       return false, "mine_entity may target only resources, trees, or rocks"
+    end
+    if remove_only and not approved_wreck then
+      return false, "neutral wreck clearing is not approved for this target"
     end
     if target.force ~= nil and target.force.name ~= "neutral" and
       target.force.name == force.name then
@@ -9403,7 +9511,7 @@ mission_api.worker_mine_entity = function(
     end
     progress.started_tick = game.tick
     progress.status = "working"
-    progress.details.starting_item_count =
+    progress.details.starting_item_count = remove_only and 0 or
       inventory.get_item_count(item)
     progress.details.target_unit_number =
       tonumber(target.unit_number) or 0
@@ -9413,6 +9521,11 @@ mission_api.worker_mine_entity = function(
       position_to_table(target.position)
     progress.details.resource_patch_id =
       trim(action.resource_patch_id)
+    progress.details.next_character_mine_tick =
+      game.tick +
+      mission_api.bootstrap_character_mining_ticks(worker, target) +
+      15
+    progress.details.last_completed_amount = 0
   elseif target ~= nil and target.valid and (
     progress_position == nil or
     distance(target.position, progress_position) > 0.1
@@ -9428,13 +9541,16 @@ mission_api.worker_mine_entity = function(
   local starting_count = tonumber(
     progress.details.starting_item_count
   ) or 0
-  local completed = math.max(
-    0,
-    inventory.get_item_count(item) - starting_count
-  )
+  local completed = 0
+  if not remove_only then
+    completed = math.max(
+      0,
+      inventory.get_item_count(item) - starting_count
+    )
+  end
   progress.completed_amount = math.min(amount, completed)
   progress.updated_tick = game.tick
-  if completed >= amount then
+  if not remove_only and completed >= amount then
     pcall(function()
       worker.mining_state = {mining = false}
     end)
@@ -9533,6 +9649,49 @@ mission_api.worker_mine_entity = function(
   end
   if not reachable then
     return false, "bootstrap worker is moving into mining reach", true
+  end
+  local last_completed = tonumber(
+    progress.details.last_completed_amount
+  ) or 0
+  local mining_ticks =
+    mission_api.bootstrap_character_mining_ticks(worker, target)
+  if completed > last_completed then
+    progress.details.last_completed_amount = completed
+    progress.details.next_character_mine_tick =
+      game.tick + mining_ticks + 15
+    progress.details.paced_mine_failures = 0
+  elseif game.tick >= (
+    tonumber(progress.details.next_character_mine_tick) or
+    (game.tick + mining_ticks + 15)
+  ) then
+    local before = remove_only and 0 or
+      inventory.get_item_count(item)
+    local ok_character_mine, mine_result = pcall(function()
+      return worker.mine_entity(target)
+    end)
+    local after = remove_only and 0 or
+      inventory.get_item_count(item)
+    local target_removed = target == nil or not target.valid
+    local advanced = target_removed or after > before
+    progress.details.mining_mode = "paced-character-fallback"
+    progress.details.next_character_mine_tick =
+      game.tick + mining_ticks + 15
+    if ok_character_mine and advanced then
+      progress.details.paced_mine_failures = 0
+      progress.updated_tick = game.tick
+      return false,
+        "physically mining " .. (
+          remove_only and "approved neutral wreck" or item
+        ) .. " with paced character fallback", true
+    end
+    progress.details.paced_mine_failures =
+      (tonumber(progress.details.paced_mine_failures) or 0) + 1
+    if progress.details.paced_mine_failures >= 2 then
+      progress.status = "blocked"
+      progress.details.error = tostring(mine_result)
+      return false,
+        "physical character mining made no progress after two paced attempts"
+    end
   end
   local ok_mining, mining_error = pcall(function()
     worker.walking_state = {
@@ -13046,6 +13205,16 @@ local function block_work_package(task, package, record, message)
   if record ~= nil then
     record.status = "blocked"
     record.blocker = message
+    local worker = resolve_entity(record, "character")
+    if worker ~= nil and worker.valid then
+      worker.walking_state = {
+        walking = false,
+        direction = defines.direction.north
+      }
+      pcall(function()
+        worker.mining_state = {mining = false}
+      end)
+    end
   end
 end
 
@@ -13417,6 +13586,11 @@ local function bridge_work_package_step(payload)
     required_reach = 6
   end
   if distance(worker.position, destination) > required_reach then
+    if action_type == "mine_entity" then
+      pcall(function()
+        worker.mining_state = {mining = false}
+      end)
+    end
     local approach_key = tostring(task.revision_hash) .. ":" .. action_id ..
       ":" .. string.format("%.3f:%.3f", destination.x, destination.y)
     local approach
@@ -14916,7 +15090,7 @@ local function register_command(name, help, handler)
 end
 
 local function register_commands()
-  register_command(COMMAND_NAME, "Factorio Companion. Usage: /fc, /fc <message>, /fc missions, /fc mission approve|cancel|status <id>, /fc mission architecture <auto|hybrid-rail|rail-city-block|main-bus> [id], /fc mission catalog [id], /fc bootstrap start [mission-id]|status|cancel, /fc plans, /fc tasks, /fc approve <id>, /fc preview <plan-id>, /fc cancel <task-id>, /fc persona <style>, /fc input add|remove|list, /fc fluid add|remove|list, /fc supply add|remove|list, /fc worker status", handle_fc)
+  register_command(COMMAND_NAME, "Factorio Companion. Usage: /fc, /fc <message>, /fc missions, /fc mission approve|cancel|status <id>, /fc mission architecture <auto|hybrid-rail|rail-city-block|main-bus> [id], /fc mission catalog [id], /fc bootstrap start [--clear-wrecks] [mission-id]|status|cancel, /fc plans, /fc tasks, /fc approve <id>, /fc preview <plan-id>, /fc cancel <task-id>, /fc persona <style>, /fc input add|remove|list, /fc fluid add|remove|list, /fc supply add|remove|list, /fc worker status", handle_fc)
   register_command(BRIDGE_COMMAND_NAME, "Private Factorio Companion RCON bridge.", handle_bridge)
 end
 

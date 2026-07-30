@@ -154,6 +154,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--open-client", action="store_true")
     parser.add_argument("--keep-container", action="store_true")
     parser.add_argument(
+        "--clear-wrecks",
+        action="store_true",
+        help=(
+            "Allow approved plans to physically clear neutral small "
+            "Freeplay crash-site debris."
+        ),
+    )
+    parser.add_argument(
         "--skip-restarts",
         action="store_true",
         help="Skip the service reconnect and save-reload recovery exercises.",
@@ -1273,6 +1281,9 @@ def main(argv: list[str] | None = None) -> int:
     bridge: FactorioBridge | None = None
     store: CompanionStateStore | None = None
     progress = read_json(artifact_dir / "progress.json")
+    clear_wrecks = bool(
+        args.clear_wrecks or progress.get("clear_wrecks", False)
+    )
     recovery = dict(
         progress.get(
             "recovery",
@@ -1343,6 +1354,7 @@ def main(argv: list[str] | None = None) -> int:
                 mission.spec.id,
                 mission.envelope.envelope_hash,
                 origin={"x": 0, "y": 0},
+                clear_wrecks=clear_wrecks,
             )
             progress = {
                 "run_id": identifier,
@@ -1354,6 +1366,7 @@ def main(argv: list[str] | None = None) -> int:
                 "pristine": pristine,
                 "bootstrap_id": bootstrap.id,
                 "planner_workers": args.planner_workers,
+                "clear_wrecks": clear_wrecks,
                 "spectator": bool(
                     args.watch or args.open_client or args.joined_audit
                 ),
@@ -1378,6 +1391,20 @@ def main(argv: list[str] | None = None) -> int:
                 raise RuntimeError(
                     "resume save has no authoritative bootstrap state"
                 )
+            if clear_wrecks and not bootstrap.clear_wrecks:
+                bootstrap = bridge.bootstrap_start(
+                    1,
+                    "nauvis",
+                    "player",
+                    mission.spec.id,
+                    mission.envelope.envelope_hash,
+                    origin=bootstrap.origin.to_dict(),
+                    clear_wrecks=True,
+                )
+            clear_wrecks = bool(
+                clear_wrecks or bootstrap.clear_wrecks
+            )
+            progress["clear_wrecks"] = clear_wrecks
 
         completed_phase = str(progress.get("phase", "start"))
         phase_index = (
@@ -1564,6 +1591,7 @@ def main(argv: list[str] | None = None) -> int:
                 seed=args.seed,
                 depot_stock={},
                 include_lab=True,
+                clear_wrecks=clear_wrecks,
             )
             write_json(power_path, power.to_dict())
             write_json(
@@ -1602,10 +1630,13 @@ def main(argv: list[str] | None = None) -> int:
                 context,
                 catalog,
                 stage_suffix="power",
-                plan_suffix="power-stock",
+                plan_suffix=(
+                    f"power-stock-{power.revision_hash[:12]}"
+                ),
                 targets=power_targets,
                 furnace_positions=furnace_positions,
                 clear_plan=power,
+                clear_wrecks=clear_wrecks,
                 world_profile_fingerprint=profile.profile_fingerprint,
                 seed=args.seed,
                 title="Physical compact-power construction stock",
@@ -1618,16 +1649,17 @@ def main(argv: list[str] | None = None) -> int:
                 artifact_dir / "power-inventory-projection.json",
                 projection.to_dict(),
             )
-            stage_plan(bridge, power_stock, artifact_dir)
-            bridge = drive_plan(
-                scenario,
-                bridge,
-                power_stock,
-                args.timeout,
-                bootstrap_id=bootstrap.id,
-                recovery=recovery,
-                exercise_restarts=False,
-            )
+            if power_stock.actions:
+                stage_plan(bridge, power_stock, artifact_dir)
+                bridge = drive_plan(
+                    scenario,
+                    bridge,
+                    power_stock,
+                    args.timeout,
+                    bootstrap_id=bootstrap.id,
+                    recovery=recovery,
+                    exercise_restarts=False,
+                )
             wait_for_technologies(
                 bridge,
                 ("automation-science-pack",),
@@ -1713,16 +1745,17 @@ def main(argv: list[str] | None = None) -> int:
                 artifact_dir / "research-inventory-projection.json",
                 projection.to_dict(),
             )
-            stage_plan(bridge, science_stock, artifact_dir)
-            bridge = drive_plan(
-                scenario,
-                bridge,
-                science_stock,
-                args.timeout,
-                bootstrap_id=bootstrap.id,
-                recovery=recovery,
-                exercise_restarts=False,
-            )
+            if science_stock.actions:
+                stage_plan(bridge, science_stock, artifact_dir)
+                bridge = drive_plan(
+                    scenario,
+                    bridge,
+                    science_stock,
+                    args.timeout,
+                    bootstrap_id=bootstrap.id,
+                    recovery=recovery,
+                    exercise_restarts=False,
+                )
             capabilities = bridge.capabilities("player")
             research = TechnologyGraph(
                 bridge.technologies("player")
@@ -1854,16 +1887,17 @@ def main(argv: list[str] | None = None) -> int:
                 artifact_dir / "supply-inventory-projection.json",
                 projection.to_dict(),
             )
-            stage_plan(bridge, supply_stock, artifact_dir)
-            bridge = drive_plan(
-                scenario,
-                bridge,
-                supply_stock,
-                args.timeout,
-                bootstrap_id=bootstrap.id,
-                recovery=recovery,
-                exercise_restarts=False,
-            )
+            if supply_stock.actions:
+                stage_plan(bridge, supply_stock, artifact_dir)
+                bridge = drive_plan(
+                    scenario,
+                    bridge,
+                    supply_stock,
+                    args.timeout,
+                    bootstrap_id=bootstrap.id,
+                    recovery=recovery,
+                    exercise_restarts=False,
+                )
             advance_mission_stage(bridge, mission.spec.id)
             progress["recovery"] = recovery
             checkpoint(scenario, bridge, store, progress, "supply")
@@ -1925,16 +1959,17 @@ def main(argv: list[str] | None = None) -> int:
                     / "power-fuel-buffer-inventory-projection.json",
                     projection.to_dict(),
                 )
-                stage_plan(bridge, fuel_stock, artifact_dir)
-                bridge = drive_plan(
-                    scenario,
-                    bridge,
-                    fuel_stock,
-                    args.timeout,
-                    bootstrap_id=bootstrap.id,
-                    recovery=recovery,
-                    exercise_restarts=False,
-                )
+                if fuel_stock.actions:
+                    stage_plan(bridge, fuel_stock, artifact_dir)
+                    bridge = drive_plan(
+                        scenario,
+                        bridge,
+                        fuel_stock,
+                        args.timeout,
+                        bootstrap_id=bootstrap.id,
+                        recovery=recovery,
+                        exercise_restarts=False,
+                    )
                 stage_plan(bridge, fuel_buffer, artifact_dir)
                 bridge = drive_plan(
                     scenario,

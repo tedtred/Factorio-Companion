@@ -366,19 +366,33 @@ class FactorioBridge:
         envelope_hash: str,
         *,
         origin: dict[str, float] | None = None,
+        clear_wrecks: bool | None = None,
     ) -> BootstrapState:
+        payload: dict[str, Any] = {
+            "action": "bootstrap_start",
+            "player_index": player_index,
+            "surface": surface,
+            "force": force,
+            "mission_id": mission_id,
+            "envelope_hash": envelope_hash,
+            "origin": origin,
+        }
+        if clear_wrecks is not None:
+            payload["clear_wrecks"] = bool(clear_wrecks)
+        option_key = (
+            ""
+            if clear_wrecks is None
+            else (
+                ":clear-wrecks"
+                if clear_wrecks
+                else ":keep-wrecks"
+            )
+        )
         response = self._request(
-            {
-                "action": "bootstrap_start",
-                "player_index": player_index,
-                "surface": surface,
-                "force": force,
-                "mission_id": mission_id,
-                "envelope_hash": envelope_hash,
-                "origin": origin,
-            },
+            payload,
             idempotency_key=(
                 f"bootstrap-start:{mission_id}:{envelope_hash}"
+                f"{option_key}"
             ),
         )
         state = BootstrapState.from_dict(

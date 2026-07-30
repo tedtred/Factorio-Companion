@@ -247,6 +247,7 @@ class BootstrapState:
     started_tick: int = 0
     updated_tick: int = 0
     synthetic_start: bool = False
+    clear_wrecks: bool = False
     mode: str = "joined"
     mission_id: str = ""
     mission_envelope_hash: str = ""
@@ -302,6 +303,7 @@ class BootstrapState:
             started_tick=int(data.get("started_tick", 0)),
             updated_tick=int(data.get("updated_tick", 0)),
             synthetic_start=bool(data.get("synthetic_start", False)),
+            clear_wrecks=bool(data.get("clear_wrecks", False)),
             mode=str(data.get("mode", "joined")),
             mission_id=str(data.get("mission_id", "")),
             mission_envelope_hash=str(
@@ -366,6 +368,7 @@ class BootstrapState:
             "started_tick": self.started_tick,
             "updated_tick": self.updated_tick,
             "synthetic_start": self.synthetic_start,
+            "clear_wrecks": self.clear_wrecks,
             "mode": self.mode,
             "mission_id": self.mission_id,
             "mission_envelope_hash": self.mission_envelope_hash,
