@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -1032,17 +1033,30 @@ def replenish_domain_supply(
             f"fc-mission-input-{mission.spec.id}-"
         )
     )
+    replenishment_inventory = bootstrap_inventory(bridge)
+    replenishment_fingerprint = hashlib.sha256(
+        json.dumps(
+            {
+                "construction_revision_hash": plan.revision_hash,
+                "inventory": replenishment_inventory,
+                "missing": missing,
+            },
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+    ).hexdigest()[:12]
     stock, projection = inventory_preparation_plan(
         mission,
         bootstrap_id,
-        bootstrap_inventory(bridge),
+        replenishment_inventory,
         site,
         context,
         catalog,
         stage_suffix="plates",
         plan_suffix=(
-            f"{domain}-replenishment-v2-"
-            f"{plan.revision_hash[:12]}"
+            f"{domain}-replenishment-v3-"
+            f"{plan.revision_hash[:12]}-"
+            f"{replenishment_fingerprint}"
         ),
         targets=missing,
         furnace_positions=furnace_positions,

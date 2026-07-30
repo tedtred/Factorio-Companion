@@ -150,6 +150,8 @@ class FreshWorldHarnessTests(unittest.TestCase):
         self.assertIn("--joined-audit", runner)
         self.assertIn("--clear-wrecks", runner)
         self.assertIn("--resume", runner)
+        self.assertIn("replenishment-v3-", runner)
+        self.assertIn('"construction_revision_hash"', runner)
         self.assertIn(
             "power.layout_contract.template_manifest_hash",
             runner,

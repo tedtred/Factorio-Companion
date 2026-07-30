@@ -17,6 +17,7 @@ from factorio_companion.fresh_bootstrap import (
     BootstrapSite,
     _entity_intersects_tiles,
     _fuel_buffer_geometry,
+    _guaranteed_natural_output,
     _hard_blocked_tiles,
     _resource_patch_contract,
     _starter_power_fluid_guard_tiles,
@@ -190,6 +191,120 @@ class FreshBootstrapTests(unittest.TestCase):
                 allow_neutral_wrecks=True,
             ),
             set(),
+        )
+
+    def test_natural_output_uses_guaranteed_mineable_products(self):
+        dead_tree = {
+            "mineable_products": [
+                {
+                    "type": "item",
+                    "name": "wood",
+                    "amount": 2,
+                    "probability": 1,
+                }
+            ]
+        }
+        uncertain_tree = {
+            "mineable_products": [
+                {
+                    "type": "item",
+                    "name": "wood",
+                    "amount": 4,
+                    "probability": 0.5,
+                }
+            ]
+        }
+
+        self.assertEqual(
+            _guaranteed_natural_output(dead_tree, "wood"),
+            2,
+        )
+        self.assertEqual(
+            _guaranteed_natural_output(uncertain_tree, "wood"),
+            0,
+        )
+        self.assertEqual(
+            _guaranteed_natural_output({}, "wood"),
+            1,
+        )
+
+    def test_replenishment_sums_actual_dead_tree_wood_yields(self):
+        mission = bootstrap_mission("dead-tree-yields", "capability-hash")
+        site = BootstrapSite(
+            Position(0, 0),
+            {
+                "left": -48,
+                "top": -48,
+                "right": 48,
+                "bottom": 48,
+            },
+            {},
+            (),
+            (0.0, 0, 0.0, 0.0, 0.0),
+        )
+        catalog = PrototypeCatalog.from_dict(
+            {
+                "items": [
+                    {"name": "wood", "stack_size": 100},
+                    {"name": "wooden-chest", "stack_size": 50},
+                ],
+                "recipes": [
+                    {
+                        "name": "wooden-chest",
+                        "category": "crafting",
+                        "enabled": True,
+                        "ingredients": [
+                            {"name": "wood", "amount": 2}
+                        ],
+                        "products": [
+                            {"name": "wooden-chest", "amount": 1}
+                        ],
+                    }
+                ],
+            }
+        )
+        blockers = [
+            {
+                "name": f"dead-tree-{index}",
+                "type": "tree",
+                "position": {"x": index, "y": index},
+                "mineable_products": [
+                    {
+                        "type": "item",
+                        "name": "wood",
+                        "amount": 2,
+                        "probability": 1,
+                    }
+                ],
+            }
+            for index in range(1, 6)
+        ]
+
+        plan, projection = inventory_preparation_plan(
+            mission,
+            "bootstrap-1",
+            {"wood": 2},
+            site,
+            {"resource_samples_by_name": {}, "blockers": blockers},
+            catalog,
+            stage_suffix="plates",
+            plan_suffix="dead-tree-replenishment",
+            targets={"wooden-chest": 5},
+            clear_plan=SimpleNamespace(entity_previews=()),
+            world_profile_fingerprint="world",
+            seed=424242,
+        )
+
+        clear_actions = [
+            action
+            for action in plan.actions
+            if "clear-natural" in action.id
+        ]
+        self.assertEqual(projection.boundary_items["wood"], 8)
+        self.assertEqual(len(clear_actions), 4)
+        self.assertEqual(
+            [action.payload["amount"] for action in clear_actions],
+            [2, 2, 2, 2],
         )
 
     def test_mission_binds_physical_bootstrap_permissions_and_stages(self):

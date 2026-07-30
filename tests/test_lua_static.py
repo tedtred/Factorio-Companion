@@ -679,6 +679,8 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn('action_type == "register_fluid"', CONTROL)
         self.assertIn('if action == "fluid" then', CONTROL)
         self.assertIn('action == "site_context"', CONTROL)
+        self.assertIn("prototype.mineable_properties", CONTROL)
+        self.assertIn("mineable_products = mineable_products", CONTROL)
         self.assertIn('action == "work_package_step"', CONTROL)
         self.assertIn("runtime_work_package_summary", CONTROL)
         self.assertIn("payload.runtime_summary == true", CONTROL)

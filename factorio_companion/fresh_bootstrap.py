@@ -2010,24 +2010,26 @@ def inventory_preparation_plan(
             )
         )
     else:
-        tree_actions = max(0, math.ceil(needed_wood / 4))
-        for tree in sorted_trees:
-            if sum(
-                1
-                for value in selected_natural.values()
-                if str(value.get("type", "")) == "tree"
-            ) >= tree_actions:
-                break
-            selected_natural.setdefault(_natural_key(tree), tree)
-        selected_trees = sum(
-            1
+        guaranteed_wood = sum(
+            _guaranteed_natural_output(value, "wood")
             for value in selected_natural.values()
             if str(value.get("type", "")) == "tree"
         )
-        if selected_trees < tree_actions:
+        for tree in sorted_trees:
+            if guaranteed_wood >= needed_wood:
+                break
+            key = _natural_key(tree)
+            if key in selected_natural:
+                continue
+            selected_natural[key] = tree
+            guaranteed_wood += _guaranteed_natural_output(
+                tree,
+                "wood",
+            )
+        if guaranteed_wood < needed_wood:
             raise FreshBootstrapError(
-                f"survey exposes {len(trees)} usable trees; projection needs "
-                f"approximately {tree_actions}"
+                f"surveyed trees guarantee {guaranteed_wood} of "
+                f"{needed_wood} required wood"
             )
     for index, natural in enumerate(
         sorted(
@@ -2044,12 +2046,16 @@ def inventory_preparation_plan(
         is_tree = str(natural.get("type", "")) == "tree"
         is_wreck = _is_removable_wreck(natural)
         item = "wood" if is_tree else "stone"
+        output_amount = max(
+            1,
+            _guaranteed_natural_output(natural, item),
+        )
         payload: dict[str, Any] = {
             "bootstrap_id": bootstrap_id,
             "bootstrap_phase": stage_suffix,
             "entity": str(natural.get("name", "")),
             "unit_number": int(natural.get("unit_number", 0) or 0),
-            "amount": 1,
+            "amount": output_amount,
             "position": Position.from_dict(
                 natural.get("position")
             ).to_dict(),
@@ -3051,6 +3057,28 @@ def _is_removable_wreck(value: dict[str, Any]) -> bool:
             "crash-site-spaceship-wreck-small-"
         )
     )
+
+
+def _guaranteed_natural_output(
+    value: dict[str, Any],
+    item: str,
+) -> int:
+    products = value.get("mineable_products")
+    if products is None:
+        return 1
+    guaranteed = 0
+    for product in products:
+        if (
+            str(product.get("type", "item")) != "item"
+            or str(product.get("name", "")) != item
+            or float(product.get("probability", 1) or 0) < 1
+        ):
+            continue
+        raw_amount = product.get("amount")
+        if raw_amount is None:
+            raw_amount = product.get("amount_min", 0)
+        guaranteed += max(0, math.floor(float(raw_amount or 0)))
+    return guaranteed
 
 
 def _natural_key(value: dict[str, Any]) -> str:

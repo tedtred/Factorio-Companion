@@ -2377,6 +2377,21 @@ local function site_context_summary(
     stops = {},
     rolling_stock = {}
   }
+  local function mineable_products(prototype)
+    local result = {}
+    local properties = prototype and prototype.mineable_properties or nil
+    for _, product in ipairs(properties and properties.products or {}) do
+      table.insert(result, {
+        type = tostring(product.type or "item"),
+        name = tostring(product.name or ""),
+        amount = tonumber(product.amount),
+        amount_min = tonumber(product.amount_min),
+        amount_max = tonumber(product.amount_max),
+        probability = tonumber(product.probability) or 1
+      })
+    end
+    return result
+  end
   local entities = surface.find_entities_filtered({area = area})
   table.sort(entities, function(left, right)
     local left_dx = left.position.x - center.x
@@ -2697,6 +2712,7 @@ local function site_context_summary(
           position = position_to_table(entity.position),
           bounding_box = bounding_box_to_table(entity.bounding_box),
           direction = entity.direction,
+          mineable_products = mineable_products(entity.prototype),
           belt_to_ground_type = entity.type == "underground-belt" and
             mission_api.safe_property(entity, "belt_to_ground_type", nil) or nil
         })
