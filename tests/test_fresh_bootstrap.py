@@ -17,8 +17,10 @@ from factorio_companion.fresh_bootstrap import (
     BootstrapSite,
     _fuel_buffer_geometry,
     _resource_patch_contract,
+    _starter_power_fluid_guard_tiles,
     _temporary_smelting_fuel,
     _trim_route_endpoint_overlaps,
+    _validate_starter_power_fluid_networks,
     bootstrap_mission,
     bootstrap_worker_supply_targets,
     compile_power_direction_repair,
@@ -271,6 +273,87 @@ class FreshBootstrapTests(unittest.TestCase):
         self.assertEqual(
             [entity.id for entity in trimmed.entities],
             ["connection"],
+        )
+
+    def test_starter_power_rejects_touching_water_and_steam_pipes(self):
+        water = BlueprintEntity(
+            "water",
+            "pipe",
+            Position(-47.5, 4.5),
+            entity_type="pipe",
+            metadata={
+                "material_name": "water",
+                "template_role": "inter-port-route",
+            },
+        )
+        steam = BlueprintEntity(
+            "steam",
+            "pipe",
+            Position(-48.5, 4.5),
+            entity_type="pipe",
+            metadata={"template_role": "steam"},
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "water route touches the steam manifold",
+        ):
+            _validate_starter_power_fluid_networks(
+                BlueprintIR("mixed", entities=(water, steam))
+            )
+
+    def test_starter_power_fluid_guard_blocks_steam_adjacency(self):
+        steam = BlueprintEntity(
+            "steam",
+            "pipe",
+            Position(3.5, 4.5),
+            entity_type="pipe",
+            metadata={"template_role": "steam"},
+        )
+
+        self.assertEqual(
+            _starter_power_fluid_guard_tiles((steam,)),
+            {
+                (3, 4),
+                (3, 3),
+                (4, 4),
+                (3, 5),
+                (2, 4),
+            },
+        )
+
+    def test_starter_power_accepts_separate_connected_fluid_networks(
+        self,
+    ):
+        entities = tuple(
+            BlueprintEntity(
+                f"water-{index}",
+                "pipe",
+                Position(x + 0.5, 0.5),
+                entity_type="pipe",
+                metadata=(
+                    {"template_role": "water-input"}
+                    if index == 2
+                    else {
+                        "material_name": "water",
+                        "template_role": "inter-port-route",
+                    }
+                ),
+            )
+            for index, x in enumerate((0, 1, 2))
+        ) + tuple(
+            BlueprintEntity(
+                f"steam-{index}",
+                "pipe",
+                Position(x + 0.5, 3.5),
+                entity_type="pipe",
+                metadata={"template_role": "steam"},
+            )
+            for index, x in enumerate((0, 1, 2))
+        )
+
+        _validate_starter_power_fluid_networks(
+            BlueprintIR("separate", entities=entities)
         )
 
     def test_smelting_fuel_matches_stack_batched_transfer_actions(self):

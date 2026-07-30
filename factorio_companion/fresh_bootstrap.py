@@ -710,6 +710,9 @@ def compile_power_layout(
                         )
                         occupied.discard(_tile(water_port.position))
                         occupied.discard(_tile(pump_output))
+                        fluid_guard = _starter_power_fluid_guard_tiles(
+                            steam_ir.entities
+                        )
                         route = emit_port_connection(
                             "fresh-water-route",
                             BlueprintPort(
@@ -725,7 +728,9 @@ def compile_power_layout(
                             entity_name="pipe",
                             entity_type="pipe",
                             item_name="pipe",
-                            blocked_tiles=blockers | occupied,
+                            blocked_tiles=(
+                                blockers | occupied | fluid_guard
+                            ),
                             maximum_tiles=math.ceil(
                                 1.5
                                 * (
@@ -770,6 +775,7 @@ def compile_power_layout(
                                 mission.capability_fingerprint
                             ),
                         )
+                        _validate_starter_power_fluid_networks(combined)
                         combined.validate(catalog).require()
                     except (
                         FreshBootstrapError,
@@ -2782,6 +2788,111 @@ def _trim_route_endpoint_overlaps(
             f"{route.label} has no exposed segment between its endpoints"
         )
     return replace(route, entities=entities)
+
+
+def _starter_power_fluid_kind(entity: BlueprintEntity) -> str:
+    if entity.name not in {"pipe", "pipe-to-ground"}:
+        return ""
+    material = str(entity.metadata.get("material_name", ""))
+    if material in {"steam", "water"}:
+        return material
+    role = str(entity.metadata.get("template_role", ""))
+    if role == "steam":
+        return "steam"
+    if role == "water-input":
+        return "water"
+    return ""
+
+
+def _starter_power_fluid_tiles(
+    entities: Iterable[BlueprintEntity],
+) -> tuple[set[tuple[int, int]], set[tuple[int, int]]]:
+    water: set[tuple[int, int]] = set()
+    steam: set[tuple[int, int]] = set()
+    for entity in entities:
+        kind = _starter_power_fluid_kind(entity)
+        if kind == "water":
+            water.add(_tile(entity.position))
+        elif kind == "steam":
+            steam.add(_tile(entity.position))
+    return water, steam
+
+
+def _starter_power_fluid_guard_tiles(
+    entities: Iterable[BlueprintEntity],
+) -> set[tuple[int, int]]:
+    _, steam = _starter_power_fluid_tiles(entities)
+    return {
+        (x + dx, y + dy)
+        for x, y in steam
+        for dx, dy in (
+            (0, 0),
+            (0, -1),
+            (1, 0),
+            (0, 1),
+            (-1, 0),
+        )
+    }
+
+
+def _connected_pipe_tiles(
+    tiles: set[tuple[int, int]],
+) -> set[tuple[int, int]]:
+    if not tiles:
+        return set()
+    pending = [min(tiles, key=lambda value: (value[1], value[0]))]
+    visited: set[tuple[int, int]] = set()
+    while pending:
+        current = pending.pop()
+        if current in visited:
+            continue
+        visited.add(current)
+        x, y = current
+        pending.extend(
+            neighbor
+            for neighbor in (
+                (x, y - 1),
+                (x + 1, y),
+                (x, y + 1),
+                (x - 1, y),
+            )
+            if neighbor in tiles and neighbor not in visited
+        )
+    return visited
+
+
+def _validate_starter_power_fluid_networks(ir: BlueprintIR) -> None:
+    water, steam = _starter_power_fluid_tiles(ir.entities)
+    if not water or not steam:
+        raise FreshBootstrapError(
+            "starter power layout is missing a typed water or steam network"
+        )
+    touching = sorted(
+        (
+            water_tile,
+            steam_tile,
+        )
+        for water_tile in water
+        for steam_tile in steam
+        if (
+            abs(water_tile[0] - steam_tile[0])
+            + abs(water_tile[1] - steam_tile[1])
+        )
+        <= 1
+    )
+    if touching:
+        water_tile, steam_tile = touching[0]
+        raise FreshBootstrapError(
+            "starter water route touches the steam manifold at "
+            f"{water_tile[0]},{water_tile[1]} -> "
+            f"{steam_tile[0]},{steam_tile[1]}"
+        )
+    for name, tiles in (("water", water), ("steam", steam)):
+        connected = _connected_pipe_tiles(tiles)
+        if connected != tiles:
+            raise FreshBootstrapError(
+                f"starter {name} pipe network is disconnected"
+            )
 
 
 def _empty_layout_contract(
