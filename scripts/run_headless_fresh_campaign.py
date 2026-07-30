@@ -453,9 +453,11 @@ def drive_plan(
                     )
                     if response.get("status") == "blocked":
                         response_task = response.get("task") or {}
+                        worker_diagnostics = response.get("worker") or {}
                         raise RuntimeError(
                             f"{task_id} blocked: "
-                            f"{response.get('error') or response_task.get('blocker') or 'unknown package blocker'}"
+                            f"{response.get('error') or response_task.get('blocker') or 'unknown package blocker'}; "
+                            f"worker={json.dumps(worker_diagnostics, sort_keys=True)}"
                         )
         else:
             bridge.worker_step(task.id, step)

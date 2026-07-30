@@ -9417,6 +9417,9 @@ mission_api.worker_mine_entity = function(
     progress_position == nil or
     distance(target.position, progress_position) > 0.1
   ) then
+    pcall(function()
+      worker.mining_state = {mining = false}
+    end)
     progress.details.target_unit_number =
       tonumber(target.unit_number) or 0
     progress.details.target_position =
@@ -13414,7 +13417,8 @@ local function bridge_work_package_step(payload)
     required_reach = 6
   end
   if distance(worker.position, destination) > required_reach then
-    local approach_key = tostring(task.revision_hash) .. ":" .. action_id
+    local approach_key = tostring(task.revision_hash) .. ":" .. action_id ..
+      ":" .. string.format("%.3f:%.3f", destination.x, destination.y)
     local approach
     if record.approach_action_key == approach_key and
       (record.approach_destinations or {})[

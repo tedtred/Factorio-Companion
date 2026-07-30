@@ -773,6 +773,10 @@ class LuaStaticTests(unittest.TestCase):
             CONTROL.index("mission_api.worker_mine_entity = function") :
             CONTROL.index("mission_api.credit_physical_craft_trigger")
         ]
+        self.assertIn(
+            'worker.mining_state = {mining = false}',
+            worker_mining,
+        )
         missing_resource_fallback = worker_mining.index(
             "if (target == nil or not target.valid) and\n"
             '    trim(action.resource) ~= "" then'
@@ -794,6 +798,10 @@ class LuaStaticTests(unittest.TestCase):
         ]
         self.assertIn(
             'mission_api.finish_worker_movement(record, worker, "working")',
+            action_dispatch,
+        )
+        self.assertIn(
+            'string.format("%.3f:%.3f", destination.x, destination.y)',
             action_dispatch,
         )
         self.assertIn(
