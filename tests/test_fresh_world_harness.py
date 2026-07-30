@@ -1,12 +1,21 @@
-import argparse
 import json
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
+from factorio_companion.models import Position
+from factorio_companion.mission_engine import MiningCapabilityPlanner
 from scripts.run_headless_60spm import FRESH_TEST_MARKER_MOD
 from scripts.run_headless_fresh_campaign import (
-    STARTING_INVENTORY,
+    assert_power_gate,
+    final_result,
     fresh_scenario,
+    parse_args,
+    refresh_resume_mods,
+    resume_working_copy,
+    resolve_artifact_dir,
+    supply_deficits,
 )
 
 
@@ -79,16 +88,21 @@ class FreshWorldHarnessTests(unittest.TestCase):
         )
 
     def test_scenario_selects_fresh_configs_and_fixed_seed(self):
-        args = argparse.Namespace(
-            artifact_dir=Path("artifacts/test-fresh-config"),
-            image="factorio:test",
-            rcon_port=27042,
-            keep_container=False,
-            watch=False,
-            open_client=False,
-            seed=8675309,
+        args = parse_args(
+            [
+                "--artifact-dir",
+                "artifacts/test-fresh-config",
+                "--image",
+                "factorio:test",
+                "--seed",
+                "8675309",
+            ]
         )
-        scenario = fresh_scenario(args)
+        scenario = fresh_scenario(
+            args,
+            ROOT / "artifacts" / "test-fresh-config" / "run-1",
+            "run-1",
+        )
 
         self.assertEqual(
             scenario.mod_list_name,
@@ -101,33 +115,250 @@ class FreshWorldHarnessTests(unittest.TestCase):
         self.assertEqual(scenario.map_settings_name, "")
         self.assertEqual(scenario.map_gen_seed, 8675309)
 
-    def test_scenario_can_use_factorio_default_map_settings(self):
-        args = argparse.Namespace(
-            artifact_dir=Path("artifacts/test-fresh-default-map"),
-            image="factorio:test",
-            rcon_port=27042,
-            keep_container=False,
-            watch=True,
-            open_client=False,
-            seed=8675310,
-            default_map_settings=True,
+    def test_normal_runs_always_receive_unique_artifact_directories(self):
+        args = parse_args(
+            [
+                "--artifact-dir",
+                "artifacts/test-fresh-unique",
+                "--seed",
+                "8675310",
+            ]
         )
 
-        scenario = fresh_scenario(args)
+        first, first_id, first_resume = resolve_artifact_dir(args)
+        second, second_id, second_resume = resolve_artifact_dir(args)
 
-        self.assertEqual(scenario.map_gen_settings_name, "")
-        self.assertEqual(scenario.map_gen_seed, 8675310)
-        self.assertEqual(scenario.extra_mods, (FRESH_TEST_MARKER_MOD,))
+        self.assertNotEqual(first, second)
+        self.assertNotEqual(first_id, second_id)
+        self.assertFalse(first_resume)
+        self.assertFalse(second_resume)
         self.assertEqual(
-            STARTING_INVENTORY,
+            first.parent,
+            (ROOT / "artifacts" / "test-fresh-unique").resolve(),
+        )
+
+    def test_runner_has_no_caller_selected_starting_inventory(self):
+        runner = (
+            ROOT / "scripts" / "run_headless_fresh_campaign.py"
+        ).read_text(encoding="utf-8")
+
+        self.assertNotIn("STARTING_INVENTORY", runner)
+        self.assertNotIn("begin_bootstrap(", runner)
+        self.assertIn("bootstrap_start(", runner)
+        self.assertIn("--stop-after", runner)
+        self.assertIn("--planner-workers", runner)
+        self.assertIn("--joined-audit", runner)
+        self.assertIn("--resume", runner)
+        self.assertIn(
+            "power.layout_contract.template_manifest_hash",
+            runner,
+        )
+
+    def test_resume_refreshes_mod_code_without_replacing_save_state(self):
+        args = parse_args(["--seed", "424242"])
+        with TemporaryDirectory() as temporary:
+            artifact = Path(temporary) / "resume"
+            scenario = fresh_scenario(args, artifact, "resume")
+            scenario.saves.mkdir(parents=True)
+            checkpoint = scenario.saves / "checkpoint.zip"
+            checkpoint.write_bytes(b"authoritative-save")
+
+            refresh_resume_mods(scenario)
+
+            copied_control = (
+                scenario.mods
+                / "factorio-companion_1.0.0"
+                / "control.lua"
+            )
+            self.assertEqual(
+                copied_control.read_text(encoding="utf-8"),
+                CONTROL,
+            )
+            self.assertEqual(
+                checkpoint.read_bytes(),
+                b"authoritative-save",
+            )
+
+            working = resume_working_copy(
+                scenario,
+                checkpoint,
+                "resume-test",
+            )
+            working.write_bytes(b"mutated-working-save")
+
+            self.assertNotEqual(working, checkpoint)
+            self.assertEqual(
+                checkpoint.read_bytes(),
+                b"authoritative-save",
+            )
+
+    def test_power_gate_requires_both_engines_on_one_powered_network(self):
+        class Bridge:
+            def site_context(self, *_args, **_kwargs):
+                return {
+                    "power_producers": [
+                        {
+                            "name": "steam-engine",
+                            "electric_network_id": 9,
+                        },
+                        {
+                            "name": "steam-engine",
+                            "electric_network_id": 9,
+                        },
+                    ]
+                }
+
+            def observe(self, *_args, **_kwargs):
+                return SimpleNamespace(
+                    data={
+                        "machine_status": {
+                            "no_power": 0,
+                            "low_power": 0,
+                        },
+                        "power": {
+                            "satisfaction": 1,
+                            "generated_watts": 900_000,
+                        },
+                    }
+                )
+
+        evidence = assert_power_gate(
+            Bridge(),
+            SimpleNamespace(center=Position(0, 0)),
+        )
+
+        self.assertEqual(evidence["steam_engine_count"], 2)
+        self.assertEqual(evidence["electric_network_id"], 9)
+        self.assertEqual(evidence["power"]["capacity_watts"], 1_800_000)
+        self.assertEqual(evidence["power"]["reserve_ratio"], 0.5)
+
+    def test_domain_supply_deficits_use_the_live_aggregate_inventory(self):
+        class Bridge:
+            def snapshot(self):
+                return SimpleNamespace(
+                    supply_chests={
+                        "player": [
+                            {
+                                "inventory": {
+                                    "iron-chest": 2,
+                                    "small-electric-pole": 8,
+                                }
+                            },
+                            {
+                                "inventory": {
+                                    "iron-chest": 1,
+                                    "small-electric-pole": 4,
+                                }
+                            },
+                        ]
+                    }
+                )
+
+        self.assertEqual(
+            supply_deficits(
+                Bridge(),
+                SimpleNamespace(
+                    required_items={
+                        "iron-chest": 5,
+                        "small-electric-pole": 9,
+                        "transport-belt": 20,
+                    }
+                ),
+            ),
             {
-                "burner-mining-drill": 1,
-                "firearm-magazine": 10,
-                "iron-plate": 8,
-                "pistol": 1,
-                "stone-furnace": 1,
-                "wood": 1,
+                "iron-chest": 2,
+                "transport-belt": 20,
             },
+        )
+
+    def test_bootstrap_can_prefer_a_budgeted_live_chest(self):
+        capabilities = SimpleNamespace(
+            entities=frozenset({"iron-chest", "wooden-chest"})
+        )
+
+        self.assertEqual(
+            MiningCapabilityPlanner._chest_name(capabilities),
+            "iron-chest",
+        )
+        self.assertEqual(
+            MiningCapabilityPlanner._chest_name(
+                capabilities,
+                "wooden-chest",
+            ),
+            "wooden-chest",
+        )
+        self.assertEqual(
+            MiningCapabilityPlanner._chest_name(
+                capabilities,
+                "steel-chest",
+            ),
+            "",
+        )
+
+    def test_final_result_keeps_completed_package_worker_history(self):
+        class Bridge:
+            @staticmethod
+            def bootstrap_status(*_args):
+                return SimpleNamespace(
+                    id="bootstrap-1",
+                    status="complete",
+                    initial_inventory={"wood": 1},
+                    depot={"unit_number": 9},
+                    worker_ids=("worker-1", "worker-2"),
+                )
+
+            @staticmethod
+            def tasks(**_kwargs):
+                return [
+                    SimpleNamespace(
+                        mission_id="mission-1",
+                        verification_state={
+                            "measured_rates": {
+                                "iron-plate": 60,
+                                "copper-plate": 30,
+                                "coal": 30,
+                                "stone": 15,
+                            }
+                        },
+                        work_packages=[
+                            {
+                                "assigned_worker": "",
+                                "worker_history": ["worker-1"],
+                            },
+                            {
+                                "assigned_worker": "",
+                                "worker_history": ["worker-2"],
+                            },
+                        ],
+                    )
+                ]
+
+        result = final_result(
+            Bridge(),
+            {
+                "run_id": "run-1",
+                "seed": 424242,
+                "speed": 64,
+                "power_gate": {
+                    "power": {"reserve_ratio": 0.5},
+                },
+            },
+            SimpleNamespace(
+                status="complete",
+                spec=SimpleNamespace(id="mission-1"),
+                envelope=SimpleNamespace(envelope_hash="grant-hash"),
+            ),
+            {"bounds": {}},
+            {"service_restart": True, "save_reload": True},
+            "plates",
+        )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["bootstrap_status"], "complete")
+        self.assertEqual(result["mission_status"], "complete")
+        self.assertEqual(
+            result["contributing_workers"],
+            ["worker-1", "worker-2"],
         )
 
 

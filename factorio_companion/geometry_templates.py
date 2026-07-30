@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .blueprint_ir import (
-    AABB,
     BlueprintEntity,
     BlueprintIR,
     BlueprintIRError,
@@ -221,6 +220,9 @@ class GeometryTemplateRegistry:
                 catalog,
                 name,
             )
+            raw_direction = int(raw.get("direction", 0))
+            if (raw_direction // 4) % 2 == 1:
+                width, height = height, width
             metadata: dict[str, Any] = {
                 "template_id": spec.id,
                 "template_version": spec.version,
@@ -246,7 +248,7 @@ class GeometryTemplateRegistry:
                     id=f"entity-{number:04d}",
                     name=name,
                     position=Position.from_dict(raw.get("position")),
-                    direction=int(raw.get("direction", 0)),
+                    direction=raw_direction,
                     recipe=entity_recipe,
                     belt_to_ground_type=str(raw.get("type", "")),
                     entity_type=entity_type,

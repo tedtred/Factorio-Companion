@@ -48,6 +48,11 @@ def catalog() -> PrototypeCatalog:
                     "small-electric-pole",
                     "fast-transport-belt",
                     "electric-mining-drill",
+                    "boiler",
+                    "burner-inserter",
+                    "pipe",
+                    "steam-engine",
+                    "wooden-chest",
                 )
             ],
             "recipes": [
@@ -105,7 +110,32 @@ def catalog() -> PrototypeCatalog:
                     ("long-handed-inserter", "inserter"),
                     ("small-electric-pole", "electric-pole"),
                     ("electric-mining-drill", "mining-drill"),
+                    ("burner-inserter", "inserter"),
+                    ("pipe", "pipe"),
+                    ("wooden-chest", "container"),
                 )
+            ]
+            + [
+                {
+                    "name": "boiler",
+                    "item": "boiler",
+                    "type": "boiler",
+                    "available": True,
+                    "collision_box": {
+                        "left_top": {"x": -1.4, "y": -0.9},
+                        "right_bottom": {"x": 1.4, "y": 0.9},
+                    },
+                },
+                {
+                    "name": "steam-engine",
+                    "item": "steam-engine",
+                    "type": "generator",
+                    "available": True,
+                    "collision_box": {
+                        "left_top": {"x": -1.4, "y": -2.4},
+                        "right_bottom": {"x": 1.4, "y": 2.4},
+                    },
+                },
             ],
         }
     )
@@ -168,6 +198,120 @@ class GeometryTemplateManifestTests(unittest.TestCase):
                     0,
                 )
 
+    def test_starter_steam_pole_is_centered_between_both_engines(self):
+        registry = GeometryTemplateRegistry.load_default()
+        spec = registry.get("steam-one-boiler-two-engine-v1")
+        entities = NativeBlueprintCodec().decode(
+            spec.blueprint_string
+        )["blueprint"]["entities"]
+        pole = next(
+            value
+            for value in entities
+            if value["name"] == "small-electric-pole"
+        )
+        engines = [
+            value for value in entities if value["name"] == "steam-engine"
+        ]
+
+        self.assertEqual(pole["position"], {"x": 4, "y": 0})
+        self.assertEqual(
+            {
+                (
+                    abs(value["position"]["x"] - pole["position"]["x"]),
+                    abs(value["position"]["y"] - pole["position"]["y"]),
+                )
+                for value in engines
+            },
+            {(2, 3)},
+        )
+
+    def test_rotated_starter_steam_header_reaches_both_engines(self):
+        registry = GeometryTemplateRegistry.load_default()
+
+        _, ir = registry.instantiate(
+            "steam-one-boiler-two-engine-v1",
+            "steam",
+            Position(0, 0),
+            catalog(),
+            rotation=1,
+        )
+
+        steam_pipes = {
+            value.position
+            for value in ir.entities
+            if value.name == "pipe"
+            and value.metadata.get("template_role") == "steam"
+        }
+        self.assertTrue(
+            {
+                Position(x, 3)
+                for x in (-3, -2, -1, 0, 1, 2, 3)
+            }.issubset(steam_pipes)
+        )
+
+    def test_starter_steam_water_lane_matches_boiler_orientation(self):
+        registry = GeometryTemplateRegistry.load_default()
+        spec = registry.get("steam-one-boiler-two-engine-v1")
+        entities = NativeBlueprintCodec().decode(
+            spec.blueprint_string
+        )["blueprint"]["entities"]
+        boiler = next(
+            value for value in entities if value["name"] == "boiler"
+        )
+        water_pipes = {
+            (value["position"]["x"], value["position"]["y"])
+            for value in entities
+            if spec.entity_roles.get(
+                str(value["entity_number"])
+            )
+            == "water-input"
+        }
+        water_port = next(
+            value for value in spec.ports if value["id"] == "water-input"
+        )
+
+        self.assertEqual(boiler["position"], {"x": 0.5, "y": 0})
+        self.assertEqual(water_pipes, {(0, 2), (0, 3)})
+        self.assertEqual(water_port["position"], {"x": 0, "y": 4})
+
+    def test_starter_steam_has_a_persistent_fuel_buffer(self):
+        registry = GeometryTemplateRegistry.load_default()
+
+        _, ir = registry.instantiate(
+            "steam-one-boiler-two-engine-v1",
+            "steam",
+            Position(0, 0),
+            catalog(),
+            rotation=1,
+        )
+
+        by_role = {
+            value.metadata.get("template_role"): value
+            for value in ir.entities
+            if value.metadata.get("template_role")
+            in {
+                "fuel-buffer",
+                "fuel-loader",
+                "fuel-inserter",
+            }
+        }
+        fuel_belts = {
+            value.position
+            for value in ir.entities
+            if value.metadata.get("template_role") == "fuel-belt"
+        }
+        self.assertEqual(
+            by_role["fuel-buffer"].position,
+            Position(3, -5),
+        )
+        self.assertEqual(
+            by_role["fuel-loader"].position,
+            Position(3, -4),
+        )
+        self.assertEqual(by_role["fuel-loader"].direction, 0)
+        self.assertEqual(by_role["fuel-inserter"].direction, 4)
+        self.assertIn(Position(3, -3), fuel_belts)
+
     def test_architecture_templates_reference_compact_geometry(self):
         templates = {
             value.capability: value
@@ -189,6 +333,30 @@ class GeometryTemplateManifestTests(unittest.TestCase):
 
 
 class GeometryTemplateRuntimeTests(unittest.TestCase):
+    def test_rotation_preserves_rectangular_steam_footprints(self):
+        registry = GeometryTemplateRegistry.load_default()
+
+        _, ir = registry.instantiate(
+            "steam-one-boiler-two-engine-v1",
+            "steam",
+            Position(0, 0),
+            catalog(),
+            rotation=1,
+        )
+
+        boiler = next(value for value in ir.entities if value.name == "boiler")
+        engines = [
+            value for value in ir.entities if value.name == "steam-engine"
+        ]
+        self.assertEqual(boiler.position, Position(0, 0.5))
+        self.assertEqual((boiler.width, boiler.height), (3, 2))
+        self.assertTrue(
+            all(
+                (value.width, value.height) == (3, 5)
+                for value in engines
+            )
+        )
+
     def test_instantiation_binds_recipe_materials_and_rotation(self):
         registry = GeometryTemplateRegistry.load_default()
 

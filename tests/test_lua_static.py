@@ -55,9 +55,11 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("worker is missing", CONTROL)
         self.assertIn("companion supply chests", CONTROL)
         self.assertIn(
-            'return false, entity_name .. " has the wrong direction"',
+            "mission_api.entity_direction_matches",
             CONTROL,
         )
+        self.assertIn('"generator"', CONTROL)
+        self.assertIn("entity.direction % 8 == expected % 8", CONTROL)
         self.assertIn("mission_api.apply_approved_inserter_filter", CONTROL)
         self.assertIn('entity.inserter_filter_mode = "whitelist"', CONTROL)
         self.assertIn("entity.set_filter(1, filter_item)", CONTROL)
@@ -643,6 +645,11 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("state.executed_actions[action_key]", CONTROL)
         self.assertIn("waiting_dependency", CONTROL)
         self.assertIn("samples_by_item", CONTROL)
+        self.assertIn("package.worker_history = history", CONTROL)
+        self.assertIn(
+            "worker_history = package.worker_history or {}",
+            CONTROL,
+        )
         self.assertIn('return "continue", "verified powered mining cells', CONTROL)
         self.assertIn("local cutoff_tick = game.tick - window_ticks", CONTROL)
         self.assertIn("worker_id = record.id", CONTROL)
@@ -674,6 +681,12 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn('action == "bootstrap_start"', CONTROL)
         self.assertIn('action == "bootstrap_status"', CONTROL)
         self.assertIn('action == "bootstrap_step"', CONTROL)
+        self.assertIn("mission_api.bridge_bootstrap_finalize", CONTROL)
+        self.assertIn(
+            "bootstrap requires construction commits from two workers",
+            CONTROL,
+        )
+        self.assertIn('"bootstrap_complete"', CONTROL)
         self.assertIn('action == "bootstrap_cancel"', CONTROL)
         self.assertIn('action == "template_catalog"', CONTROL)
         self.assertIn('action == "layout_quote"', CONTROL)
@@ -692,8 +705,81 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("mission_api.atomic_control_transfer", CONTROL)
         self.assertIn("mission_api.worker_survey_sector", CONTROL)
         self.assertIn("mission_api.worker_mine_entity", CONTROL)
+        self.assertIn("resource_patch_bounds", CONTROL)
+        self.assertIn("patch_transitions", CONTROL)
+        self.assertIn("natural_targets", CONTROL)
+        self.assertIn("natural_transitions", CONTROL)
+        self.assertIn(
+            "surveyed natural resource patch was exhausted",
+            CONTROL,
+        )
+        self.assertIn(
+            "mission_api.next_bootstrap_resource_target",
+            CONTROL,
+        )
+        self.assertIn(
+            "mission_api.bootstrap_resource_target_is_clear",
+            CONTROL,
+        )
+        self.assertIn(
+            'blocker.type ~= "character"',
+            CONTROL,
+        )
+        worker_mining = CONTROL[
+            CONTROL.index("mission_api.worker_mine_entity = function") :
+            CONTROL.index("mission_api.credit_physical_craft_trigger")
+        ]
+        missing_resource_fallback = worker_mining.index(
+            "if (target == nil or not target.valid) and\n"
+            '    trim(action.resource) ~= "" then'
+        )
+        initial_target_validation = worker_mining.index(
+            "if progress.started_tick == 0 then"
+        )
+        self.assertLess(
+            missing_resource_fallback,
+            initial_target_validation,
+        )
+        self.assertIn("worker.update_selected_entity(target.position)", CONTROL)
+        self.assertIn("worker.selected = target", CONTROL)
+        action_dispatch = CONTROL[
+            CONTROL.index('local action_id = tostring(batch[package.current_action + 1])') :
+            CONTROL.index("local ok_action", CONTROL.index(
+                'local action_id = tostring(batch[package.current_action + 1])'
+            ))
+        ]
+        self.assertIn(
+            'mission_api.finish_worker_movement(record, worker, "working")',
+            action_dispatch,
+        )
+        self.assertIn(
+            "mission_api.credit_physical_craft_trigger",
+            CONTROL,
+        )
+        self.assertIn(
+            'tostring(trigger.type or "") == "craft-item"',
+            CONTROL,
+        )
         self.assertIn("mission_api.worker_hand_craft", CONTROL)
         self.assertIn("mission_api.worker_transfer_inventory", CONTROL)
+        self.assertIn("mission_api.worker_set_direction", CONTROL)
+        self.assertIn(
+            'elseif action_type == "set_direction" then',
+            CONTROL,
+        )
+        self.assertIn(
+            "entity.direction ~= expected_direction",
+            CONTROL,
+        )
+        self.assertIn('["hand-crafting"] = true', CONTROL)
+        self.assertIn(
+            "mission_api.task_uses_bootstrap_supply",
+            CONTROL,
+        )
+        self.assertIn('"furnace-source"', CONTROL)
+        self.assertIn('"furnace-result"', CONTROL)
+        self.assertIn('"lab-input"', CONTROL)
+        self.assertIn("action.wait_for_items == true", CONTROL)
         self.assertIn(
             'tostring(package.supply_mode or "depot") == "bootstrap"',
             CONTROL,

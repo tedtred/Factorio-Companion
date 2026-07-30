@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -114,7 +115,7 @@ BULK_INSERTER_CHEST_RATE = 120.0
 # collector for the one lane the deterministic direct-output routes guarantee.
 TRANSPORT_BELT_SINGLE_LANE_RATE = 450.0
 MINING_ENDPOINT_EGRESS_RUNWAY = 16
-SMELTING_INPUT_APPROACH_RUNWAY = 16
+SMELTING_INPUT_APPROACH_RUNWAY = 12
 SMELTING_STEADY_STATE_BUFFER_TICKS = 7200
 
 
@@ -4742,7 +4743,10 @@ class MiningCapabilityPlanner:
             reasons.append("the current mining compiler supports Nauvis only")
         if "electric-mining-drill" not in capabilities.entities:
             reasons.append("electric-mining-drill is not currently placeable")
-        if not self._chest_name(capabilities):
+        preferred_chest = str(
+            sketch.strategy_preferences.get("output_chest", "")
+        )
+        if not self._chest_name(capabilities, preferred_chest):
             reasons.append("no currently placeable output chest is available")
         if not self._pole_name(capabilities):
             reasons.append("no currently placeable electric pole is available")
@@ -4833,7 +4837,10 @@ class MiningCapabilityPlanner:
         cached = self._compiled.get(sketch.id)
         if cached is not None:
             return cached
-        chest_name = self._chest_name(capabilities)
+        chest_name = self._chest_name(
+            capabilities,
+            str(sketch.strategy_preferences.get("output_chest", "")),
+        )
         pole_name = self._pole_name(capabilities)
         if not chest_name or not pole_name:
             raise MissionStrategyRequired(
@@ -6687,7 +6694,12 @@ class MiningCapabilityPlanner:
         )
 
     @staticmethod
-    def _chest_name(capabilities: CapabilitySnapshot) -> str:
+    def _chest_name(
+        capabilities: CapabilitySnapshot,
+        preferred: str = "",
+    ) -> str:
+        if preferred:
+            return preferred if preferred in capabilities.entities else ""
         return next(
             (
                 name
@@ -6714,7 +6726,7 @@ class MiningCapabilityPlanner:
 
 
 class SmeltingCapabilityPlanner:
-    id = "nauvis-smelting-v1"
+    id = "nauvis-smelting-v3"
 
     def __init__(
         self,
@@ -6741,7 +6753,13 @@ class SmeltingCapabilityPlanner:
         if sketch.surfaces != ("nauvis",):
             reasons.append("the current smelting compiler supports Nauvis only")
         furnace = self._furnace_name(capabilities)
-        chest = MiningCapabilityPlanner._chest_name(capabilities)
+        preferred_chest = str(
+            sketch.strategy_preferences.get("output_chest", "")
+        )
+        chest = MiningCapabilityPlanner._chest_name(
+            capabilities,
+            preferred_chest,
+        )
         pole = MiningCapabilityPlanner._pole_name(capabilities)
         for entity in (
             "transport-belt",
@@ -6822,13 +6840,26 @@ class SmeltingCapabilityPlanner:
         sketch: PlanSketch,
         capabilities: CapabilitySnapshot,
         *,
-        rejected_layout_rows: tuple[float, ...] = (),
+        rejected_layout_anchors: tuple[tuple[float, float], ...] = (),
+        layout_search_stats: dict[str, Any] | None = None,
     ) -> PlanRevision:
+        if layout_search_stats is None:
+            layout_search_stats = {
+                "route_failures": 0,
+                "routable_candidates": 0,
+                "over_budget_candidates": 0,
+                "power_route_failures": 0,
+                "best_belt_count": None,
+                "best_anchor": None,
+            }
         cached = self._compiled.get(sketch.id)
         if cached is not None:
             return cached
         furnace_name = self._furnace_name(capabilities)
-        chest_name = MiningCapabilityPlanner._chest_name(capabilities)
+        chest_name = MiningCapabilityPlanner._chest_name(
+            capabilities,
+            str(sketch.strategy_preferences.get("output_chest", "")),
+        )
         pole_name = MiningCapabilityPlanner._pole_name(capabilities)
         if (
             not furnace_name
@@ -6867,7 +6898,59 @@ class SmeltingCapabilityPlanner:
             for item, rate in outputs.items()
         }
         zone = self.mission.envelope.expansion_zones[0]
-        bounds = dict(zone.get("area") or zone)
+        mission_bounds = dict(zone.get("area") or zone)
+        configured_bounds = self.mission.spec.constraints.get(
+            "planning_bounds",
+        )
+        bounds = dict(mission_bounds)
+        has_configured_layout_bounds = False
+        if isinstance(configured_bounds, dict):
+            normalized_bounds = {
+                "left_top_x": configured_bounds.get(
+                    "left_top_x",
+                    configured_bounds.get("left"),
+                ),
+                "left_top_y": configured_bounds.get(
+                    "left_top_y",
+                    configured_bounds.get("top"),
+                ),
+                "right_bottom_x": configured_bounds.get(
+                    "right_bottom_x",
+                    configured_bounds.get("right"),
+                ),
+                "right_bottom_y": configured_bounds.get(
+                    "right_bottom_y",
+                    configured_bounds.get("bottom"),
+                ),
+            }
+            if all(value is not None for value in normalized_bounds.values()):
+                has_configured_layout_bounds = True
+                bounds = {
+                    "left_top_x": max(
+                        float(mission_bounds["left_top_x"]),
+                        float(normalized_bounds["left_top_x"]),
+                    ),
+                    "left_top_y": max(
+                        float(mission_bounds["left_top_y"]),
+                        float(normalized_bounds["left_top_y"]),
+                    ),
+                    "right_bottom_x": min(
+                        float(mission_bounds["right_bottom_x"]),
+                        float(normalized_bounds["right_bottom_x"]),
+                    ),
+                    "right_bottom_y": min(
+                        float(mission_bounds["right_bottom_y"]),
+                        float(normalized_bounds["right_bottom_y"]),
+                    ),
+                }
+        if (
+            float(bounds["left_top_x"]) >= float(bounds["right_bottom_x"])
+            or float(bounds["left_top_y"]) >= float(bounds["right_bottom_y"])
+        ):
+            raise MissionStrategyRequired(
+                "the compact smelting planning bounds do not overlap the "
+                "approved mission zone"
+            )
         required_input_items = {*row_inputs.values(), "coal"}
         relevant_endpoints = [
             endpoint for endpoint in endpoints if endpoint.item in required_input_items
@@ -6898,20 +6981,66 @@ class SmeltingCapabilityPlanner:
             / len(placement_sources(item))
             for item in row_inputs.values()
         }
+        source_port_y_by_item = {
+            item: sum(
+                (
+                    endpoint.egress_belt_position.y
+                    if endpoint.egress_belt_position is not None
+                    else endpoint.position.y
+                )
+                for endpoint in placement_sources(item)
+            )
+            / len(placement_sources(item))
+            for item in row_inputs.values()
+        }
+        source_aligned_rows = bool(
+            sketch.strategy_preferences.get("source_aligned_rows", False)
+        )
         ordered_outputs = tuple(
             sorted(
                 outputs,
                 key=lambda item: (
-                    source_x_by_item[row_inputs[item]],
-                    source_y_by_item[row_inputs[item]],
+                    (
+                        source_port_y_by_item[row_inputs[item]]
+                        if source_aligned_rows
+                        else source_x_by_item[row_inputs[item]]
+                    ),
+                    (
+                        source_x_by_item[row_inputs[item]]
+                        if source_aligned_rows
+                        else source_y_by_item[row_inputs[item]]
+                    ),
                     item,
                 ),
             )
         )
+        compact_direct_outputs = bool(
+            sketch.strategy_preferences.get(
+                "compact_direct_outputs",
+                False,
+            )
+        )
         lane_spacing = 3
-        # Leave a complete extraction runway behind each registered output
-        # chest. The next row's fuel belt starts four tiles before its furnace.
-        row_spacing = 20
+        # The next row begins immediately after the prior row's six-tile
+        # registered output egress.
+        row_spacing = 16
+        row_offsets: dict[str, int] = {}
+        first_source_port_y = source_port_y_by_item[
+            row_inputs[ordered_outputs[0]]
+        ]
+        previous_offset = -row_spacing
+        for row_index, output_item in enumerate(ordered_outputs):
+            desired_offset = (
+                round(
+                    source_port_y_by_item[row_inputs[output_item]]
+                    - first_source_port_y
+                )
+                if source_aligned_rows
+                else row_index * row_spacing
+            )
+            row_offset = max(previous_offset + row_spacing, desired_offset)
+            row_offsets[output_item] = row_offset
+            previous_offset = row_offset
         collector_inserter_name = (
             "fast-inserter" if "fast-inserter" in capabilities.entities else "inserter"
         )
@@ -6921,9 +7050,13 @@ class SmeltingCapabilityPlanner:
             else 45.0
         )
         output_chest_counts = {
-            item: min(
-                counts[item],
-                max(2, math.ceil(rate / collector_capacity)),
+            item: (
+                counts[item]
+                if compact_direct_outputs
+                else min(
+                    counts[item],
+                    max(2, math.ceil(rate / collector_capacity)),
+                )
             )
             for item, rate in outputs.items()
         }
@@ -6933,6 +7066,32 @@ class SmeltingCapabilityPlanner:
         output_contract_rates: dict[str, tuple[float, ...]] = {}
         for item in ordered_outputs:
             collector_count = output_chest_counts[item]
+            if compact_direct_outputs:
+                lane_groups = tuple(
+                    (float(index * lane_spacing),)
+                    for index in range(counts[item])
+                )
+                collector_offsets = tuple(
+                    group[0] for group in lane_groups
+                )
+                remaining_rate = outputs[item]
+                contract_rates = [0.0] * collector_count
+                for index in range(collector_count - 1, -1, -1):
+                    contract_rates[index] = min(
+                        furnace_rates[item],
+                        remaining_rate,
+                    )
+                    remaining_rate -= contract_rates[index]
+                if remaining_rate > 1e-6:
+                    raise MissionStrategyRequired(
+                        f"{item} compact output cells are short by "
+                        f"{remaining_rate:g}/min"
+                    )
+                output_machine_groups[item] = (1,) * counts[item]
+                output_lane_offsets[item] = lane_groups
+                output_collector_offsets[item] = collector_offsets
+                output_contract_rates[item] = tuple(contract_rates)
+                continue
             base_group_size, larger_groups = divmod(
                 counts[item],
                 collector_count,
@@ -6977,53 +7136,80 @@ class SmeltingCapabilityPlanner:
                 output_collector_offsets[item][-1]
                 for item in ordered_outputs
             )
-            + 11
+            + (2 if compact_direct_outputs else 4)
         )
         right_extent = common_input_offset + 2
+        layout_edge_margin = 4 if has_configured_layout_bounds else 8
         source_min_x = min(
             endpoint.position.x
             for endpoint in (available_relevant_endpoints or relevant_endpoints)
         )
-        anchor_x = min(
-            float(bounds["right_bottom_x"]) - right_extent - 8,
-            max(float(bounds["left_top_x"]) + 8, source_min_x - 24),
+        preferred_anchor_x = min(
+            float(bounds["right_bottom_x"])
+            - right_extent
+            - layout_edge_margin,
+            max(
+                float(bounds["left_top_x"]) + layout_edge_margin,
+                source_min_x - 24,
+            ),
         )
-        if anchor_x < float(bounds["left_top_x"]) + 8:
+        if (
+            preferred_anchor_x
+            < float(bounds["left_top_x"]) + layout_edge_margin
+        ):
             raise MissionStrategyRequired(
                 "the approved zone is not wide enough for starter smelting"
             )
-        zone_center_y = (
+        layout_center_y = (
             float(bounds["left_top_y"]) + float(bounds["right_bottom_y"])
         ) / 2
-        source_ys = sorted(
-            endpoint.position.y
-            for endpoint in (available_relevant_endpoints or relevant_endpoints)
+        configured_center = self.mission.spec.constraints.get(
+            "planning_center",
         )
-        source_center_y = source_ys[len(source_ys) // 2]
-        if abs(source_center_y - zone_center_y) > 64:
-            center_y = source_center_y + (
-                -48 if source_center_y > zone_center_y else 48
-            )
-        else:
-            center_y = zone_center_y
+        center_y = (
+            float(configured_center["y"])
+            if isinstance(configured_center, dict)
+            and configured_center.get("y") is not None
+            else layout_center_y
+        )
         center_y = min(
             float(bounds["right_bottom_y"]) - 8,
             max(float(bounds["left_top_y"]) + 8, center_y),
         )
+        allow_natural_clearing = bool(
+            sketch.strategy_preferences.get(
+                "allow_natural_obstacle_clearing",
+                False,
+            )
+        )
+        blocking_context = context
+        if allow_natural_clearing:
+            blocking_context = {
+                **context,
+                "blockers": [
+                    value
+                    for value in context.get("blockers", [])
+                    if str(value.get("type", ""))
+                    not in {"tree", "simple-entity"}
+                ],
+            }
         blocked_world = (
-            _site_blocked_tiles(context)
+            _site_blocked_tiles(blocking_context)
             | _site_transport_discharge_tiles(context)
             | _site_water_tiles(context)
         )
 
-        def fixed_layout_tiles(candidate_y: float) -> set[tuple[int, int]]:
+        def fixed_layout_tiles(
+            candidate_x: float,
+            candidate_y: float,
+        ) -> set[tuple[int, int]]:
             fixed: set[tuple[int, int]] = set()
-            candidate_x = math.floor(anchor_x) + 0.5
+            candidate_x = math.floor(candidate_x) + 0.5
             candidate_common_input_x = candidate_x + common_input_offset
             output_inserter_offset = 1 if even_furnace else 2
             output_belt_offset = output_inserter_offset + 1
-            for row_index, output_item in enumerate(ordered_outputs):
-                row_center_y = candidate_y + row_index * row_spacing
+            for output_item in ordered_outputs:
+                row_center_y = candidate_y + row_offsets[output_item]
                 input_y = row_center_y - 3
                 coal_y = input_y - 1
                 output_y = row_center_y + output_belt_offset
@@ -7055,10 +7241,14 @@ class SmeltingCapabilityPlanner:
                     fixed.add(_position_tile(lane.offset(-1, -2)))
                     fixed.add(_position_tile(lane.offset(0, output_inserter_offset)))
                 for tile_x in range(
-                    math.floor(candidate_x - 4),
+                    math.floor(candidate_x),
                     math.floor(candidate_common_input_x) + 1,
                 ):
                     fixed.add((tile_x, math.floor(input_y)))
+                for tile_x in range(
+                    math.floor(candidate_x) - 1,
+                    math.floor(candidate_common_input_x) + 1,
+                ):
                     fixed.add((tile_x, math.floor(coal_y)))
                 fixed.update(
                     (
@@ -7076,24 +7266,31 @@ class SmeltingCapabilityPlanner:
                     collector_offsets,
                     strict=True,
                 ):
-                    for tile_x in range(
-                        math.floor(candidate_x + lanes[0]),
-                        math.floor(candidate_x + collector_offset) + 1,
-                    ):
-                        fixed.add((tile_x, math.floor(output_y)))
+                    if not compact_direct_outputs:
+                        for tile_x in range(
+                            math.floor(candidate_x + lanes[0]),
+                            math.floor(candidate_x + collector_offset) + 1,
+                        ):
+                            fixed.add((tile_x, math.floor(output_y)))
                 for collector_offset in collector_offsets:
                     collector_x = candidate_x + collector_offset
-                    collector = Position(collector_x, output_y)
-                    chest = collector.offset(0, 2)
-                    fixed.add(_position_tile(collector.offset(0, 1)))
+                    if compact_direct_outputs:
+                        chest = Position(
+                            collector_x,
+                            row_center_y + output_belt_offset,
+                        )
+                    else:
+                        collector = Position(collector_x, output_y)
+                        chest = collector.offset(0, 2)
+                        fixed.add(_position_tile(collector.offset(0, 1)))
                     fixed.add(_position_tile(chest))
                     fixed.update(
                         _position_tile(chest.offset(0, distance))
                         for distance in range(1, 7)
                     )
             candidate_coal_ys = [
-                math.floor(candidate_y + row_index * row_spacing - 4)
-                for row_index in range(len(ordered_outputs))
+                math.floor(candidate_y + row_offsets[output_item] - 4)
+                for output_item in ordered_outputs
             ]
             candidate_coal_trunk_x = candidate_common_input_x + 2
             fixed.update(
@@ -7109,8 +7306,9 @@ class SmeltingCapabilityPlanner:
             )
             return fixed
 
-        layout_height = (len(ordered_outputs) - 1) * row_spacing
+        layout_height = row_offsets[ordered_outputs[-1]]
         preferred_row_y = math.floor(center_y - layout_height / 2) + 0.5
+        anchor_x = None
         row_y = None
         minimum_row_y = math.floor(float(bounds["left_top_y"]) + 4) + 0.5
         maximum_row_y = (
@@ -7144,28 +7342,136 @@ class SmeltingCapabilityPlanner:
                 8,
             )
         )
-        for candidate_y in sorted(
-            candidate_rows,
-            key=lambda value: (
-                abs(value - preferred_row_y),
-                value,
+        minimum_anchor_x = (
+            float(bounds["left_top_x"]) + layout_edge_margin
+        )
+        maximum_anchor_x = (
+            float(bounds["right_bottom_x"])
+            - right_extent
+            - layout_edge_margin
+        )
+        candidate_anchor_xs = {
+            math.floor(preferred_anchor_x + offset) + 0.5
+            for offset in (
+                0,
+                -8,
+                8,
+                -16,
+                16,
+                -24,
+                24,
+                -32,
+                32,
+                -48,
+                48,
+                -64,
+                64,
+            )
+        }
+        candidate_anchor_xs.update(
+            math.floor(minimum_anchor_x + offset) + 0.5
+            for offset in range(
+                0,
+                max(
+                    0,
+                    math.floor(
+                        maximum_anchor_x - minimum_anchor_x
+                    ),
+                )
+                + 1,
+                16,
+            )
+        )
+        output_by_input = {
+            input_item: output_item
+            for output_item, input_item in row_inputs.items()
+        }
+        def candidate_transport_score(
+            candidate_x: float,
+            candidate_y: float,
+        ) -> float:
+            targets = {
+                input_item: Position(
+                    candidate_x + common_input_offset,
+                    candidate_y
+                    + row_offsets[output_item]
+                    - 3,
+                )
+                for input_item, output_item in output_by_input.items()
+            }
+            targets["coal"] = Position(
+                candidate_x + common_input_offset + 2,
+                candidate_y - 4,
+            )
+            score = 0.0
+            direction_vectors = {
+                Direction.NORTH: (0, -1),
+                Direction.EAST: (1, 0),
+                Direction.SOUTH: (0, 1),
+                Direction.WEST: (-1, 0),
+            }
+            for endpoint in relevant_endpoints:
+                target = targets.get(endpoint.item)
+                if target is None:
+                    continue
+                source = (
+                    endpoint.egress_belt_position
+                    if endpoint.egress_belt_position is not None
+                    else endpoint.position
+                )
+                score += abs(source.x - target.x) + abs(
+                    source.y - target.y
+                )
+                egress_direction = (
+                    endpoint.egress_direction
+                    if endpoint.egress_direction is not None
+                    else endpoint.direction
+                )
+                vector = direction_vectors.get(egress_direction)
+                if vector is not None:
+                    outward_progress = (
+                        (target.x - source.x) * vector[0]
+                        + (target.y - source.y) * vector[1]
+                    )
+                    if outward_progress < 0:
+                        score += abs(outward_progress) * 2
+            return score
+
+        rejected = set(rejected_layout_anchors)
+        layout_candidates = sorted(
+            (
+                (
+                    candidate_transport_score(candidate_x, candidate_y),
+                    abs(candidate_x - preferred_anchor_x),
+                    abs(candidate_y - preferred_row_y),
+                    candidate_x,
+                    candidate_y,
+                )
+                for candidate_x in candidate_anchor_xs
+                if minimum_anchor_x <= candidate_x <= maximum_anchor_x
+                for candidate_y in candidate_rows
+                if candidate_y - 4 >= float(bounds["left_top_y"])
+                and candidate_y + layout_height + 8
+                <= float(bounds["right_bottom_y"])
+                and (candidate_x, candidate_y) not in rejected
+                and fixed_layout_tiles(
+                    candidate_x,
+                    candidate_y,
+                ).isdisjoint(blocked_world)
             ),
-        ):
-            if any(
-                abs(candidate_y - rejected_y) <= layout_height + 4
-                for rejected_y in rejected_layout_rows
-            ):
-                continue
-            if candidate_y - 4 < float(
-                bounds["left_top_y"]
-            ) or candidate_y + layout_height + 8 > float(bounds["right_bottom_y"]):
-                continue
-            if fixed_layout_tiles(candidate_y).isdisjoint(blocked_world):
-                row_y = candidate_y
-                break
-        if row_y is None:
+        )
+        if layout_candidates:
+            _, _, _, anchor_x, row_y = layout_candidates[0]
+        if anchor_x is None or row_y is None:
+            search_suffix = (
+                f"; layout-search="
+                f"{json.dumps(layout_search_stats, sort_keys=True)}"
+                if rejected_layout_anchors
+                else ""
+            )
             raise MissionStrategyRequired(
                 "no collision-free compact smelting row is available"
+                f"{search_suffix}"
             )
 
         actions: list[PlanAction] = []
@@ -7174,6 +7480,7 @@ class SmeltingCapabilityPlanner:
         occupied: set[tuple[int, int]] = set()
         belt_tiles: set[tuple[int, int]] = set()
         belt_items: dict[tuple[int, int], str] = {}
+        belt_directions: dict[tuple[int, int], int] = {}
         egress_tiles: set[tuple[int, int]] = set()
         protected_endpoint_egress: set[tuple[int, int]] = set()
         input_runway_items: dict[tuple[int, int], str] = {}
@@ -7310,6 +7617,7 @@ class SmeltingCapabilityPlanner:
             if entity in {"transport-belt", "underground-belt"}:
                 belt_tiles.add(tile)
                 belt_items[tile] = belt_item
+                belt_directions[tile] = direction
                 if belt_to_ground_type:
                     underground_types[tile] = belt_to_ground_type
             else:
@@ -7322,8 +7630,8 @@ class SmeltingCapabilityPlanner:
         output_inserter_offset = 1 if even_furnace else 2
         output_belt_offset = output_inserter_offset + 1
         row_centers = {
-            output_item: row_y + row_index * row_spacing
-            for row_index, output_item in enumerate(ordered_outputs)
+            output_item: row_y + row_offsets[output_item]
+            for output_item in ordered_outputs
         }
         coal_row_belt_actions: dict[str, str] = {}
 
@@ -7335,7 +7643,7 @@ class SmeltingCapabilityPlanner:
             output_y = row_center_y + output_belt_offset
             lane_groups = output_lane_offsets[output_item]
             collector_offsets = output_collector_offsets[output_item]
-            row_starts[output_item] = Position(base_x - 4, input_y)
+            row_starts[output_item] = Position(base_x, input_y)
             input_belts: dict[int, str] = {}
             for tile_x in range(
                 math.floor(row_starts[output_item].x),
@@ -7350,7 +7658,7 @@ class SmeltingCapabilityPlanner:
                 )
             coal_belts: dict[int, str] = {}
             for tile_x in range(
-                math.floor(row_starts[output_item].x),
+                math.floor(row_starts[output_item].x) - 1,
                 math.floor(common_input_x) + 1,
             ):
                 coal_belts[tile_x] = add_build(
@@ -7363,26 +7671,28 @@ class SmeltingCapabilityPlanner:
             coal_row_belt_actions[output_item] = coal_belts[math.floor(common_input_x)]
 
             output_belts: dict[int, str] = {}
-            for lanes, collector_offset in zip(
-                lane_groups,
-                collector_offsets,
-                strict=True,
-            ):
-                for tile_x in range(
-                    math.floor(base_x + lanes[0]),
-                    math.floor(base_x + collector_offset) + 1,
+            if not compact_direct_outputs:
+                for lanes, collector_offset in zip(
+                    lane_groups,
+                    collector_offsets,
+                    strict=True,
                 ):
-                    output_belts[tile_x] = add_build(
-                        "transport-belt",
-                        Position(tile_x + 0.5, output_y),
-                        Direction.EAST,
-                        f"output-belt:{output_item}",
-                        f"smelting-output-{output_item}",
-                    )
+                    for tile_x in range(
+                        math.floor(base_x + lanes[0]),
+                        math.floor(base_x + collector_offset) + 1,
+                    ):
+                        output_belts[tile_x] = add_build(
+                            "transport-belt",
+                            Position(tile_x + 0.5, output_y),
+                            Direction.EAST,
+                            f"output-belt:{output_item}",
+                            f"smelting-output-{output_item}",
+                        )
 
             lane_offsets = tuple(
                 offset for group in lane_groups for offset in group
             )
+            direct_output_inserters: list[str] = []
             for index, lane_offset in enumerate(lane_offsets):
                 lane = Position(
                     base_x + lane_offset,
@@ -7417,32 +7727,47 @@ class SmeltingCapabilityPlanner:
                     block_id,
                     depends_on=(furnace, fuel_belt),
                 )
-                output_belt = output_belts[math.floor(lane.x)]
-                add_build(
-                    "inserter",
-                    lane.offset(0, output_inserter_offset),
-                    Direction.NORTH,
-                    f"output:{output_item}",
-                    block_id,
-                    depends_on=(furnace, output_belt),
+                output_dependencies = [furnace]
+                if not compact_direct_outputs:
+                    output_dependencies.append(
+                        output_belts[math.floor(lane.x)]
+                    )
+                direct_output_inserters.append(
+                    add_build(
+                        "inserter",
+                        lane.offset(0, output_inserter_offset),
+                        Direction.NORTH,
+                        f"output:{output_item}",
+                        block_id,
+                        depends_on=tuple(output_dependencies),
+                    )
                 )
 
             for collector_index, collector_offset in enumerate(collector_offsets):
                 collector_x = base_x + collector_offset
                 per_chest_rate = output_contract_rates[output_item][collector_index]
                 block_id = f"smelting-{output_item}-buffer-{collector_index + 1:02d}"
-                collector_inserter = add_build(
-                    collector_inserter_name,
-                    Position(collector_x, output_y + 1),
-                    Direction.NORTH,
-                    f"collect:{output_item}",
-                    block_id,
-                    depends_on=(output_belts[math.floor(collector_x)],),
-                )
-                output_chest_position = Position(
-                    collector_x,
-                    output_y + 2,
-                )
+                if compact_direct_outputs:
+                    collector_inserter = direct_output_inserters[
+                        collector_index
+                    ]
+                    output_chest_position = Position(
+                        collector_x,
+                        row_center_y + output_belt_offset,
+                    )
+                else:
+                    collector_inserter = add_build(
+                        collector_inserter_name,
+                        Position(collector_x, output_y + 1),
+                        Direction.NORTH,
+                        f"collect:{output_item}",
+                        block_id,
+                        depends_on=(output_belts[math.floor(collector_x)],),
+                    )
+                    output_chest_position = Position(
+                        collector_x,
+                        output_y + 2,
+                    )
                 output_chest = add_build(
                     chest_name,
                     output_chest_position,
@@ -7934,6 +8259,7 @@ class SmeltingCapabilityPlanner:
                 ),
             ):
                 selected_route = None
+                route_diagnostics: list[str] = []
                 foreign_belt_halo = {
                     neighbor
                     for tile, belt_item in belt_items.items()
@@ -7944,6 +8270,22 @@ class SmeltingCapabilityPlanner:
                         (tile[0] - 1, tile[1]),
                         (tile[0], tile[1] + 1),
                         (tile[0], tile[1] - 1),
+                    )
+                }
+                foreign_belt_discharge = {
+                    (tile[0] + vector[0], tile[1] + vector[1])
+                    for tile, belt_item in belt_items.items()
+                    if belt_item != belt_material
+                    for vector in (
+                        {
+                            Direction.NORTH: (0, -1),
+                            Direction.EAST: (1, 0),
+                            Direction.SOUTH: (0, 1),
+                            Direction.WEST: (-1, 0),
+                        }.get(
+                            belt_directions.get(tile, -1),
+                            (0, 0),
+                        ),
                     )
                 }
                 generic_source_specs = (
@@ -8002,7 +8344,7 @@ class SmeltingCapabilityPlanner:
                             blocked_world
                             | occupied
                             | belt_tiles
-                            | foreign_belt_halo
+                            | foreign_belt_discharge
                             | foreign_input_runways
                             | egress_tiles
                         )
@@ -8011,7 +8353,7 @@ class SmeltingCapabilityPlanner:
                             blocked_world
                             | occupied
                             | belt_tiles
-                            | foreign_belt_halo
+                            | foreign_belt_discharge
                             | foreign_input_runways
                             | egress_tiles
                         )
@@ -8027,11 +8369,60 @@ class SmeltingCapabilityPlanner:
                         ),
                     )
                     for merge_target in candidates:
+                        merge_tile = _position_tile(merge_target)
+                        safe_ingress_tiles: set[tuple[int, int]] = set()
+                        for ingress_tile in (
+                            (merge_tile[0] + 1, merge_tile[1]),
+                            (merge_tile[0], merge_tile[1] + 1),
+                            (merge_tile[0], merge_tile[1] - 1),
+                            (merge_tile[0] - 1, merge_tile[1]),
+                        ):
+                            if ingress_tile in (
+                                blocked_world
+                                | occupied
+                                | belt_tiles
+                                | foreign_input_runways
+                                | egress_tiles
+                                | (
+                                    all_endpoint_escapes
+                                    - endpoint_escape_tiles[endpoint.id]
+                                )
+                                | {_position_tile(inserter_position)}
+                            ):
+                                continue
+                            receives_foreign_discharge = any(
+                                belt_items.get(source_tile, belt_material)
+                                != belt_material
+                                and (
+                                    source_tile[0] + vector[0],
+                                    source_tile[1] + vector[1],
+                                )
+                                == ingress_tile
+                                for source_tile in (
+                                    (ingress_tile[0] + 1, ingress_tile[1]),
+                                    (ingress_tile[0] - 1, ingress_tile[1]),
+                                    (ingress_tile[0], ingress_tile[1] + 1),
+                                    (ingress_tile[0], ingress_tile[1] - 1),
+                                )
+                                for vector in (
+                                    {
+                                        Direction.NORTH: (0, -1),
+                                        Direction.EAST: (1, 0),
+                                        Direction.SOUTH: (0, 1),
+                                        Direction.WEST: (-1, 0),
+                                    }.get(
+                                        belt_directions.get(source_tile, -1),
+                                        (0, 0),
+                                    ),
+                                )
+                            )
+                            if not receives_foreign_discharge:
+                                safe_ingress_tiles.add(ingress_tile)
                         route_blocked = (
                             blocked_world
                             | occupied
                             | belt_tiles
-                            | foreign_belt_halo
+                            | foreign_belt_discharge
                             | foreign_input_runways
                             | egress_tiles
                             | (
@@ -8039,23 +8430,23 @@ class SmeltingCapabilityPlanner:
                                 - endpoint_escape_tiles[endpoint.id]
                             )
                             | {_position_tile(inserter_position)}
-                        ) - {_position_tile(merge_target)}
+                        ) - {merge_tile} - safe_ingress_tiles
                         route_limit = _maximum_route_tiles(
                             start,
                             merge_target,
                         )
-                        candidate_path = (
-                            _bounded_outside_corridor_path(
-                                start,
-                                merge_target,
-                                route_blocked,
-                                route_limit,
-                            )
-                            if item == "coal" and len(network_targets) == 1
-                            else []
+                        candidate_path = _bounded_path(
+                            start,
+                            merge_target,
+                            route_blocked,
+                            route_limit,
                         )
-                        if not candidate_path:
-                            candidate_path = _bounded_path(
+                        if (
+                            not candidate_path
+                            and item == "coal"
+                            and len(network_targets) == 1
+                        ):
+                            candidate_path = _bounded_outside_corridor_path(
                                 start,
                                 merge_target,
                                 route_blocked,
@@ -8127,6 +8518,100 @@ class SmeltingCapabilityPlanner:
                                 merge_target,
                             )
                             break
+                        if len(route_diagnostics) < 4:
+                            unrestricted = _bounded_path(
+                                start,
+                                merge_target,
+                                set(),
+                                route_limit,
+                            )
+                            unrestricted_tiles = {
+                                _position_tile(position)
+                                for position in unrestricted
+                            }
+                            blocker_groups = {
+                                "world": blocked_world,
+                                "machines": occupied,
+                                "belts": belt_tiles,
+                                "foreign-belt-halo": foreign_belt_halo,
+                                "foreign-belt-discharge": (
+                                    foreign_belt_discharge
+                                ),
+                                "foreign-runways": foreign_input_runways,
+                                "output-egress": egress_tiles,
+                                "other-endpoint-egress": (
+                                    all_endpoint_escapes
+                                    - endpoint_escape_tiles[endpoint.id]
+                                ),
+                                "source-inserter": {
+                                    _position_tile(inserter_position)
+                                },
+                            }
+                            goal_tile = _position_tile(merge_target)
+                            goal_neighbors = (
+                                (goal_tile[0] + 1, goal_tile[1]),
+                                (goal_tile[0], goal_tile[1] + 1),
+                                (goal_tile[0], goal_tile[1] - 1),
+                                (goal_tile[0] - 1, goal_tile[1]),
+                            )
+                            start_tile = _position_tile(start)
+                            start_neighbors = (
+                                (start_tile[0] + 1, start_tile[1]),
+                                (start_tile[0], start_tile[1] + 1),
+                                (start_tile[0], start_tile[1] - 1),
+                                (start_tile[0] - 1, start_tile[1]),
+                            )
+                            extended_route = _bounded_path(
+                                start,
+                                merge_target,
+                                route_blocked,
+                                route_limit + 64,
+                            )
+                            route_diagnostics.append(
+                                f"{_position_tile(start)}->"
+                                f"{_position_tile(merge_target)} "
+                                f"limit={route_limit} direct-blockers="
+                                + ",".join(
+                                    name
+                                    for name, tiles in blocker_groups.items()
+                                    if unrestricted_tiles & tiles
+                                )
+                                + " goal-neighbors="
+                                + ",".join(
+                                    f"{neighbor}:"
+                                    + "/".join(
+                                        name
+                                        for name, tiles in blocker_groups.items()
+                                        if neighbor in tiles
+                                    )
+                                    for neighbor in goal_neighbors
+                                )
+                                + " start-neighbors="
+                                + ",".join(
+                                    f"{neighbor}:"
+                                    + "/".join(
+                                        name
+                                        for name, tiles in blocker_groups.items()
+                                        if neighbor in tiles
+                                    )
+                                    for neighbor in start_neighbors
+                                )
+                                + " safe-ingress="
+                                + repr(sorted(safe_ingress_tiles))
+                                + " repairs="
+                                + ",".join(
+                                    name
+                                    for name, tiles in blocker_groups.items()
+                                    if _bounded_path(
+                                        start,
+                                        merge_target,
+                                        route_blocked - tiles,
+                                        route_limit,
+                                    )
+                                )
+                                + " extended-length="
+                                + str(len(extended_route))
+                            )
                     if selected_route is not None:
                         break
                 if not source_choices:
@@ -8140,7 +8625,8 @@ class SmeltingCapabilityPlanner:
                         f"to {_position_tile(target)}; collector="
                         f"{collector_active}:{collector_note}; "
                         f"network_tiles={len(network_targets)}; "
-                        f"source_choices={len(source_choices)}"
+                        f"source_choices={len(source_choices)}; "
+                        f"diagnostics={' | '.join(route_diagnostics)}"
                     )
                 inserter_position, direction, route_steps, merge_target = selected_route
                 suffix_ticks = _belt_route_suffix_ticks(
@@ -8201,16 +8687,6 @@ class SmeltingCapabilityPlanner:
                 used_inputs.append(endpoint)
 
         try:
-            route_inputs(
-                "coal",
-                coal_route_endpoints,
-                Position(
-                    coal_trunk_x,
-                    coal_trunk_ys[0] + 0.5,
-                ),
-                "coal",
-                source_inserter=coal_source_inserter,
-            )
             for output_item in ordered_outputs:
                 item = row_inputs[output_item]
                 needed_rate = requirements[item]
@@ -8252,17 +8728,104 @@ class SmeltingCapabilityPlanner:
                     item,
                     source_inserter=ore_source_inserter,
                 )
+            route_inputs(
+                "coal",
+                coal_route_endpoints,
+                Position(
+                    coal_trunk_x,
+                    coal_trunk_ys[0] + 0.5,
+                ),
+                "coal",
+                source_inserter=coal_source_inserter,
+            )
         except MissionStrategyRequired as exc:
-            if "no crossing-free" in str(exc) and len(rejected_layout_rows) < 8:
+            layout_search_stats["route_failures"] = (
+                int(layout_search_stats["route_failures"]) + 1
+            )
+            if (
+                "no crossing-free" in str(exc)
+                and len(rejected_layout_anchors) < 255
+            ):
                 return self._plan(
                     sketch,
                     capabilities,
-                    rejected_layout_rows=(
-                        *rejected_layout_rows,
-                        row_y,
+                    rejected_layout_anchors=(
+                        *rejected_layout_anchors,
+                        (anchor_x, row_y),
                     ),
+                    layout_search_stats=layout_search_stats,
                 )
+            if "no crossing-free" in str(exc):
+                raise MissionStrategyRequired(
+                    f"{exc}; layout-search="
+                    f"{json.dumps(layout_search_stats, sort_keys=True)}"
+                ) from None
             raise
+
+        layout_search_stats["routable_candidates"] = (
+            int(layout_search_stats["routable_candidates"]) + 1
+        )
+        best_belt_count = layout_search_stats["best_belt_count"]
+        if (
+            best_belt_count is None
+            or required["transport-belt"] < int(best_belt_count)
+        ):
+            belt_breakdown = Counter(
+                str(action.payload.get("block_id", "unassigned"))
+                for action in actions
+                if action.type == "build"
+                and action.payload.get("entity") == "transport-belt"
+            )
+            layout_search_stats["best_belt_count"] = required[
+                "transport-belt"
+            ]
+            layout_search_stats["best_anchor"] = {
+                "x": anchor_x,
+                "y": row_y,
+            }
+            layout_search_stats["best_belt_breakdown"] = dict(
+                sorted(belt_breakdown.items())
+            )
+
+        transport_belt_budget_total = int(
+            math.floor(
+                self.mission.envelope.material_budget.get(
+                    "transport-belt",
+                    0,
+                )
+                * (1 + self.mission.envelope.tolerance)
+                + 1e-6
+            )
+        )
+        transport_belt_budget = transport_belt_budget_total - int(
+            self.mission.consumed_materials.get(
+                "transport-belt",
+                0,
+            )
+        )
+        if (
+            transport_belt_budget_total > 0
+            and required["transport-belt"] > transport_belt_budget
+        ):
+            layout_search_stats["over_budget_candidates"] = (
+                int(layout_search_stats["over_budget_candidates"]) + 1
+            )
+            if len(rejected_layout_anchors) < 255:
+                return self._plan(
+                    sketch,
+                    capabilities,
+                    rejected_layout_anchors=(
+                        *rejected_layout_anchors,
+                        (anchor_x, row_y),
+                    ),
+                    layout_search_stats=layout_search_stats,
+                )
+            raise MissionStrategyRequired(
+                "no compact smelting candidate fits the approved "
+                f"transport-belt budget of {transport_belt_budget}; "
+                f"layout-search="
+                f"{json.dumps(layout_search_stats, sort_keys=True)}"
+            )
 
         pole_spec = self.catalog.entities.get(pole_name)
         wire_distance = (
@@ -8366,9 +8929,23 @@ class SmeltingCapabilityPlanner:
                 if selected is not None:
                     break
             if selected is None:
+                layout_search_stats["power_route_failures"] = (
+                    int(layout_search_stats["power_route_failures"]) + 1
+                )
+                if len(rejected_layout_anchors) < 255:
+                    return self._plan(
+                        sketch,
+                        capabilities,
+                        rejected_layout_anchors=(
+                            *rejected_layout_anchors,
+                            (anchor_x, row_y),
+                        ),
+                        layout_search_stats=layout_search_stats,
+                    )
                 raise MissionStrategyRequired(
                     "could not route a connected smelting power pole to "
-                    f"{target.x:g},{target.y:g}"
+                    f"{target.x:g},{target.y:g}; layout-search="
+                    f"{json.dumps(layout_search_stats, sort_keys=True)}"
                 )
             points, previous_action = selected
             for point in points:
@@ -8455,7 +9032,31 @@ class SmeltingCapabilityPlanner:
             ),
             "area_tiles": _area_for_previews(previews),
             "layout_row_y": row_y,
-            "layout_retry_count": len(rejected_layout_rows),
+            "layout_anchor_x": anchor_x,
+            "layout_retry_count": len(rejected_layout_anchors),
+            "planning_bounds": {
+                key: float(bounds[key])
+                for key in (
+                    "left_top_x",
+                    "left_top_y",
+                    "right_bottom_x",
+                    "right_bottom_y",
+                )
+            },
+            "planning_center": {
+                "x": (
+                    float(configured_center["x"])
+                    if isinstance(configured_center, dict)
+                    and configured_center.get("x") is not None
+                    else (
+                        float(bounds["left_top_x"])
+                        + float(bounds["right_bottom_x"])
+                    )
+                    / 2
+                ),
+                "y": center_y,
+            },
+            "natural_obstacle_clearing": allow_natural_clearing,
             "input_transit_ticks": longest_input_transit_ticks,
             "internal_distribution_ticks": internal_distribution_ticks,
         }

@@ -446,6 +446,21 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(step["max_actions"], 32)
         self.assertNotIn("idempotency_key", step)
 
+        bridge.bootstrap_step(
+            1,
+            "nauvis",
+            "player",
+            finalize=True,
+            bootstrap_id="bootstrap-1",
+            mission_id="mission-1",
+            envelope_hash="envelope-1",
+        )
+        finalize = json.loads(rcon.commands[-1].removeprefix("/fcbridge "))
+        self.assertTrue(finalize["finalize"])
+        self.assertEqual(finalize["bootstrap_id"], "bootstrap-1")
+        self.assertEqual(finalize["mission_id"], "mission-1")
+        self.assertEqual(finalize["envelope_hash"], "envelope-1")
+
         bridge.bootstrap_cancel(
             1,
             "nauvis",

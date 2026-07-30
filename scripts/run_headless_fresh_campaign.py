@@ -2,46 +2,106 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import os
+import shutil
 import sys
 import time
+import uuid
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+# ruff: noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from factorio_companion.bridge import FactorioBridge
+from factorio_companion.copilot_models import (
+    MissionStage,
+    MissionState,
+    PlanRevision,
+    PlanSketch,
+)
+from factorio_companion.fresh_bootstrap import (
+    BOOTSTRAP_RADIUS,
+    DEFAULT_DEPOT_STOCK,
+    BootstrapSite,
+    bootstrap_mission,
+    bootstrap_worker_supply_targets,
+    compile_power_direction_repair,
+    compile_power_fuel_buffer,
+    compile_power_layout,
+    inventory_preparation_plan,
+    power_plan_has_fuel_buffer,
+    select_bootstrap_site,
+    starter_plan,
+    survey_plan,
+    survey_requirements_met,
+    survey_sector_centers,
+    temporary_furnace_positions,
+)
+from factorio_companion.geometry_templates import (
+    GeometryTemplateRegistry,
+)
+from factorio_companion.mission_engine import (
+    MiningCapabilityPlanner,
+    SmeltingCapabilityPlanner,
+)
+from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
+from factorio_companion.mission_planner import TechnologyGraph
+from factorio_companion.procedural_planner import PrototypeCatalog
 from factorio_companion.state_store import CompanionStateStore
+from factorio_companion.tasks import StepType, TaskStatus
 from scripts.run_headless_60spm import (
+    FIXTURES,
     FRESH_TEST_MARKER_MOD,
     HeadlessScenario,
+    PRODUCTION_MOD,
+    TEST_HELPER_MOD,
 )
 from scripts.run_headless_legacy_campaign import open_factorio_client
 
 
 GAME_PORT = 34197
-STARTING_INVENTORY = {
-    "burner-mining-drill": 1,
-    "firearm-magazine": 10,
-    "iron-plate": 8,
-    "pistol": 1,
-    "stone-furnace": 1,
-    "wood": 1,
+PHASES = ("survey", "starter", "power", "plates")
+CHECKPOINT_PHASES = (
+    "survey",
+    "starter",
+    "power",
+    "research",
+    "supply",
+    "fuel",
+    "prime",
+    "mining",
+    "smelting-stock",
+    "plates",
+)
+STARTER_TRIGGER_TECHNOLOGIES = ("electronics", "steam-power")
+MISSION_RESEARCH_TECHNOLOGIES = (
+    "automation",
+    "electric-mining-drill",
+)
+MINING_RATES = {
+    "iron-ore": 60.0,
+    "copper-ore": 30.0,
+    "coal": 30.0,
+    "stone": 15.0,
 }
-STARTING_RESOURCES = {
-    "coal",
-    "copper-ore",
-    "iron-ore",
-    "stone",
+PLATE_RATES = {
+    "iron-plate": 60.0,
+    "copper-plate": 30.0,
 }
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Create and certify an unmodified Base 2.0 fresh-world "
-            "Factorio Companion bootstrap."
+            "Bootstrap powered plates from the live Freeplay inventory on "
+            "a unique, unprepared Base 2.0.77 world."
         )
     )
     parser.add_argument(
@@ -53,38 +113,102 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--artifact-dir",
         type=Path,
-        default=Path("artifacts/headless-fresh-campaign"),
+        help=(
+            "Parent directory for a unique run. Defaults to "
+            "artifacts/headless-fresh-campaign."
+        ),
+    )
+    parser.add_argument(
+        "--resume",
+        type=Path,
+        help="Explicitly resume an existing run artifact directory.",
+    )
+    parser.add_argument(
+        "--stop-after",
+        choices=PHASES,
+        default="plates",
+    )
+    parser.add_argument(
+        "--planner-workers",
+        type=int,
+        default=min(4, max(1, (os.cpu_count() or 2) - 1)),
+    )
+    parser.add_argument(
+        "--joined-audit",
+        action="store_true",
+        help="Wait for the mission owner and transfer the real player inventory.",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=900,
+        help="Per-plan wall-clock timeout.",
     )
     parser.add_argument(
         "--speed",
         type=int,
         choices=(1, 4, 10, 64),
-        default=4,
+        default=64,
     )
     parser.add_argument("--watch", action="store_true")
     parser.add_argument("--open-client", action="store_true")
     parser.add_argument("--keep-container", action="store_true")
     parser.add_argument(
-        "--default-map-settings",
+        "--skip-restarts",
         action="store_true",
-        help=(
-            "Use Factorio's default map generation, including normal enemy "
-            "bases, instead of the enemy-free fresh-world CI preset."
-        ),
+        help="Skip the service reconnect and save-reload recovery exercises.",
     )
-    return parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.resume is not None and args.artifact_dir is not None:
+        parser.error("--resume and --artifact-dir are mutually exclusive")
+    if args.planner_workers < 1 or args.planner_workers > 4:
+        parser.error("--planner-workers must be between 1 and 4")
+    if args.joined_audit:
+        args.watch = True
+    return args
 
 
-def fresh_scenario(args: argparse.Namespace) -> HeadlessScenario:
-    artifact_dir = args.artifact_dir
-    if not artifact_dir.is_absolute():
-        artifact_dir = ROOT / artifact_dir
-    watch = bool(args.watch or args.open_client)
+def run_id() -> str:
+    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    return f"{timestamp}-{uuid.uuid4().hex[:8]}"
+
+
+def resolve_artifact_dir(
+    args: argparse.Namespace,
+) -> tuple[Path, str, bool]:
+    if args.resume is not None:
+        path = args.resume
+        if not path.is_absolute():
+            path = ROOT / path
+        path = path.resolve()
+        progress = read_json(path / "progress.json")
+        if not path.is_dir() or not progress:
+            raise RuntimeError(
+                "--resume must name a prior run containing progress.json"
+            )
+        return path, str(progress["run_id"]), True
+    identifier = run_id()
+    parent = args.artifact_dir or Path(
+        "artifacts/headless-fresh-campaign"
+    )
+    if not parent.is_absolute():
+        parent = ROOT / parent
+    return (parent / identifier).resolve(), identifier, False
+
+
+def fresh_scenario(
+    args: argparse.Namespace,
+    artifact_dir: Path | None = None,
+    identifier: str = "",
+) -> HeadlessScenario:
+    if artifact_dir is None:
+        artifact_dir, identifier, _ = resolve_artifact_dir(args)
+    watch = bool(args.watch or args.open_client or args.joined_audit)
     return HeadlessScenario(
         args.image,
         args.rcon_port,
-        artifact_dir.resolve(),
-        args.keep_container,
+        artifact_dir,
+        args.keep_container or watch,
         game_port=GAME_PORT if watch else None,
         mod_list_name="mod-list-fresh-base.json",
         server_settings_name=(
@@ -92,35 +216,55 @@ def fresh_scenario(args: argparse.Namespace) -> HeadlessScenario:
             if watch
             else "server-settings.json"
         ),
-        container_label="fresh-campaign",
+        container_label=f"fresh-{identifier or 'campaign'}",
         extra_mods=(FRESH_TEST_MARKER_MOD,),
-        map_gen_settings_name=(
-            ""
-            if getattr(args, "default_map_settings", False)
-            else "map-gen-settings-fresh.json"
-        ),
+        map_gen_settings_name="map-gen-settings-fresh.json",
         map_gen_seed=args.seed,
     )
+
+
+def refresh_resume_mods(scenario: HeadlessScenario) -> None:
+    scenario.mods.mkdir(parents=True, exist_ok=True)
+    for source in (
+        PRODUCTION_MOD,
+        TEST_HELPER_MOD,
+        *scenario.extra_mods,
+    ):
+        shutil.copytree(
+            source,
+            scenario.mods / source.name,
+            dirs_exist_ok=True,
+        )
+    shutil.copy2(
+        FIXTURES / scenario.mod_list_name,
+        scenario.mods / "mod-list.json",
+    )
+
+
+def resume_working_copy(
+    scenario: HeadlessScenario,
+    checkpoint_save: Path,
+    identifier: str,
+) -> Path:
+    working = scenario.saves / (
+        f"{identifier}-resume-{uuid.uuid4().hex[:8]}.zip"
+    )
+    shutil.copy2(checkpoint_save, working)
+    return working
 
 
 def assert_pristine_world(
     scenario: HeadlessScenario,
     bridge: FactorioBridge,
     seed: int,
-    *,
-    enemy_bases_expected: bool = False,
 ) -> dict[str, Any]:
     profile = bridge.world_profile("nauvis", "player")
     if profile.seed != seed:
         raise AssertionError(
             f"fresh-world seed mismatch: expected {seed}, got {profile.seed}"
         )
-    if profile.enemy_bases_enabled != enemy_bases_expected:
-        raise AssertionError(
-            "fresh-world enemy-base setting does not match the requested "
-            f"default-map mode: expected {enemy_bases_expected}, "
-            f"got {profile.enemy_bases_enabled}"
-        )
+    if profile.enemy_bases_enabled:
+        raise AssertionError("fresh bootstrap world has enemy bases enabled")
     active_mods = set(profile.active_mods)
     required_mods = {
         "base",
@@ -139,7 +283,6 @@ def assert_pristine_world(
             "fresh Base-only run loaded expansion mods: "
             f"{sorted(active_mods.intersection(forbidden_mods))}"
         )
-
     helper_status = scenario.remote(
         "factorio_companion_test_helper",
         "fresh_status",
@@ -149,24 +292,15 @@ def assert_pristine_world(
         raise AssertionError("fresh-world marker is not active")
     if helper_status.get("fixture_initialized"):
         raise AssertionError("legacy fixture initialization ran")
-    if int(helper_status.get("refined_concrete_near_spawn", 0)) != 0:
-        raise AssertionError("legacy fixture concrete was found near spawn")
     if helper_status.get("researched_technologies"):
         raise AssertionError(
-            "fresh force contains pre-researched technologies: "
-            f"{helper_status['researched_technologies']}"
+            "fresh force contains pre-researched technologies"
         )
-
     snapshot = bridge.snapshot()
     if snapshot.tasks or snapshot.workers or snapshot.supply_chests:
         raise AssertionError(
-            "fresh save already contains companion tasks, workers, or depots"
+            "fresh save already contains tasks, workers, or depots"
         )
-    if bridge.inputs("player", "nauvis"):
-        raise AssertionError("fresh save already contains item endpoints")
-    if bridge.fluid_inputs("player", "nauvis"):
-        raise AssertionError("fresh save already contains fluid endpoints")
-
     mutation = scenario.remote(
         "factorio_companion_test_helper",
         "mutate",
@@ -181,108 +315,966 @@ def assert_pristine_world(
     if mutation.get("ok") or "fresh-world mode" not in str(
         mutation.get("error", "")
     ):
-        raise AssertionError(
-            "fresh-world fixture mutation guard did not reject mutation"
-        )
+        raise AssertionError("fresh-world fixture mutation guard failed")
     return {
-        "profile": profile,
+        "profile": profile.to_dict(),
         "helper_status": helper_status,
         "mutation_guard": mutation,
     }
 
 
-def record_bootstrap(
+def stage_plan(
+    bridge: FactorioBridge,
+    plan: PlanRevision,
+    artifact_dir: Path,
+) -> None:
+    write_json(
+        artifact_dir / f"{plan.plan_id}.json",
+        plan.to_dict(),
+    )
+    validation = bridge.validate_plan(plan)
+    if str(validation.get("status", "")) != "valid":
+        raise RuntimeError(
+            f"Factorio rejected {plan.plan_id}: {validation}"
+        )
+    staged = bridge.stage_plan(plan)
+    if str(staged.get("status", "approved")) not in {
+        "approved",
+        "",
+    }:
+        raise RuntimeError(f"plan staging failed: {staged}")
+
+
+def drive_plan(
+    scenario: HeadlessScenario,
+    bridge: FactorioBridge,
+    plan: PlanRevision,
+    timeout: float,
+    *,
+    bootstrap_id: str,
+    recovery: dict[str, bool],
+    exercise_restarts: bool,
+) -> FactorioBridge:
+    deadline = time.monotonic() + timeout
+    last_report = 0.0
+    task_id = plan.to_task().id
+    action_by_id = {value.id: value for value in plan.actions}
+    while time.monotonic() < deadline:
+        task = next(
+            (value for value in bridge.tasks() if value.id == task_id),
+            None,
+        )
+        if task is None:
+            raise RuntimeError(f"task {task_id} disappeared")
+        if task.status == TaskStatus.COMPLETE:
+            return bridge
+        if task.status in {TaskStatus.BLOCKED, TaskStatus.CANCELLED}:
+            raise RuntimeError(
+                f"{task_id} {task.status.value}: "
+                f"{task.blocker or task.progress_note}"
+            )
+        now = time.monotonic()
+        if now - last_report >= 5:
+            bootstrap = bridge.bootstrap_status(1, "nauvis", "player")
+            package_text = ", ".join(
+                (
+                    f"{value.get('id')}={value.get('status')}:"
+                    f"{value.get('completed_action_count', value.get('current_action', 0))}"
+                    f"/{value.get('action_count', len(value.get('action_ids', [])))}"
+                )
+                for value in task.work_packages
+            )
+            worker = bootstrap.worker_state if bootstrap else {}
+            inventory = (
+                bootstrap.inventory_ledger.current
+                if bootstrap
+                else {}
+            )
+            print(
+                f"[{plan.mission_stage_id}] {task.status.value} "
+                f"{package_text or task.current_step} "
+                f"worker={worker.get('position', {})} "
+                f"inventory={inventory} | {task.progress_note}",
+                flush=True,
+            )
+            last_report = now
+        step = task.next_step()
+        if step is None:
+            raise RuntimeError(f"{task_id} has no runnable step")
+        current_action: PlanRevision | Any = None
+        if step.type == StepType.EXECUTE_PACKAGES:
+            package = next(
+                (
+                    value
+                    for value in task.work_packages
+                    if value.get("status") != "complete"
+                ),
+                None,
+            )
+            if package is not None:
+                batches = package.get("supply_batches") or [
+                    package.get("action_ids") or []
+                ]
+                batch_index = int(package.get("current_batch", 0) or 0)
+                action_index = int(package.get("current_action", 0) or 0)
+                if batch_index < len(batches):
+                    batch = batches[batch_index]
+                    if action_index < len(batch):
+                        current_action = action_by_id.get(
+                            str(batch[action_index])
+                        )
+        should_reload = (
+            exercise_restarts
+            and not recovery["save_reload"]
+            and current_action is not None
+            and current_action.type == "transfer_inventory"
+            and current_action.payload.get("source_inventory")
+            == "furnace-result"
+        )
+        if should_reload:
+            bridge.close()
+            scenario.save_and_reload(
+                f"{bootstrap_id}-starter-smelting-reload"
+            )
+            bridge = scenario.bridge()
+            recovery["save_reload"] = True
+            continue
+        if step.type == StepType.EXECUTE_PACKAGES:
+            for package in task.work_packages:
+                if package.get("status") != "complete":
+                    bridge.bootstrap_step(
+                        1,
+                        "nauvis",
+                        "player",
+                        task_id=task.id,
+                        package_id=str(package["id"]),
+                        compact=True,
+                        max_actions=16,
+                    )
+        else:
+            bridge.worker_step(task.id, step)
+        if (
+            exercise_restarts
+            and not recovery["service_restart"]
+            and current_action is not None
+            and current_action.type == "hand_craft"
+        ):
+            bridge.close()
+            bridge = scenario.bridge()
+            recovery["service_restart"] = True
+        time.sleep(0.02)
+    raise TimeoutError(
+        f"{plan.plan_id} did not complete within {timeout:g} seconds"
+    )
+
+
+def checkpoint(
+    scenario: HeadlessScenario,
     bridge: FactorioBridge,
     store: CompanionStateStore,
-) -> dict[str, Any]:
-    profile = bridge.world_profile("nauvis", "player")
-    bootstrap = bridge.begin_bootstrap(
+    progress: dict[str, Any],
+    phase: str,
+) -> None:
+    bootstrap = bridge.bootstrap_status(1, "nauvis", "player")
+    if bootstrap is not None:
+        store.save_bootstrap_state(bootstrap)
+    save_name = f"{progress['run_id']}-{phase}"
+    scenario.save(save_name)
+    progress.update(
+        {
+            "phase": phase,
+            "save_name": save_name,
+            "updated_at": datetime.now(UTC).isoformat(),
+            "bootstrap": bootstrap.to_dict() if bootstrap else None,
+        }
+    )
+    write_json(scenario.artifact_dir / "progress.json", progress)
+
+
+def advance_mission_stage(
+    bridge: FactorioBridge,
+    mission_id: str,
+) -> None:
+    response = bridge.mission_step(mission_id)
+    if not response.get("ok", True):
+        raise RuntimeError(f"mission stage did not advance: {response}")
+
+
+def finalize_bootstrap_mission(
+    bridge: FactorioBridge,
+    mission_id: str,
+    bootstrap_id: str,
+    envelope_hash: str,
+) -> MissionState:
+    mission = authoritative_mission(bridge, mission_id)
+    for _ in range(3):
+        if mission.status == "complete":
+            break
+        advance_mission_stage(bridge, mission_id)
+        mission = authoritative_mission(bridge, mission_id)
+    if mission.status != "complete":
+        raise RuntimeError(
+            "verified bootstrap mission did not become complete: "
+            f"{mission.status}"
+        )
+    response = bridge.bootstrap_step(
         1,
         "nauvis",
-        "player",
-        origin={"x": 0, "y": 0},
-        initial_inventory=STARTING_INVENTORY,
-        synthetic_start=True,
+        mission.spec.force,
+        finalize=True,
+        bootstrap_id=bootstrap_id,
+        mission_id=mission_id,
+        envelope_hash=envelope_hash,
     )
-    sector, patches = bridge.record_world_survey(
+    if not response.get("ok", True) or response.get("status") != "complete":
+        raise RuntimeError(f"bootstrap finalization failed: {response}")
+    return mission
+
+
+def with_live_capabilities(
+    bridge: FactorioBridge,
+    mission: MissionState,
+) -> MissionState:
+    return replace(
+        mission,
+        capability_fingerprint=bridge.capabilities(
+            mission.spec.force
+        ).fingerprint,
+    )
+
+
+def authoritative_mission(
+    bridge: FactorioBridge,
+    mission_id: str,
+) -> MissionState:
+    mission = next(
+        (
+            value
+            for value in bridge.missions()
+            if value.spec.id == mission_id
+        ),
+        None,
+    )
+    if mission is None:
+        raise RuntimeError(
+            f"authoritative mission {mission_id} is missing"
+        )
+    return mission
+
+
+def plan_fits_material_budget(
+    plan: PlanRevision,
+    mission: MissionState,
+) -> bool:
+    for item, required in plan.required_items.items():
+        budget = int(mission.envelope.material_budget.get(item, 0))
+        if budget <= 0:
+            return False
+        allowed = math.floor(
+            budget * (1 + mission.envelope.tolerance) + 1e-6
+        )
+        consumed = int(mission.consumed_materials.get(item, 0))
+        if consumed + int(required) > allowed:
+            return False
+    return True
+
+
+def bootstrap_inventory(
+    bridge: FactorioBridge,
+) -> dict[str, int]:
+    state = bridge.bootstrap_status(1, "nauvis", "player")
+    if state is None:
+        raise RuntimeError("authoritative bootstrap state is missing")
+    return dict(state.inventory_ledger.current)
+
+
+def plan_entity_position(
+    plan: PlanRevision,
+    entity_name: str,
+) -> Position:
+    action = next(
+        (
+            value
+            for value in plan.actions
+            if value.type == "build"
+            and value.payload.get("entity") == entity_name
+        ),
+        None,
+    )
+    if action is None:
+        raise RuntimeError(
+            f"{plan.plan_id} has no {entity_name} build action"
+        )
+    return Position.from_dict(action.payload.get("position"))
+
+
+def wait_for_technologies(
+    bridge: FactorioBridge,
+    names: tuple[str, ...],
+    timeout: float,
+    *,
+    label: str,
+) -> None:
+    deadline = time.monotonic() + timeout
+    last_report = 0.0
+    while time.monotonic() < deadline:
+        technologies = {
+            value.name: value
+            for value in bridge.technologies("player")
+        }
+        missing = [
+            name
+            for name in names
+            if name not in technologies
+            or not technologies[name].researched
+        ]
+        if not missing:
+            return
+        now = time.monotonic()
+        if now - last_report >= 5:
+            print(
+                f"[{label}] waiting for live technology state: "
+                f"{', '.join(missing)}",
+                flush=True,
+            )
+            last_report = now
+        time.sleep(0.05)
+    raise TimeoutError(
+        f"{label} did not complete technologies "
+        f"{', '.join(names)} within {timeout:g} seconds"
+    )
+
+
+def technologies_researched(
+    bridge: FactorioBridge,
+) -> set[str]:
+    return {
+        value.name
+        for value in bridge.technologies("player")
+        if value.researched
+    }
+
+
+def load_plan(path: Path) -> PlanRevision | None:
+    payload = read_json(path)
+    return PlanRevision.from_dict(payload) if payload else None
+
+
+def observed_radius(sectors: list[Any]) -> int:
+    if not sectors:
+        return 0
+    return min(
+        BOOTSTRAP_RADIUS,
+        int(
+            max(
+                max(abs(value.center.x), abs(value.center.y))
+                + value.radius
+                for value in sectors
+            )
+        ),
+    )
+
+
+def survey_until_ready(
+    scenario: HeadlessScenario,
+    bridge: FactorioBridge,
+    mission: MissionState,
+    bootstrap_id: str,
+    profile_fingerprint: str,
+    seed: int,
+    artifact_dir: Path,
+    timeout: float,
+    recovery: dict[str, bool],
+) -> tuple[FactorioBridge, dict[str, Any], list[Any], list[Any]]:
+    centers = survey_sector_centers()
+    for ring in range(5):
+        ring_centers = tuple(
+            value
+            for value in centers
+            if int(
+                max(abs(value.x), abs(value.y)) / 96
+            )
+            == ring
+        )
+        existing = {
+            (value.center.x, value.center.y)
+            for value in bridge.survey_sectors(
+                surface="nauvis",
+                force="player",
+            )
+            if value.status == "complete"
+        }
+        pending = tuple(
+            value
+            for value in ring_centers
+            if (value.x, value.y) not in existing
+        )
+        if pending:
+            plan = survey_plan(
+                mission,
+                bootstrap_id,
+                pending,
+                batch_index=ring + 1,
+                world_profile_fingerprint=profile_fingerprint,
+                seed=seed,
+            )
+            stage_plan(bridge, plan, artifact_dir)
+            bridge = drive_plan(
+                scenario,
+                bridge,
+                plan,
+                timeout,
+                bootstrap_id=bootstrap_id,
+                recovery=recovery,
+                exercise_restarts=False,
+            )
+        sectors = bridge.survey_sectors(
+            surface="nauvis",
+            force="player",
+        )
+        patches = bridge.resource_patches(
+            surface="nauvis",
+            force="player",
+        )
+        if survey_requirements_met(sectors, patches):
+            radius = observed_radius(sectors)
+            context = bridge.site_context(
+                "nauvis",
+                "player",
+                {"x": 0, "y": 0},
+                radius,
+                resource_sample_limit=512,
+            )
+            return bridge, context, sectors, patches
+    raise RuntimeError(
+        "physical survey reached the 384-tile mission boundary without "
+        "finding iron, copper, coal, stone, and water"
+    )
+
+
+def planning_context(
+    bridge: FactorioBridge,
+    observed: dict[str, Any],
+    center: Position,
+    *,
+    radius: int = 96,
+) -> dict[str, Any]:
+    local = bridge.site_context(
         "nauvis",
         "player",
-        {"x": 0, "y": 0},
-        384,
-        sector_id="spawn-384",
+        center.to_dict(),
+        radius,
+        resource_sample_limit=512,
     )
-    if sector.coverage_complete or sector.status != "provisional":
-        raise AssertionError(
-            "headless survey without a physical worker must stay provisional"
+    patches_by_name: dict[str, list[dict[str, Any]]] = {}
+    for patch in sorted(
+        bridge.resource_patches(
+            surface="nauvis",
+            force="player",
+        ),
+        key=lambda value: (value.resource, value.id),
+    ):
+        patches_by_name.setdefault(patch.resource, []).append(
+            patch.to_dict()
         )
-    resources = {patch.resource for patch in patches}
-    missing = STARTING_RESOURCES - resources
-    if missing:
-        raise AssertionError(
-            "normal starting resource patches were not observed: "
-            f"{sorted(missing)}"
-        )
-
-    store.save_world_profile(profile)
-    store.save_bootstrap_state(bootstrap)
-    store.save_survey_sector(sector, profile.profile_fingerprint)
     return {
-        "profile": profile,
-        "bootstrap": bootstrap,
-        "sector": sector,
-        "patches": patches,
+        **observed,
+        "center": center.to_dict(),
+        "radius": radius,
+        "resource_patches_by_name": patches_by_name,
+        "blockers": local.get("blockers", []),
+        "blockers_total": local.get("blockers_total", 0),
+        "blockers_truncated": local.get("blockers_truncated", False),
+        "water_rows": observed.get("water_rows", []),
+        "water_samples": observed.get("water_samples", []),
+        "offshore_pump_placements": observed.get(
+            "offshore_pump_placements",
+            [],
+        ),
     }
 
 
-def verify_reload(
+def plan_context_radius(
+    plan: PlanRevision,
+    center: Position,
+) -> int:
+    positions = [
+        Position.from_dict(preview.get("position"))
+        for preview in plan.entity_previews
+        if preview.get("position")
+    ]
+    if not positions:
+        return 96
+    extent = max(
+        max(
+            abs(position.x - center.x),
+            abs(position.y - center.y),
+        )
+        for position in positions
+    )
+    return min(
+        BOOTSTRAP_RADIUS,
+        max(96, int(math.ceil(extent + 8))),
+    )
+
+
+def compile_domain_plan(
     bridge: FactorioBridge,
-    before: dict[str, Any],
+    mission: MissionState,
+    stage: MissionStage,
+    site_center: Position,
+    site_bounds: dict[str, float],
+    catalog: PrototypeCatalog,
+    *,
+    domain: str,
+    rates: dict[str, float],
+) -> PlanRevision:
+    capabilities = bridge.capabilities("player")
+    context = bridge.site_context(
+        "nauvis",
+        "player",
+        site_center.to_dict(),
+        BOOTSTRAP_RADIUS,
+        resource_sample_limit=512,
+    )
+    snapshot = WorldSnapshot(
+        tick=int(bridge.ping()["tick"]),
+        players=[
+            PlayerSnapshot(
+                1,
+                "fresh-bootstrap-owner",
+                "player",
+                "nauvis",
+                site_center,
+            )
+        ],
+        surfaces=["nauvis"],
+        input_endpoints=[
+            value.to_dict()
+            for value in bridge.inputs("player", "nauvis", 1)
+        ],
+        fluid_endpoints=[
+            value.to_dict()
+            for value in bridge.fluid_inputs("player", "nauvis", 1)
+        ],
+        site_context=context,
+    )
+    configured_stage = replace(
+        stage,
+        verification={
+            "domain": domain,
+            "output_rates": dict(rates),
+        },
+    )
+    planning_bounds = dict(site_bounds)
+    if domain == "smelting":
+        # The original 96x96 site contains bootstrap power and the depot.
+        # Expose one adjacent production district so the compact smelting
+        # template can route around permanent mining infrastructure.
+        planning_bounds = {
+            "left": float(site_bounds["left"]) - 16,
+            "top": float(site_bounds["top"]) - 32,
+            "right": float(site_bounds["right"]) + 96,
+            "bottom": float(site_bounds["bottom"]) + 32,
+        }
+    local_mission = replace(
+        mission,
+        spec=replace(
+            mission.spec,
+            constraints={
+                **mission.spec.constraints,
+                "planning_center": site_center.to_dict(),
+                "planning_bounds": planning_bounds,
+            },
+        ),
+    )
+    sketch = PlanSketch(
+        f"fresh-{domain}",
+        mission.spec.id,
+        stage.id,
+        configured_stage.objective,
+        ("nauvis",),
+        zones=mission.envelope.expansion_zones,
+        strategy_preferences={
+            "domain": domain,
+            "output_chest": "wooden-chest",
+            "allow_natural_obstacle_clearing": domain == "smelting",
+            "source_aligned_rows": domain == "smelting",
+            "compact_direct_outputs": domain == "smelting",
+        },
+        acceptance_metrics=dict(rates),
+        capability_fingerprint=capabilities.fingerprint,
+    )
+    planner = (
+        MiningCapabilityPlanner(
+            local_mission,
+            configured_stage,
+            snapshot,
+            catalog,
+        )
+        if domain == "mining"
+        else SmeltingCapabilityPlanner(
+            local_mission,
+            configured_stage,
+            snapshot,
+            catalog,
+        )
+    )
+    supported, reasons = planner.supports(sketch, capabilities)
+    if not supported:
+        raise RuntimeError(
+            f"{domain} capability is blocked: {'; '.join(reasons)}"
+        )
+    plan = planner.compile(sketch, capabilities)
+    suffix = "mining" if domain == "mining" else "smelting"
+    return replace(
+        plan,
+        plan_id=f"{plan.plan_id}-{suffix}",
+        goal=replace(
+            plan.goal,
+            id=f"{plan.goal.id}-{suffix}",
+            created_event_id=(
+                900_000_001 if domain == "mining" else 900_000_002
+            ),
+        ),
+    )
+
+
+def supply_deficits(
+    bridge: FactorioBridge,
+    plan: PlanRevision,
+) -> dict[str, int]:
+    supplies = bridge.snapshot().supply_chests.get("player", [])
+    available: dict[str, int] = {}
+    for chest in supplies:
+        for item, count in (chest.get("inventory") or {}).items():
+            available[str(item)] = available.get(str(item), 0) + int(count)
+    return {
+        item: count - available.get(item, 0)
+        for item, count in plan.required_items.items()
+        if available.get(item, 0) < count
+    }
+
+
+def assert_supply_covers(
+    bridge: FactorioBridge,
+    plan: PlanRevision,
 ) -> None:
-    profile = bridge.world_profile("nauvis", "player")
-    if profile.profile_fingerprint != before[
-        "profile"
-    ].profile_fingerprint:
-        raise AssertionError("world profile changed across save reload")
-    bootstrap = bridge.bootstrap_state(1, "nauvis", "player")
-    if bootstrap != before["bootstrap"]:
-        raise AssertionError("bootstrap state changed across save reload")
-    sectors = {
-        sector.id: sector
-        for sector in bridge.survey_sectors(
-            surface="nauvis",
-            force="player",
+    missing = supply_deficits(bridge, plan)
+    if missing:
+        raise RuntimeError(
+            "starter depot stock is below the deterministic domain quote: "
+            f"{missing}"
         )
-    }
-    if sectors.get(before["sector"].id) != before["sector"]:
-        raise AssertionError("survey sector did not survive save reload")
-    patch_ids = {
-        patch.id
-        for patch in bridge.resource_patches(
-            surface="nauvis",
-            force="player",
+
+
+def replenish_domain_supply(
+    scenario: HeadlessScenario,
+    bridge: FactorioBridge,
+    mission: MissionState,
+    bootstrap_id: str,
+    site: BootstrapSite,
+    observed_context: dict[str, Any],
+    catalog: PrototypeCatalog,
+    furnace_positions: tuple[Position, ...],
+    plan: PlanRevision,
+    artifact_dir: Path,
+    profile_fingerprint: str,
+    seed: int,
+    timeout: float,
+    recovery: dict[str, Any],
+    *,
+    domain: str,
+) -> FactorioBridge:
+    missing = supply_deficits(bridge, plan)
+    bootstrap = bridge.bootstrap_status(1, "nauvis", "player")
+    if bootstrap is None or not bootstrap.depot:
+        raise RuntimeError(
+            f"{domain} replenishment has no authoritative depot"
         )
-    }
-    expected_patch_ids = {patch.id for patch in before["patches"]}
-    if not expected_patch_ids.issubset(patch_ids):
-        raise AssertionError("resource patch state did not survive save reload")
+    depot_position = Position.from_dict(
+        bootstrap.depot.get("position")
+    )
+    context = planning_context(
+        bridge,
+        observed_context,
+        site.center,
+        radius=plan_context_radius(plan, site.center),
+    )
+    stock, projection = inventory_preparation_plan(
+        mission,
+        bootstrap_id,
+        bootstrap_inventory(bridge),
+        site,
+        context,
+        catalog,
+        stage_suffix="plates",
+        plan_suffix=(
+            f"{domain}-replenishment-v2-"
+            f"{plan.revision_hash[:12]}"
+        ),
+        targets=missing,
+        furnace_positions=furnace_positions,
+        clear_plan=plan,
+        terminal_transfers=(
+            {
+                "description": (
+                    f"Atomically replenish the approved {domain} "
+                    "construction deficit."
+                ),
+                "destination_entity": str(
+                    bootstrap.depot.get("entity", "wooden-chest")
+                ),
+                "destination_position": depot_position.to_dict(),
+                "destination_inventory": "chest",
+                "items": missing,
+            },
+        )
+        if missing
+        else (),
+        world_profile_fingerprint=profile_fingerprint,
+        seed=seed,
+        title=f"Physical {domain} construction replenishment",
+        summary=(
+            "Gather and hand-craft the exact live depot deficit from "
+            "the deterministic domain quote."
+        ),
+    )
+    write_json(
+        artifact_dir / f"{domain}-replenishment-projection.json",
+        projection.to_dict(),
+    )
+    if not stock.actions:
+        assert_supply_covers(bridge, plan)
+        return bridge
+    stage_plan(bridge, stock, artifact_dir)
+    bridge = drive_plan(
+        scenario,
+        bridge,
+        stock,
+        timeout,
+        bootstrap_id=bootstrap_id,
+        recovery=recovery,
+        exercise_restarts=False,
+    )
+    assert_supply_covers(bridge, plan)
+    return bridge
+
+
+def read_json(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps(payload, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
 
 
-def main() -> int:
-    args = parse_args()
-    scenario = fresh_scenario(args)
-    store: CompanionStateStore | None = None
+def wait_for_joined_owner(
+    bridge: FactorioBridge,
+    timeout: float,
+) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if any(
+            value.index == 1
+            for value in bridge.snapshot().players
+        ):
+            return
+        print(
+            "Waiting for player 1 to join 127.0.0.1:34197 "
+            "for the inventory-handoff audit.",
+            flush=True,
+        )
+        time.sleep(5)
+    raise TimeoutError("joined-player audit owner did not connect")
+
+
+def assert_power_gate(
+    bridge: FactorioBridge,
+    site: BootstrapSite,
+) -> dict[str, Any]:
+    context = bridge.site_context(
+        "nauvis",
+        "player",
+        site.center.to_dict(),
+        96,
+    )
+    engines = [
+        value
+        for value in context.get("power_producers", [])
+        if str(value.get("name", "")) == "steam-engine"
+    ]
+    network_ids = {
+        int(value.get("electric_network_id") or 0)
+        for value in engines
+    }
+    if len(engines) != 2 or len(network_ids) != 1 or 0 in network_ids:
+        raise RuntimeError(
+            "compact power gate requires two steam engines on one "
+            f"live electric network; engines={engines}"
+        )
+    observation = bridge.observe(
+        "power",
+        player_index=1,
+        force="player",
+        surface="nauvis",
+        radius=192,
+    )
+    status = dict(observation.data.get("machine_status") or {})
+    no_power = int(status.get("no_power", 0))
+    low_power = int(status.get("low_power", 0))
+    if no_power or low_power:
+        raise RuntimeError(
+            "compact power gate has unpowered consumers: "
+            f"no_power={no_power}, low_power={low_power}"
+        )
+    power = dict(observation.data.get("power") or {})
+    capacity_watts = len(engines) * 900_000
+    generated_watts = float(power.get("generated_watts", 0))
+    reserve_ratio = max(
+        0.0,
+        (capacity_watts - generated_watts) / capacity_watts,
+    )
+    if reserve_ratio + 1e-9 < 0.20:
+        raise RuntimeError(
+            "compact power gate has less than 20% generation reserve: "
+            f"{reserve_ratio:.3f}"
+        )
+    power["capacity_watts"] = capacity_watts
+    power["reserve_ratio"] = reserve_ratio
+    return {
+        "steam_engine_count": len(engines),
+        "electric_network_id": next(iter(network_ids)),
+        "machine_status": status,
+        "power": power,
+    }
+
+
+def final_result(
+    bridge: FactorioBridge,
+    progress: dict[str, Any],
+    mission: MissionState,
+    site: dict[str, Any],
+    recovery: dict[str, bool],
+    stop_after: str,
+) -> dict[str, Any]:
+    bootstrap = bridge.bootstrap_status(1, "nauvis", "player")
+    tasks = [
+        value
+        for value in bridge.tasks(runtime_summary=True)
+        if value.mission_id == mission.spec.id
+    ]
+    rates: dict[str, float] = {}
+    contributing_workers: set[str] = set()
+    for task in tasks:
+        rates.update(
+            {
+                str(name): float(value)
+                for name, value in (
+                    task.verification_state.get("measured_rates") or {}
+                ).items()
+            }
+        )
+        for package in task.work_packages:
+            workers = [
+                str(value)
+                for value in package.get("worker_history", [])
+                if str(value)
+            ]
+            assigned_worker = str(package.get("assigned_worker", ""))
+            if assigned_worker:
+                workers.append(assigned_worker)
+            contributing_workers.update(workers)
+    rate_ok = stop_after != "plates" or all(
+            rates.get(item, 0) + 0.01 >= minimum
+            for item, minimum in {
+                "iron-plate": 54,
+                "copper-plate": 27,
+                "coal": 27,
+                "stone": 13.5,
+            }.items()
+        )
+    completed = stop_after != "plates" or (
+        bootstrap is not None
+        and bootstrap.status == "complete"
+        and mission.status == "complete"
+    )
+    power_reserve = float(
+        (
+            (progress.get("power_gate") or {}).get("power") or {}
+        ).get("reserve_ratio", 0)
+    )
+    power_ok = stop_after != "plates" or power_reserve + 1e-9 >= 0.20
+    return {
+        "ok": rate_ok and completed and power_ok,
+        "acceptance_scope": f"fresh-world-{stop_after}",
+        "run_id": progress["run_id"],
+        "seed": progress["seed"],
+        "phase": stop_after,
+        "mission_id": mission.spec.id,
+        "mission_envelope_hash": mission.envelope.envelope_hash,
+        "bootstrap_id": bootstrap.id if bootstrap else "",
+        "bootstrap_status": bootstrap.status if bootstrap else "",
+        "mission_status": mission.status,
+        "starting_inventory": (
+            bootstrap.initial_inventory if bootstrap else {}
+        ),
+        "selected_site": site,
+        "depot": bootstrap.depot if bootstrap else {},
+        "worker_ids": list(bootstrap.worker_ids) if bootstrap else [],
+        "contributing_workers": sorted(contributing_workers),
+        "measured_rates": rates,
+        "power_gate": dict(progress.get("power_gate") or {}),
+        "recovery": dict(recovery),
+        "fixture_world_mutation": False,
+        "enemy_bases_enabled": False,
+        "spectator": {
+            "enabled": bool(progress.get("spectator")),
+            "address": "127.0.0.1:34197",
+            "speed": progress["speed"],
+        },
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    artifact_dir, identifier, resuming = resolve_artifact_dir(args)
+    scenario = fresh_scenario(args, artifact_dir, identifier)
     bridge: FactorioBridge | None = None
+    store: CompanionStateStore | None = None
+    progress = read_json(artifact_dir / "progress.json")
+    recovery = dict(
+        progress.get(
+            "recovery",
+            {"service_restart": False, "save_reload": False},
+        )
+    )
     try:
-        scenario.prepare()
-        save = scenario.create_save("fc-fresh-campaign")
-        scenario.start(save)
+        if resuming:
+            save_name = str(progress.get("save_name", ""))
+            save = scenario.saves / f"{save_name}.zip"
+            if not save.is_file():
+                raise RuntimeError(
+                    f"resume checkpoint save is missing: {save}"
+                )
+            refresh_resume_mods(scenario)
+            scenario.start(
+                resume_working_copy(
+                    scenario,
+                    save,
+                    identifier,
+                )
+            )
+        else:
+            scenario.prepare()
+            save = scenario.create_save(f"{identifier}-fresh")
+            scenario.start(save)
         watch = scenario.remote(
             "factorio_companion_test_helper",
             "watch",
@@ -290,95 +1282,974 @@ def main() -> int:
         )
         if not watch.get("ok"):
             raise RuntimeError(f"spectator setup failed: {watch}")
-
         bridge = scenario.bridge()
-        pristine = assert_pristine_world(
-            scenario,
-            bridge,
-            args.seed,
-            enemy_bases_expected=args.default_map_settings,
-        )
         store = CompanionStateStore(
             scenario.artifact_dir / "fresh-campaign.sqlite3"
         )
-        bootstrap = record_bootstrap(bridge, store)
-        write_json(
-            scenario.artifact_dir / "world-profile.json",
-            bootstrap["profile"].to_dict(),
-        )
-        write_json(
-            scenario.artifact_dir / "spawn-survey.json",
-            {
-                "sector": bootstrap["sector"].to_dict(),
-                "resource_patches": [
-                    patch.to_dict() for patch in bootstrap["patches"]
-                ],
-            },
-        )
-
-        bridge.close()
-        bridge = None
-        scenario.save_and_reload("fc-fresh-campaign-reload")
-        bridge = scenario.bridge()
-        verify_reload(bridge, bootstrap)
-        scenario.assert_clean_logs()
-
-        result = {
-            "ok": True,
-            "acceptance_scope": "fresh-world-bootstrap-contract",
-            "seed": args.seed,
-            "base_version": bootstrap["profile"].base_version,
-            "profile_fingerprint": (
-                bootstrap["profile"].profile_fingerprint
-            ),
-            "enemy_bases_enabled": bootstrap[
-                "profile"
-            ].enemy_bases_enabled,
-            "fixture_initialized": False,
-            "fixture_mutation_rejected": not pristine[
-                "mutation_guard"
-            ].get("ok", False),
-            "bootstrap_id": bootstrap["bootstrap"].id,
-            "survey_status": bootstrap["sector"].status,
-            "observed_resources": sorted(
-                {patch.resource for patch in bootstrap["patches"]}
-            ),
-            "save_reload_verified": True,
-            "sqlite_cache_verified": (
-                store.load_bootstrap_state(
-                    bootstrap["bootstrap"].id
-                )
-                == bootstrap["bootstrap"]
-            ),
-            "spectator": {
-                "enabled": bool(args.watch or args.open_client),
-                "address": "127.0.0.1:34197",
-                "speed": args.speed,
-            },
-        }
-        write_json(scenario.artifact_dir / "result.json", result)
-        print(json.dumps(result, indent=2, sort_keys=True), flush=True)
-
-        if args.watch or args.open_client:
-            print(
-                "Fresh-world spectator server ready at "
-                "127.0.0.1:34197. Press Ctrl+C to stop.",
-                flush=True,
+        if not resuming:
+            pristine = assert_pristine_world(
+                scenario,
+                bridge,
+                args.seed,
             )
-            if args.open_client:
-                open_factorio_client(scenario.mods)
-            try:
-                while True:
-                    time.sleep(1)
-            except KeyboardInterrupt:
-                pass
-        return 0
+            capabilities = bridge.capabilities("player")
+            profile = bridge.world_profile("nauvis", "player")
+            mission = bootstrap_mission(
+                identifier,
+                capabilities.fingerprint,
+            )
+            staged = bridge.stage_mission(mission)
+            if str(staged.get("status", "")) != "awaiting_approval":
+                raise RuntimeError(f"mission staging failed: {staged}")
+            approved = scenario.remote(
+                "factorio_companion_test_helper",
+                "approve_mission",
+                mission.spec.id,
+            )
+            if not approved.get("ok"):
+                raise RuntimeError(
+                    f"bootstrap mission approval failed: {approved}"
+                )
+            if args.joined_audit:
+                wait_for_joined_owner(bridge, args.timeout)
+            bootstrap = bridge.bootstrap_start(
+                1,
+                "nauvis",
+                "player",
+                mission.spec.id,
+                mission.envelope.envelope_hash,
+                origin={"x": 0, "y": 0},
+            )
+            progress = {
+                "run_id": identifier,
+                "seed": args.seed,
+                "speed": args.speed,
+                "phase": "start",
+                "mission": mission.to_dict(),
+                "profile": profile.to_dict(),
+                "pristine": pristine,
+                "bootstrap_id": bootstrap.id,
+                "planner_workers": args.planner_workers,
+                "spectator": bool(
+                    args.watch or args.open_client or args.joined_audit
+                ),
+                "recovery": recovery,
+                "created_at": datetime.now(UTC).isoformat(),
+            }
+            write_json(artifact_dir / "progress.json", progress)
+            write_json(
+                artifact_dir / "world-profile.json",
+                profile.to_dict(),
+            )
+        else:
+            stored_mission = MissionState.from_dict(progress["mission"])
+            mission = authoritative_mission(
+                bridge,
+                stored_mission.spec.id,
+            )
+            progress["mission"] = mission.to_dict()
+            profile = bridge.world_profile("nauvis", "player")
+            bootstrap = bridge.bootstrap_status(1, "nauvis", "player")
+            if bootstrap is None:
+                raise RuntimeError(
+                    "resume save has no authoritative bootstrap state"
+                )
+
+        completed_phase = str(progress.get("phase", "start"))
+        phase_index = (
+            CHECKPOINT_PHASES.index(completed_phase)
+            if completed_phase in CHECKPOINT_PHASES
+            else -1
+        )
+        site_data = dict(progress.get("selected_site") or {})
+        observed_context: dict[str, Any]
+        patches: list[Any]
+        if phase_index < 0:
+            bridge, observed_context, sectors, patches = survey_until_ready(
+                scenario,
+                bridge,
+                mission,
+                bootstrap.id,
+                profile.profile_fingerprint,
+                args.seed,
+                artifact_dir,
+                args.timeout,
+                recovery,
+            )
+            site = select_bootstrap_site(observed_context, patches)
+            site_data = site.to_dict()
+            write_json(
+                artifact_dir / "survey.json",
+                {
+                    "sectors": [value.to_dict() for value in sectors],
+                    "patches": [value.to_dict() for value in patches],
+                    "observed_radius": observed_radius(sectors),
+                    "selected_site": site_data,
+                },
+            )
+            advance_mission_stage(bridge, mission.spec.id)
+            progress["selected_site"] = site_data
+            progress["recovery"] = recovery
+            checkpoint(scenario, bridge, store, progress, "survey")
+            phase_index = 0
+        else:
+            survey_artifact = read_json(artifact_dir / "survey.json")
+            observed_context = bridge.site_context(
+                "nauvis",
+                "player",
+                {"x": 0, "y": 0},
+                int(survey_artifact.get("observed_radius", 192)),
+                resource_sample_limit=512,
+            )
+            patches = bridge.resource_patches(
+                surface="nauvis",
+                force="player",
+            )
+            site = BootstrapSite(
+                Position.from_dict(site_data.get("center")),
+                {
+                    str(name): float(value)
+                    for name, value in (
+                        site_data.get("bounds") or {}
+                    ).items()
+                },
+                dict(site_data.get("offshore_pump") or {}),
+                tuple(
+                    str(value)
+                    for value in site_data.get(
+                        "resource_patch_ids",
+                        [],
+                    )
+                ),
+                tuple(site_data.get("score") or ()),
+            )
+
+        if args.stop_after == "survey":
+            result = final_result(
+                bridge,
+                progress,
+                mission,
+                site_data,
+                recovery,
+                "survey",
+            )
+            write_json(artifact_dir / "result.json", result)
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return hold_if_watching(args, scenario)
+
+        if phase_index < CHECKPOINT_PHASES.index("starter"):
+            catalog = PrototypeCatalog.from_dict(
+                bridge.prototype_catalog("player", page_size=200)
+            )
+            context = planning_context(
+                bridge,
+                observed_context,
+                site.center,
+            )
+            mission = with_live_capabilities(bridge, mission)
+            starter, projection = starter_plan(
+                mission,
+                bootstrap.id,
+                bootstrap_inventory(bridge),
+                site,
+                context,
+                catalog,
+                world_profile_fingerprint=profile.profile_fingerprint,
+                seed=args.seed,
+            )
+            furnaces = temporary_furnace_positions(starter)
+            progress["temporary_furnaces"] = [
+                value.to_dict() for value in furnaces
+            ]
+            write_json(
+                artifact_dir / "starter-inventory-projection.json",
+                projection.to_dict(),
+            )
+            stage_plan(bridge, starter, artifact_dir)
+            bridge = drive_plan(
+                scenario,
+                bridge,
+                starter,
+                args.timeout,
+                bootstrap_id=bootstrap.id,
+                recovery=recovery,
+                exercise_restarts=not args.skip_restarts,
+            )
+            wait_for_technologies(
+                bridge,
+                STARTER_TRIGGER_TECHNOLOGIES,
+                args.timeout,
+                label="starter technology triggers",
+            )
+            advance_mission_stage(bridge, mission.spec.id)
+            progress["recovery"] = recovery
+            checkpoint(scenario, bridge, store, progress, "starter")
+            phase_index = CHECKPOINT_PHASES.index("starter")
+
+        if args.stop_after == "starter":
+            result = final_result(
+                bridge,
+                progress,
+                mission,
+                site_data,
+                recovery,
+                "starter",
+            )
+            write_json(artifact_dir / "result.json", result)
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return hold_if_watching(args, scenario)
+
+        furnace_positions = tuple(
+            Position.from_dict(value)
+            for value in progress.get("temporary_furnaces", [])
+        )
+        if len(furnace_positions) != 8:
+            raise RuntimeError(
+                "starter checkpoint does not contain eight persisted "
+                "temporary furnace positions"
+            )
+        power_path = artifact_dir / "power-plan.json"
+        power = load_plan(power_path)
+        if (
+            power is not None
+            and phase_index < CHECKPOINT_PHASES.index("power")
+            and (
+            power.layout_contract is None
+            or power.layout_contract.template_manifest_hash
+            != GeometryTemplateRegistry.load_default().manifest_hash
+            )
+        ):
+            power = None
+        if power is None:
+            catalog = PrototypeCatalog.from_dict(
+                bridge.prototype_catalog("player", page_size=200)
+            )
+            context = planning_context(
+                bridge,
+                observed_context,
+                site.center,
+            )
+            mission = with_live_capabilities(bridge, mission)
+            power = compile_power_layout(
+                mission,
+                bootstrap.id,
+                site,
+                context,
+                catalog,
+                world_profile_fingerprint=profile.profile_fingerprint,
+                seed=args.seed,
+                depot_stock={},
+                include_lab=True,
+            )
+            write_json(power_path, power.to_dict())
+            write_json(
+                artifact_dir / "selected-blueprint.json",
+                {
+                    "layout_contract": power.layout_contract.to_dict(),
+                    "required_items": power.required_items,
+                },
+            )
+
+        if phase_index < CHECKPOINT_PHASES.index("power"):
+            catalog = PrototypeCatalog.from_dict(
+                bridge.prototype_catalog("player", page_size=200)
+            )
+            context = planning_context(
+                bridge,
+                observed_context,
+                site.center,
+            )
+            mission = with_live_capabilities(bridge, mission)
+            power_targets = bootstrap_worker_supply_targets(power)
+            current_inventory = bootstrap_inventory(bridge)
+            if (
+                "automation-science-pack"
+                not in technologies_researched(bridge)
+            ):
+                power_targets["lab"] = max(
+                    power_targets.get("lab", 0),
+                    current_inventory.get("lab", 0) + 1,
+                )
+            power_stock, projection = inventory_preparation_plan(
+                mission,
+                bootstrap.id,
+                current_inventory,
+                site,
+                context,
+                catalog,
+                stage_suffix="power",
+                plan_suffix="power-stock",
+                targets=power_targets,
+                furnace_positions=furnace_positions,
+                clear_plan=power,
+                world_profile_fingerprint=profile.profile_fingerprint,
+                seed=args.seed,
+                title="Physical compact-power construction stock",
+                summary=(
+                    "Reuse the temporary furnace bank to craft the exact "
+                    "steam, lab, and starter-depot construction stock."
+                ),
+            )
+            write_json(
+                artifact_dir / "power-inventory-projection.json",
+                projection.to_dict(),
+            )
+            stage_plan(bridge, power_stock, artifact_dir)
+            bridge = drive_plan(
+                scenario,
+                bridge,
+                power_stock,
+                args.timeout,
+                bootstrap_id=bootstrap.id,
+                recovery=recovery,
+                exercise_restarts=False,
+            )
+            wait_for_technologies(
+                bridge,
+                ("automation-science-pack",),
+                args.timeout,
+                label="lab crafting trigger",
+            )
+            stage_plan(bridge, power, artifact_dir)
+            bridge = drive_plan(
+                scenario,
+                bridge,
+                power,
+                args.timeout,
+                bootstrap_id=bootstrap.id,
+                recovery=recovery,
+                exercise_restarts=False,
+            )
+            progress["power_gate"] = assert_power_gate(
+                bridge,
+                site,
+            )
+            advance_mission_stage(bridge, mission.spec.id)
+            progress["recovery"] = recovery
+            checkpoint(scenario, bridge, store, progress, "power")
+            phase_index = CHECKPOINT_PHASES.index("power")
+
+        progress["power_gate"] = assert_power_gate(bridge, site)
+        if args.stop_after == "power":
+            result = final_result(
+                bridge,
+                progress,
+                mission,
+                site_data,
+                recovery,
+                "power",
+            )
+            write_json(artifact_dir / "result.json", result)
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return hold_if_watching(args, scenario)
+
+        if phase_index < CHECKPOINT_PHASES.index("research"):
+            catalog = PrototypeCatalog.from_dict(
+                bridge.prototype_catalog("player", page_size=200)
+            )
+            context = planning_context(
+                bridge,
+                observed_context,
+                site.center,
+            )
+            mission = with_live_capabilities(bridge, mission)
+            lab_position = plan_entity_position(power, "lab")
+            science_stock, projection = inventory_preparation_plan(
+                mission,
+                bootstrap.id,
+                bootstrap_inventory(bridge),
+                site,
+                context,
+                catalog,
+                stage_suffix="research",
+                plan_suffix="research-science",
+                targets={"automation-science-pack": 35},
+                furnace_positions=furnace_positions,
+                terminal_transfers=(
+                    {
+                        "description": (
+                            "Load the exact mission science bill into "
+                            "the powered bootstrap lab."
+                        ),
+                        "destination_entity": "lab",
+                        "destination_position": lab_position.to_dict(),
+                        "destination_inventory": "lab-input",
+                        "items": {"automation-science-pack": 35},
+                    },
+                ),
+                world_profile_fingerprint=profile.profile_fingerprint,
+                seed=args.seed,
+                title="Physical bootstrap research science",
+                summary=(
+                    "Craft and load the exact red-science bill needed "
+                    "for legal automation and electric-mining research."
+                ),
+            )
+            write_json(
+                artifact_dir / "research-inventory-projection.json",
+                projection.to_dict(),
+            )
+            stage_plan(bridge, science_stock, artifact_dir)
+            bridge = drive_plan(
+                scenario,
+                bridge,
+                science_stock,
+                args.timeout,
+                bootstrap_id=bootstrap.id,
+                recovery=recovery,
+                exercise_restarts=False,
+            )
+            capabilities = bridge.capabilities("player")
+            research = TechnologyGraph(
+                bridge.technologies("player")
+            ).make_research_plan(
+                mission.spec.id,
+                MISSION_RESEARCH_TECHNOLOGIES,
+                capabilities.fingerprint,
+            )
+            required_science = int(
+                research.science_requirements.get(
+                    "automation-science-pack",
+                    0,
+                )
+            )
+            if required_science != 35:
+                raise RuntimeError(
+                    "live research closure changed: expected 35 "
+                    f"automation science packs, got {required_science}"
+                )
+            write_json(
+                artifact_dir / "research-plan.json",
+                research.to_dict(),
+            )
+            queued = bridge.queue_research(
+                mission.spec.id,
+                next(
+                    value.id
+                    for value in mission.stages
+                    if value.id.endswith("-research")
+                ),
+                research,
+                capabilities.fingerprint,
+            )
+            if str(queued.get("status", "")) not in {
+                "queued",
+                "already_researched",
+            }:
+                raise RuntimeError(
+                    f"mission research queue was rejected: {queued}"
+                )
+            wait_for_technologies(
+                bridge,
+                MISSION_RESEARCH_TECHNOLOGIES,
+                args.timeout,
+                label="mission research",
+            )
+            advance_mission_stage(bridge, mission.spec.id)
+            progress["recovery"] = recovery
+            checkpoint(scenario, bridge, store, progress, "research")
+            phase_index = CHECKPOINT_PHASES.index("research")
+
+        if phase_index < CHECKPOINT_PHASES.index("supply"):
+            catalog = PrototypeCatalog.from_dict(
+                bridge.prototype_catalog("player", page_size=200)
+            )
+            context = planning_context(
+                bridge,
+                observed_context,
+                site.center,
+            )
+            mission = with_live_capabilities(bridge, mission)
+            bootstrap = bridge.bootstrap_status(
+                1,
+                "nauvis",
+                "player",
+            )
+            if bootstrap is None or not bootstrap.depot:
+                raise RuntimeError(
+                    "power checkpoint has no authoritative starter depot"
+                )
+            depot_position = Position.from_dict(
+                bootstrap.depot.get("position")
+            )
+            supply_stock, projection = inventory_preparation_plan(
+                mission,
+                bootstrap.id,
+                bootstrap_inventory(bridge),
+                site,
+                context,
+                catalog,
+                stage_suffix="supply",
+                plan_suffix="supply-stock",
+                targets=DEFAULT_DEPOT_STOCK,
+                furnace_positions=furnace_positions,
+                terminal_transfers=(
+                    {
+                        "description": (
+                            "Atomically stock the registered construction "
+                            "depot from physical worker inventory."
+                        ),
+                        "destination_entity": str(
+                            bootstrap.depot.get(
+                                "entity",
+                                "wooden-chest",
+                            )
+                        ),
+                        "destination_position": depot_position.to_dict(),
+                        "destination_inventory": "chest",
+                        "items": DEFAULT_DEPOT_STOCK,
+                    },
+                ),
+                world_profile_fingerprint=profile.profile_fingerprint,
+                seed=args.seed,
+                title="Post-unlock construction supply",
+                summary=(
+                    "Use the live unlocked catalog to craft and stock "
+                    "the deterministic electric construction manifest."
+                ),
+            )
+            write_json(
+                artifact_dir / "supply-inventory-projection.json",
+                projection.to_dict(),
+            )
+            stage_plan(bridge, supply_stock, artifact_dir)
+            bridge = drive_plan(
+                scenario,
+                bridge,
+                supply_stock,
+                args.timeout,
+                bootstrap_id=bootstrap.id,
+                recovery=recovery,
+                exercise_restarts=False,
+            )
+            advance_mission_stage(bridge, mission.spec.id)
+            progress["recovery"] = recovery
+            checkpoint(scenario, bridge, store, progress, "supply")
+            phase_index = CHECKPOINT_PHASES.index("supply")
+
+        if phase_index < CHECKPOINT_PHASES.index("fuel"):
+            catalog = PrototypeCatalog.from_dict(
+                bridge.prototype_catalog("player", page_size=200)
+            )
+            context = planning_context(
+                bridge,
+                observed_context,
+                site.center,
+            )
+            mission = with_live_capabilities(bridge, mission)
+            if not power_plan_has_fuel_buffer(power):
+                fuel_buffer = compile_power_fuel_buffer(
+                    mission,
+                    bootstrap.id,
+                    power,
+                    site,
+                    context,
+                    catalog,
+                    world_profile_fingerprint=(
+                        profile.profile_fingerprint
+                    ),
+                    seed=args.seed,
+                )
+                write_json(
+                    artifact_dir / "power-fuel-buffer-plan.json",
+                    fuel_buffer.to_dict(),
+                )
+                fuel_stock, projection = inventory_preparation_plan(
+                    mission,
+                    bootstrap.id,
+                    bootstrap_inventory(bridge),
+                    site,
+                    context,
+                    catalog,
+                    stage_suffix="plates",
+                    plan_suffix="power-fuel-buffer-stock",
+                    targets=bootstrap_worker_supply_targets(
+                        fuel_buffer
+                    ),
+                    furnace_positions=furnace_positions,
+                    clear_plan=fuel_buffer,
+                    world_profile_fingerprint=(
+                        profile.profile_fingerprint
+                    ),
+                    seed=args.seed,
+                    title="Persistent steam-fuel reserve stock",
+                    summary=(
+                        "Physically gather and craft the exact stock "
+                        "for the stored power plan's fuel-buffer retrofit."
+                    ),
+                )
+                write_json(
+                    artifact_dir
+                    / "power-fuel-buffer-inventory-projection.json",
+                    projection.to_dict(),
+                )
+                stage_plan(bridge, fuel_stock, artifact_dir)
+                bridge = drive_plan(
+                    scenario,
+                    bridge,
+                    fuel_stock,
+                    args.timeout,
+                    bootstrap_id=bootstrap.id,
+                    recovery=recovery,
+                    exercise_restarts=False,
+                )
+                stage_plan(bridge, fuel_buffer, artifact_dir)
+                bridge = drive_plan(
+                    scenario,
+                    bridge,
+                    fuel_buffer,
+                    args.timeout,
+                    bootstrap_id=bootstrap.id,
+                    recovery=recovery,
+                    exercise_restarts=False,
+                )
+                progress["power_fuel_buffer"] = {
+                    "mode": "checkpoint-retrofit",
+                    "plan_id": fuel_buffer.plan_id,
+                    "reserve": bootstrap_worker_supply_targets(
+                        fuel_buffer
+                    ).get("coal", 0),
+                    "direction_contract": "corrected-v1",
+                }
+            else:
+                progress["power_fuel_buffer"] = {
+                    "mode": "template",
+                    "plan_id": power.plan_id,
+                    "reserve": bootstrap_worker_supply_targets(
+                        power
+                    ).get("coal", 0),
+                }
+            progress["power_gate"] = assert_power_gate(bridge, site)
+            progress["recovery"] = recovery
+            checkpoint(scenario, bridge, store, progress, "fuel")
+            phase_index = CHECKPOINT_PHASES.index("fuel")
+
+        if phase_index < CHECKPOINT_PHASES.index("prime"):
+            fuel_progress = dict(
+                progress.get("power_fuel_buffer") or {}
+            )
+            if (
+                fuel_progress.get("mode") == "checkpoint-retrofit"
+                and fuel_progress.get("direction_contract")
+                != "corrected-v1"
+            ):
+                catalog = PrototypeCatalog.from_dict(
+                    bridge.prototype_catalog(
+                        "player",
+                        page_size=200,
+                    )
+                )
+                context = planning_context(
+                    bridge,
+                    observed_context,
+                    site.center,
+                )
+                mission = with_live_capabilities(bridge, mission)
+                direction_repair = compile_power_direction_repair(
+                    mission,
+                    bootstrap.id,
+                    power,
+                    site,
+                    context,
+                    catalog,
+                    world_profile_fingerprint=(
+                        profile.profile_fingerprint
+                    ),
+                    seed=args.seed,
+                )
+                write_json(
+                    artifact_dir / "power-direction-repair-plan.json",
+                    direction_repair.to_dict(),
+                )
+                stage_plan(bridge, direction_repair, artifact_dir)
+                bridge = drive_plan(
+                    scenario,
+                    bridge,
+                    direction_repair,
+                    args.timeout,
+                    bootstrap_id=bootstrap.id,
+                    recovery=recovery,
+                    exercise_restarts=False,
+                )
+                fuel_progress["direction_contract"] = "corrected-v1"
+                fuel_progress["repair_plan_id"] = (
+                    direction_repair.plan_id
+                )
+                progress["power_fuel_buffer"] = fuel_progress
+            progress["power_gate"] = assert_power_gate(bridge, site)
+            progress["recovery"] = recovery
+            checkpoint(scenario, bridge, store, progress, "prime")
+            phase_index = CHECKPOINT_PHASES.index("prime")
+
+        plates_stage = next(
+            value
+            for value in mission.stages
+            if value.id.endswith("-plates")
+        )
+        if phase_index < CHECKPOINT_PHASES.index("mining"):
+            catalog = PrototypeCatalog.from_dict(
+                bridge.prototype_catalog("player", page_size=200)
+            )
+            mission = authoritative_mission(
+                bridge,
+                mission.spec.id,
+            )
+            mission = with_live_capabilities(bridge, mission)
+            mining = compile_domain_plan(
+                bridge,
+                mission,
+                plates_stage,
+                Position.from_dict(site_data["center"]),
+                dict(site_data["bounds"]),
+                catalog,
+                domain="mining",
+                rates=MINING_RATES,
+            )
+            bridge = replenish_domain_supply(
+                scenario,
+                bridge,
+                mission,
+                bootstrap.id,
+                site,
+                observed_context,
+                catalog,
+                furnace_positions,
+                mining,
+                artifact_dir,
+                profile.profile_fingerprint,
+                args.seed,
+                args.timeout,
+                recovery,
+                domain="mining",
+            )
+            stage_plan(bridge, mining, artifact_dir)
+            bridge = drive_plan(
+                scenario,
+                bridge,
+                mining,
+                args.timeout,
+                bootstrap_id=bootstrap.id,
+                recovery=recovery,
+                exercise_restarts=False,
+            )
+            progress["mining_plan"] = {
+                "plan_id": mining.plan_id,
+                "revision_hash": mining.revision_hash,
+            }
+            mission = authoritative_mission(
+                bridge,
+                mission.spec.id,
+            )
+            progress["mission"] = mission.to_dict()
+            progress["recovery"] = recovery
+            checkpoint(scenario, bridge, store, progress, "mining")
+            phase_index = CHECKPOINT_PHASES.index("mining")
+
+        smelting_path = artifact_dir / "smelting-plan.json"
+        smelting = load_plan(smelting_path)
+        if phase_index < CHECKPOINT_PHASES.index("smelting-stock"):
+            catalog = PrototypeCatalog.from_dict(
+                bridge.prototype_catalog("player", page_size=200)
+            )
+            mission = authoritative_mission(
+                bridge,
+                mission.spec.id,
+            )
+            mission = with_live_capabilities(bridge, mission)
+            smelting = compile_domain_plan(
+                bridge,
+                mission,
+                plates_stage,
+                Position.from_dict(site_data["center"]),
+                dict(site_data["bounds"]),
+                catalog,
+                domain="smelting",
+                rates=PLATE_RATES,
+            )
+            write_json(smelting_path, smelting.to_dict())
+            bridge = replenish_domain_supply(
+                scenario,
+                bridge,
+                mission,
+                bootstrap.id,
+                site,
+                observed_context,
+                catalog,
+                furnace_positions,
+                smelting,
+                artifact_dir,
+                profile.profile_fingerprint,
+                args.seed,
+                args.timeout,
+                recovery,
+                domain="smelting",
+            )
+            progress["smelting_plan"] = {
+                "plan_id": smelting.plan_id,
+                "revision_hash": smelting.revision_hash,
+            }
+            progress["recovery"] = recovery
+            checkpoint(
+                scenario,
+                bridge,
+                store,
+                progress,
+                "smelting-stock",
+            )
+            phase_index = CHECKPOINT_PHASES.index("smelting-stock")
+
+        if phase_index < CHECKPOINT_PHASES.index("plates"):
+            if (
+                smelting is None
+                or smelting.planner_version
+                != SmeltingCapabilityPlanner.id
+                or not plan_fits_material_budget(
+                    smelting,
+                    mission,
+                )
+            ):
+                previous_version = (
+                    smelting.planner_version
+                    if smelting is not None
+                    else "missing"
+                )
+                print(
+                    "[smelting-stock] regenerating the unstarted "
+                    f"{previous_version} plan with "
+                    f"{SmeltingCapabilityPlanner.id}",
+                    flush=True,
+                )
+                catalog = PrototypeCatalog.from_dict(
+                    bridge.prototype_catalog("player", page_size=200)
+                )
+                mission = authoritative_mission(
+                    bridge,
+                    mission.spec.id,
+                )
+                mission = with_live_capabilities(bridge, mission)
+                write_json(
+                    artifact_dir / "smelting-site-context.json",
+                    planning_context(
+                        bridge,
+                        observed_context,
+                        site.center,
+                    ),
+                )
+                smelting = compile_domain_plan(
+                    bridge,
+                    mission,
+                    plates_stage,
+                    Position.from_dict(site_data["center"]),
+                    dict(site_data["bounds"]),
+                    catalog,
+                    domain="smelting",
+                    rates=PLATE_RATES,
+                )
+                write_json(smelting_path, smelting.to_dict())
+                bridge = replenish_domain_supply(
+                    scenario,
+                    bridge,
+                    mission,
+                    bootstrap.id,
+                    site,
+                    observed_context,
+                    catalog,
+                    furnace_positions,
+                    smelting,
+                    artifact_dir,
+                    profile.profile_fingerprint,
+                    args.seed,
+                    args.timeout,
+                    recovery,
+                    domain="smelting",
+                )
+                progress["smelting_plan"] = {
+                    "plan_id": smelting.plan_id,
+                    "revision_hash": smelting.revision_hash,
+                    "planner_version": smelting.planner_version,
+                    "regenerated_from": previous_version,
+                }
+                progress["updated_at"] = datetime.now(UTC).isoformat()
+                write_json(artifact_dir / "progress.json", progress)
+            if smelting is None:
+                raise RuntimeError(
+                    "smelting-stock checkpoint has no persisted plan"
+                )
+            stage_plan(bridge, smelting, artifact_dir)
+            bridge = drive_plan(
+                scenario,
+                bridge,
+                smelting,
+                args.timeout,
+                bootstrap_id=bootstrap.id,
+                recovery=recovery,
+                exercise_restarts=False,
+            )
+            progress["recovery"] = recovery
+
+        progress["power_gate"] = assert_power_gate(bridge, site)
+        mission = finalize_bootstrap_mission(
+            bridge,
+            mission.spec.id,
+            bootstrap.id,
+            mission.envelope.envelope_hash,
+        )
+        progress["mission"] = mission.to_dict()
+        progress["recovery"] = recovery
+        checkpoint(scenario, bridge, store, progress, "plates")
+
+        scenario.assert_clean_logs()
+        result = final_result(
+            bridge,
+            progress,
+            mission,
+            site_data,
+            recovery,
+            "plates",
+        )
+        if not result["ok"]:
+            raise AssertionError(
+                "powered-plate rate acceptance failed: "
+                f"{result['measured_rates']}"
+            )
+        if len(result["worker_ids"]) < 2:
+            raise AssertionError(
+                "fresh campaign did not activate two physical workers"
+            )
+        if len(result["contributing_workers"]) < 2:
+            raise AssertionError(
+                "fresh campaign did not record construction commits from "
+                "two physical workers"
+            )
+        write_json(artifact_dir / "result.json", result)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return hold_if_watching(args, scenario)
     finally:
         if bridge is not None:
             bridge.close()
         if store is not None:
             store.close()
         scenario.close()
+
+
+def hold_if_watching(
+    args: argparse.Namespace,
+    scenario: HeadlessScenario,
+) -> int:
+    if not (args.watch or args.open_client or args.joined_audit):
+        return 0
+    print(
+        "Fresh-world spectator server is ready at "
+        "127.0.0.1:34197. Press Ctrl+C to stop.",
+        flush=True,
+    )
+    if args.open_client:
+        open_factorio_client(scenario.mods)
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        return 0
 
 
 if __name__ == "__main__":

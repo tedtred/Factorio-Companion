@@ -3670,6 +3670,67 @@ class MissionEngineTests(unittest.TestCase):
         plan = planner.compile(sketch, smelting_capability)
         self.assertEqual(len(plan.work_packages), 2)
         self.assertEqual(plan.verification.domain, "smelting-outputs")
+        compact_stage = replace(
+            stage,
+            id="smelting-compact",
+            verification={
+                "domain": "smelting",
+                "output_rates": {
+                    "iron-plate": 60,
+                    "copper-plate": 30,
+                },
+            },
+        )
+        compact_mission = replace(mission, stages=(compact_stage,))
+        compact_sketch = replace(
+            sketch,
+            id="smelting-compact-sketch",
+            stage_id=compact_stage.id,
+            strategy_preferences={
+                **sketch.strategy_preferences,
+                "source_aligned_rows": True,
+                "compact_direct_outputs": True,
+            },
+        )
+        compact_plan = SmeltingCapabilityPlanner(
+            compact_mission,
+            compact_stage,
+            smelting_snapshot,
+            catalog,
+        ).compile(compact_sketch, smelting_capability)
+        compact_furnaces = [
+            action
+            for action in compact_plan.actions
+            if action.type == "build"
+            and action.payload.get("entity") == "stone-furnace"
+        ]
+        compact_chests = [
+            action
+            for action in compact_plan.actions
+            if action.type == "build"
+            and action.payload.get("entity") == "steel-chest"
+        ]
+        compact_rows = sorted(
+            {
+                math.floor(
+                    Position.from_dict(action.payload["position"]).y
+                )
+                for action in compact_furnaces
+            }
+        )
+        self.assertEqual(len(compact_furnaces), 6)
+        self.assertEqual(len(compact_chests), len(compact_furnaces))
+        self.assertEqual(len(compact_rows), 2)
+        self.assertGreaterEqual(compact_rows[1] - compact_rows[0], 60)
+        self.assertFalse(
+            any(
+                action.type == "build"
+                and action.payload.get("block_id", "").startswith(
+                    "smelting-output-"
+                )
+                for action in compact_plan.actions
+            )
+        )
         self.assertGreater(plan.verification.warmup_ticks, 3600)
         self.assertGreaterEqual(
             plan.verification.deadline_ticks,
@@ -3874,7 +3935,7 @@ class MissionEngineTests(unittest.TestCase):
             for action in plan.actions
             if action.payload.get("block_id") == "smelting-coal-trunk"
         ]
-        self.assertEqual(len(coal_trunk), 21)
+        self.assertEqual(len(coal_trunk), 17)
         self.assertEqual(
             len(
                 [
@@ -4075,19 +4136,28 @@ class MissionEngineTests(unittest.TestCase):
                 if neighbor_belt is None or neighbor_belt[0] == item:
                     continue
                 neighbor_item, neighbor_direction = neighbor_belt
-                side_by_side = (
-                    direction in {Direction.EAST, Direction.WEST}
-                    and neighbor_direction == direction
-                    and neighbor[1] != tile[1]
-                ) or (
-                    direction in {Direction.NORTH, Direction.SOUTH}
-                    and neighbor_direction == direction
-                    and neighbor[0] != tile[0]
-                )
-                self.assertTrue(
-                    side_by_side,
-                    f"{item} belt at {tile} connects to "
+                vectors = {
+                    Direction.NORTH: (0, -1),
+                    Direction.EAST: (1, 0),
+                    Direction.SOUTH: (0, 1),
+                    Direction.WEST: (-1, 0),
+                }
+                vector = vectors[direction]
+                neighbor_vector = vectors[neighbor_direction]
+                self.assertNotEqual(
+                    (tile[0] + vector[0], tile[1] + vector[1]),
+                    neighbor,
+                    f"{item} belt at {tile} discharges into "
                     f"{neighbor_item} at {neighbor}",
+                )
+                self.assertNotEqual(
+                    (
+                        neighbor[0] + neighbor_vector[0],
+                        neighbor[1] + neighbor_vector[1],
+                    ),
+                    tile,
+                    f"{neighbor_item} belt at {neighbor} discharges into "
+                    f"{item} at {tile}",
                 )
 
         input_rows: dict[int, list[int]] = {}

@@ -412,6 +412,10 @@ class FactorioBridge:
         *,
         task_id: str = "",
         package_id: str = "",
+        finalize: bool = False,
+        bootstrap_id: str = "",
+        mission_id: str = "",
+        envelope_hash: str = "",
         compact: bool = True,
         max_actions: int = 1,
     ) -> dict[str, Any]:
@@ -425,6 +429,11 @@ class FactorioBridge:
             payload["task_id"] = task_id
         if package_id:
             payload["package_id"] = package_id
+        if finalize:
+            payload["finalize"] = True
+            payload["bootstrap_id"] = bootstrap_id
+            payload["mission_id"] = mission_id
+            payload["envelope_hash"] = envelope_hash
         if compact:
             payload["compact"] = True
         if max_actions > 1:

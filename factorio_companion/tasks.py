@@ -101,6 +101,7 @@ class CompanionTask:
     reservation_id: str = ""
     work_packages: list[dict[str, Any]] = field(default_factory=list)
     verification: dict[str, Any] = field(default_factory=dict)
+    verification_state: dict[str, Any] = field(default_factory=dict)
     mission_id: str = ""
     mission_stage_id: str = ""
     mission_envelope_hash: str = ""
@@ -132,6 +133,9 @@ class CompanionTask:
             reservation_id=str(data.get("reservation_id", "")),
             work_packages=[dict(value) for value in data.get("work_packages", [])],
             verification=dict(data.get("verification") or {}),
+            verification_state=dict(
+                data.get("verification_state") or {}
+            ),
             mission_id=str(data.get("mission_id", "")),
             mission_stage_id=str(data.get("mission_stage_id", "")),
             mission_envelope_hash=str(data.get("mission_envelope_hash", "")),
@@ -163,6 +167,7 @@ class CompanionTask:
             "reservation_id": self.reservation_id,
             "work_packages": [dict(value) for value in self.work_packages],
             "verification": dict(self.verification),
+            "verification_state": dict(self.verification_state),
             "mission_id": self.mission_id,
             "mission_stage_id": self.mission_stage_id,
             "mission_envelope_hash": self.mission_envelope_hash,

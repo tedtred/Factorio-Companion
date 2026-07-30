@@ -240,7 +240,7 @@ class BootstrapState:
     stage: str = "survey"
     initial_inventory: dict[str, int] = field(default_factory=dict)
     selected_patch_ids: tuple[str, ...] = ()
-    selected_site: dict[str, float] = field(default_factory=dict)
+    selected_site: dict[str, Any] = field(default_factory=dict)
     depot_unit_number: int = 0
     worker_ids: tuple[str, ...] = ()
     blocker: str = ""
@@ -263,6 +263,7 @@ class BootstrapState:
     worker_state: dict[str, Any] = field(default_factory=dict)
     depot: dict[str, Any] = field(default_factory=dict)
     verification_state: dict[str, Any] = field(default_factory=dict)
+    craft_trigger_progress: dict[str, int] = field(default_factory=dict)
 
     @classmethod
     def from_dict(
@@ -292,12 +293,7 @@ class BootstrapState:
                 str(value)
                 for value in data.get("selected_patch_ids", [])
             ),
-            selected_site={
-                str(name): float(value)
-                for name, value in (
-                    data.get("selected_site") or {}
-                ).items()
-            },
+            selected_site=dict(data.get("selected_site") or {}),
             depot_unit_number=int(data.get("depot_unit_number", 0)),
             worker_ids=tuple(
                 str(value) for value in data.get("worker_ids", [])
@@ -343,6 +339,12 @@ class BootstrapState:
             verification_state=dict(
                 data.get("verification_state") or {}
             ),
+            craft_trigger_progress={
+                str(name): int(count)
+                for name, count in (
+                    data.get("craft_trigger_progress") or {}
+                ).items()
+            },
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -385,4 +387,7 @@ class BootstrapState:
             "worker_state": dict(self.worker_state),
             "depot": dict(self.depot),
             "verification_state": dict(self.verification_state),
+            "craft_trigger_progress": dict(
+                self.craft_trigger_progress
+            ),
         }

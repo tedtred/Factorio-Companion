@@ -1085,6 +1085,20 @@ def _overlap_is_legal(
     left: BlueprintEntity,
     right: BlueprintEntity,
 ) -> bool:
+    for endpoint, segment in ((left, right), (right, left)):
+        if (
+            segment.entity_type in {"pipe", "pipe-to-ground"}
+            and segment.metadata.get("template_role")
+            == "inter-port-route"
+            and any(
+                Position.from_dict(value) == segment.position
+                for value in endpoint.metadata.get(
+                    "legal_fluid_connection_positions",
+                    (),
+                )
+            )
+        ):
+            return True
     if (
         left.entity_type in RAIL_ENTITY_TYPES
         and right.entity_type in RAIL_ENTITY_TYPES

@@ -1,5 +1,5 @@
 {
-  "manifest_hash": "e0d3670b946af4b4a6e5c0389f03ffa976b5f5f229264c80d747a1188a4d530f",
+  "manifest_hash": "8b98aebc67d0bf418f7498a268c24312cc7194431a6654880cca2e609b2fbfe1",
   "manifest_schema": 1,
   "templates": [
     {
@@ -634,20 +634,25 @@
       "width": 6
     },
     {
-      "blueprint_string": "0eNqV1N1ugyAUB/BXMecaFutX1dsme4llWdCdLGQIBOiyxvjuozZxptaKN1yg/5+A59BDI86oDZcO6h5QOu44WqjfevjkBlvHlYQ6I7dHlw957ho0UB8ISNYh1NAoLvwMAa0sv73ewy/UMYGLH4eBbFDJRFmHrKMov7jEJViMIE23xXSXGABmE+gMk1Yr42iDwi1Jmr7EwevMw9lkB1uEs4cd7DGYjXeoZbC6Z61VsLrnYA9xMLteBuWSnTXT2Ug0lEuLxq13FU1G9d6ZdVLHhKAo/EcNb6lW4kH5J7Pyv6f+W0hzvZqNH2azjWz6JJsHZVf2XwSFH2ePG1n6bNXlVng6rncC3GF3/dXTxUtAMF9Ffu6VtU4ZrqKT6jSTHoisY9dKiMabLGqEar994AeNHfm8SKqsqvIyK45+GIY/gnjqGw==",
+      "blueprint_string": "0eNqVld9qgzAUh19FzrUpGv+0ejvYS4wxoj1sYTGRJN1WxHdf2g5XbNB4o5D4fed4yE8HaMQJe82lhXoAlJZbjgbqlwGOXGNruZJQ5/Ft6/wmT12DGuo0Bsk6hBoaxYVbiaFXht8eH+AH6mRXxHB293GMV2R0khmLrCMo37nER2V5FZJs3ZhtMgYI80loNZOmV9qSBoV9VJJslwT3WYRr6QZtGa5NN2j3wdpkg/UQbN3SaxVsnQ12ftCTSfSt1BElaT/Q+CZZLFnu8nLSEjXh0qC23uDcPHT+jil9TCEN15J8qb+7wHRMCILCldW8Jb0Sntzkd9Geq/6j0vPew9IFtlhhswW2DGL/5jqH90Gwnz2EFfYPvgqCvSxNwgqnXjgNgv0sXWGThaazINZN+jUGbrG7nO3pHxWDYC7Fbu2ZtVZprqIn1fVMOj4yll2OfnT95EeNUO2nA75Qm6u9KGmVV1VxyMu9u4zjL+d9SqI=",
       "capability": "steam-power",
       "entity_roles": {
         "1": "boiler",
-        "10": "fuel-belt",
+        "10": "fuel-buffer",
         "11": "fuel-inserter",
-        "12": "power-output",
-        "13": "steam",
+        "12": "fuel-loader",
+        "13": "power-output",
         "14": "steam",
         "15": "steam",
         "16": "steam",
-        "17": "water-input",
-        "18": "water-input",
+        "17": "steam",
+        "18": "steam",
+        "19": "steam",
         "2": "steam-engine",
+        "20": "steam",
+        "21": "steam",
+        "22": "water-input",
+        "23": "water-input",
         "3": "steam-engine",
         "4": "fuel-belt",
         "5": "fuel-belt",
@@ -663,12 +668,12 @@
         {
           "capacity_per_minute": 3600.0,
           "direction": "input",
-          "facing": 12,
+          "facing": 8,
           "id": "water-input",
           "material_kind": "fluid",
           "position": {
-            "x": -4,
-            "y": 0
+            "x": 0,
+            "y": 4
           }
         },
         {
@@ -678,7 +683,7 @@
           "id": "fuel-input",
           "material_kind": "item",
           "position": {
-            "x": -4,
+            "x": -5,
             "y": -3
           }
         },
@@ -689,8 +694,8 @@
           "id": "power-output",
           "material_kind": "power",
           "position": {
-            "x": 2,
-            "y": 3
+            "x": 4,
+            "y": 0
           }
         }
       ],
@@ -709,7 +714,7 @@
       "throughput_per_minute": 1800.0,
       "variant": "one-boiler-two-engine",
       "version": 1,
-      "width": 12
+      "width": 14
     }
   ]
 }

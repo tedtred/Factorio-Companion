@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 
 from factorio_companion.blueprint_ir import (
     AABB,
@@ -173,6 +174,47 @@ class BlueprintIRTests(unittest.TestCase):
         self.assertIn(
             "entity_collision",
             {issue.code for issue in report.issues},
+        )
+
+    def test_fluid_route_may_overlap_only_an_exported_connection_tile(self):
+        pump = BlueprintEntity(
+            "pump",
+            "offshore-pump",
+            Position(0.5, 0.5),
+            entity_type="offshore-pump",
+            width=2,
+            height=3,
+            metadata={
+                "legal_fluid_connection_positions": [
+                    {"x": 0.5, "y": 1.5}
+                ]
+            },
+        )
+        connection = BlueprintEntity(
+            "water:segment:0000",
+            "pipe",
+            Position(0.5, 1.5),
+            entity_type="pipe",
+            metadata={"template_role": "inter-port-route"},
+        )
+
+        self.assertTrue(
+            BlueprintIR(
+                "legal-fluid-port",
+                entities=(pump, connection),
+            ).validate().valid
+        )
+        self.assertFalse(
+            BlueprintIR(
+                "untyped-overlap",
+                entities=(
+                    pump,
+                    replace(
+                        connection,
+                        metadata={},
+                    ),
+                ),
+            ).validate().valid
         )
 
     def test_template_rotation_transforms_entities_and_ports(self):

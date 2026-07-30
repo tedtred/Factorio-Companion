@@ -1,0 +1,540 @@
+from __future__ import annotations
+
+import unittest
+from types import SimpleNamespace
+
+from factorio_companion.blueprint_ir import BlueprintEntity, BlueprintIR
+from factorio_companion.copilot_models import (
+    GoalSpec,
+    PlanAction,
+    PlanRevision,
+)
+from factorio_companion.fresh_bootstrap import (
+    BOOTSTRAP_RADIUS,
+    FRESH_BOOTSTRAP_PLANNER_VERSION,
+    STEAM_FUEL_RESERVE,
+    BootstrapSite,
+    _fuel_buffer_geometry,
+    _resource_patch_contract,
+    _temporary_smelting_fuel,
+    _trim_route_endpoint_overlaps,
+    bootstrap_mission,
+    bootstrap_worker_supply_targets,
+    compile_power_direction_repair,
+    inventory_preparation_plan,
+    project_hand_crafting,
+    select_bootstrap_site,
+    survey_plan,
+    survey_requirements_met,
+    survey_sector_centers,
+)
+from factorio_companion.models import Position
+from factorio_companion.procedural_planner import PrototypeCatalog
+from factorio_companion.world_state import ResourcePatch, SurveySector
+
+
+def craft_catalog() -> PrototypeCatalog:
+    return PrototypeCatalog.from_dict(
+        {
+            "items": [
+                {"name": name, "stack_size": 100}
+                for name in (
+                    "iron-plate",
+                    "iron-gear-wheel",
+                    "iron-ore",
+                    "transport-belt",
+                    "copper-ore",
+                    "copper-plate",
+                )
+            ],
+            "recipes": [
+                {
+                    "name": "iron-gear-wheel",
+                    "category": "crafting",
+                    "enabled": True,
+                    "ingredients": [
+                        {"name": "iron-plate", "amount": 2}
+                    ],
+                    "products": [
+                        {"name": "iron-gear-wheel", "amount": 1}
+                    ],
+                },
+                {
+                    "name": "transport-belt",
+                    "category": "crafting",
+                    "enabled": True,
+                    "ingredients": [
+                        {"name": "iron-plate", "amount": 1},
+                        {"name": "iron-gear-wheel", "amount": 1},
+                    ],
+                    "products": [
+                        {"name": "transport-belt", "amount": 2}
+                    ],
+                },
+            ],
+        }
+    )
+
+
+def patches() -> tuple[ResourcePatch, ...]:
+    return tuple(
+        ResourcePatch(
+            f"patch-{name}",
+            name,
+            "nauvis",
+            "player",
+            position,
+            {
+                "left_top_x": position.x - 8,
+                "left_top_y": position.y - 8,
+                "right_bottom_x": position.x + 8,
+                "right_bottom_y": position.y + 8,
+            },
+            100000,
+            100,
+            1,
+            1,
+        )
+        for name, position in (
+            ("coal", Position(-120, 0)),
+            ("copper-ore", Position(120, 0)),
+            ("iron-ore", Position(0, -120)),
+            ("stone", Position(0, 120)),
+        )
+    )
+
+
+class FreshBootstrapTests(unittest.TestCase):
+    def test_mission_binds_physical_bootstrap_permissions_and_stages(self):
+        mission = bootstrap_mission("unit", "capability-hash")
+
+        self.assertEqual(
+            mission.envelope.allowed_actions,
+            (
+                "construction",
+                "configuration",
+                "gathering",
+                "hand-crafting",
+                "research",
+            ),
+        )
+        self.assertEqual(
+            [stage.id for stage in mission.stages],
+            [
+                "stage-010-survey",
+                "stage-020-starter",
+                "stage-030-power",
+                "stage-035-research",
+                "stage-037-supply",
+                "stage-040-plates",
+            ],
+        )
+        self.assertEqual(
+            mission.spec.constraints["allowed_technologies"],
+            ["automation", "electric-mining-drill"],
+        )
+        self.assertEqual(mission.envelope.tolerance, 0.15)
+
+    def test_survey_spiral_is_unique_bounded_and_deterministic(self):
+        first = survey_sector_centers()
+        second = survey_sector_centers()
+
+        self.assertEqual(first, second)
+        self.assertEqual(first[0], Position(0, 0))
+        self.assertEqual(len(first), len(set(first)))
+        self.assertTrue(
+            all(
+                max(abs(value.x), abs(value.y)) <= BOOTSTRAP_RADIUS
+                for value in first
+            )
+        )
+
+    def test_survey_completion_requires_all_resources_and_water(self):
+        sectors = (
+            SurveySector(
+                "sector-1",
+                "nauvis",
+                "player",
+                Position(0, 0),
+                96,
+                {},
+                (),
+                100,
+                "worker-1",
+                water_found=True,
+            ),
+        )
+
+        self.assertTrue(survey_requirements_met(sectors, patches()))
+        self.assertFalse(survey_requirements_met(sectors, patches()[:-1]))
+
+    def test_site_selection_is_stable_and_avoids_resource_core(self):
+        context = {
+            "center": {"x": 0, "y": 0},
+            "radius": 384,
+            "offshore_pump_placements": [
+                {
+                    "name": "offshore-pump",
+                    "position": {"x": -180.5, "y": -0.5},
+                    "direction": 4,
+                }
+            ],
+            "resource_samples_by_name": {
+                value.resource: [
+                    {"position": value.center.to_dict(), "amount": 1000}
+                ]
+                for value in patches()
+            },
+            "water_rows": [
+                {"y": y, "start_x": -200, "end_x": -181}
+                for y in range(-30, 31)
+            ],
+            "blockers": [],
+        }
+
+        first = select_bootstrap_site(context, patches())
+        second = select_bootstrap_site(context, patches())
+
+        self.assertEqual(first, second)
+        self.assertEqual(first.resource_patch_ids, second.resource_patch_ids)
+        self.assertLessEqual(
+            first.bounds["right"] - first.bounds["left"],
+            96,
+        )
+
+    def test_hand_craft_projection_aggregates_shared_intermediates(self):
+        projection = project_hand_crafting(
+            craft_catalog(),
+            {"transport-belt": 5},
+            initial_inventory={"iron-plate": 1},
+        )
+
+        self.assertEqual(projection.boundary_items, {"iron-plate": 8})
+        self.assertEqual(
+            [(step.item, step.craft_count, step.output_amount) for step in projection.steps],
+            [
+                ("iron-gear-wheel", 3, 3),
+                ("transport-belt", 3, 6),
+            ],
+        )
+        self.assertEqual(
+            projection.projected_inventory,
+            {"transport-belt": 1},
+        )
+
+    def test_survey_plan_is_schema_five_and_bootstrap_supplied(self):
+        mission = bootstrap_mission("plan", "capability-hash")
+        plan = survey_plan(
+            mission,
+            "bootstrap-1",
+            (Position(0, 0), Position(96, 0)),
+            world_profile_fingerprint="world",
+            seed=424242,
+        )
+
+        self.assertEqual(plan.revision_schema, 5)
+        self.assertEqual(
+            plan.planner_version,
+            FRESH_BOOTSTRAP_PLANNER_VERSION,
+        )
+        self.assertEqual(plan.work_packages[0].supply_mode, "bootstrap")
+        self.assertEqual(plan.mission_envelope_hash, mission.envelope.envelope_hash)
+        self.assertIsNotNone(plan.layout_contract)
+
+    def test_route_trimming_keeps_adjacent_fluid_connection_tile(self):
+        pump = BlueprintEntity(
+            "pump",
+            "offshore-pump",
+            Position(0.5, 0.5),
+            width=3,
+            height=2,
+        )
+        duplicate = BlueprintEntity(
+            "duplicate",
+            "pipe",
+            Position(0.5, 0.5),
+        )
+        connection = BlueprintEntity(
+            "connection",
+            "pipe",
+            Position(0.5, 1.5),
+        )
+        route = BlueprintIR(
+            "water",
+            entities=(duplicate, connection),
+        )
+
+        trimmed = _trim_route_endpoint_overlaps(route, (pump,))
+
+        self.assertEqual(
+            [entity.id for entity in trimmed.entities],
+            ["connection"],
+        )
+
+    def test_smelting_fuel_matches_stack_batched_transfer_actions(self):
+        self.assertEqual(
+            _temporary_smelting_fuel(
+                craft_catalog(),
+                iron_plates=103,
+                copper_plates=6,
+            ),
+            12,
+        )
+
+    def test_stored_power_fuel_lane_derives_rotated_buffer_geometry(self):
+        previews = tuple(
+            {
+                "name": "transport-belt",
+                "position": {"x": -40.5, "y": y},
+                "direction": 8,
+                "role": "fuel-belt",
+            }
+            for y in (4.5, 5.5, 6.5, 7.5, 8.5, 9.5)
+        )
+
+        self.assertEqual(
+            _fuel_buffer_geometry(previews),
+            (
+                Position(-40.5, 2.5),
+                Position(-40.5, 3.5),
+                0,
+            ),
+        )
+
+    def test_bootstrap_supply_targets_include_physical_transfers(self):
+        plan = SimpleNamespace(
+            required_items={
+                "burner-inserter": 1,
+                "wooden-chest": 1,
+            },
+            actions=(
+                PlanAction(
+                    "fill",
+                    "transfer_inventory",
+                    "Fill fuel.",
+                    {
+                        "source_kind": "worker",
+                        "items": {"coal": STEAM_FUEL_RESERVE},
+                    },
+                ),
+                PlanAction(
+                    "ignore",
+                    "transfer_inventory",
+                    "Unrelated depot transfer.",
+                    {
+                        "source_kind": "entity",
+                        "items": {"coal": 10},
+                    },
+                ),
+            ),
+        )
+
+        self.assertEqual(
+            bootstrap_worker_supply_targets(plan),
+            {
+                "burner-inserter": 1,
+                "coal": STEAM_FUEL_RESERVE,
+                "wooden-chest": 1,
+            },
+        )
+
+    def test_direction_repair_corrects_both_persisted_inserters(self):
+        mission = bootstrap_mission("repair", "capability-hash")
+        power = PlanRevision(
+            "power-plan",
+            1,
+            GoalSpec(
+                "power-goal",
+                "Build power.",
+                "Power",
+                player_index=1,
+                force="player",
+                surface="nauvis",
+            ),
+            "Power",
+            "Stored power plan.",
+            (),
+            entity_previews=(
+                *(
+                    {
+                        "name": "transport-belt",
+                        "position": {"x": -40.5, "y": y},
+                        "direction": 8,
+                        "role": "fuel-belt",
+                    }
+                    for y in (
+                        4.5,
+                        5.5,
+                        6.5,
+                        7.5,
+                        8.5,
+                        9.5,
+                    )
+                ),
+                {
+                    "name": "burner-inserter",
+                    "position": {"x": -41.5, "y": 7.5},
+                    "direction": 12,
+                    "role": "fuel-inserter",
+                },
+                {
+                    "name": "boiler",
+                    "position": {"x": -43.5, "y": 8},
+                    "direction": 8,
+                    "role": "boiler",
+                },
+            ),
+        )
+        site = BootstrapSite(
+            Position(-16, 48),
+            {
+                "left": -64,
+                "top": 0,
+                "right": 32,
+                "bottom": 96,
+            },
+            {},
+            (),
+            (0.0, 0, 0.0, 0.0, 0.0),
+        )
+
+        repair = compile_power_direction_repair(
+            mission,
+            "bootstrap-1",
+            power,
+            site,
+            {},
+            craft_catalog(),
+            world_profile_fingerprint="world",
+            seed=424242,
+        )
+
+        by_id = {action.id: action for action in repair.actions}
+        self.assertEqual(
+            by_id[
+                "bootstrap-correct-power-buffer-loader"
+            ].payload["direction"],
+            0,
+        )
+        self.assertEqual(
+            by_id[
+                "bootstrap-correct-power-fuel-inserter"
+            ].payload["direction"],
+            4,
+        )
+        self.assertEqual(
+            by_id["bootstrap-prime-power-boiler"].payload[
+                "source_position"
+            ],
+            {"x": -40.5, "y": 2.5},
+        )
+
+    def test_temporary_furnaces_load_a_cycle_before_unloading(self):
+        mission = bootstrap_mission("batches", "capability-hash")
+        site = BootstrapSite(
+            Position(0, 0),
+            {
+                "left": -48,
+                "top": -48,
+                "right": 48,
+                "bottom": 48,
+            },
+            {},
+            (),
+            (0.0, 0, 0.0, 0.0, 0.0),
+        )
+
+        plan, _ = inventory_preparation_plan(
+            mission,
+            "bootstrap-1",
+            {},
+            site,
+            {
+                "resource_samples_by_name": {
+                    "coal": [{"position": {"x": 20, "y": 20}}],
+                    "iron-ore": [
+                        {"position": {"x": 10, "y": 10}}
+                    ],
+                },
+                "blockers": [],
+            },
+            craft_catalog(),
+            stage_suffix="plates",
+            plan_suffix="batch-order",
+            targets={"transport-belt": 268},
+            furnace_positions=(
+                Position(-2, 0),
+                Position(2, 0),
+            ),
+            world_profile_fingerprint="world",
+            seed=424242,
+        )
+
+        action_ids = [action.id for action in plan.actions]
+        load_second = (
+            "bootstrap-batch-order-load-iron-ore-01-02"
+        )
+        unload_first = (
+            "bootstrap-batch-order-unload-iron-ore-01-01"
+        )
+        self.assertLess(
+            action_ids.index(load_second),
+            action_ids.index(unload_first),
+        )
+        second_cycle_load = next(
+            action
+            for action in plan.actions
+            if action.id
+            == "bootstrap-batch-order-load-iron-ore-02-01"
+        )
+        self.assertIn(
+            "bootstrap-batch-order-unload-iron-ore-01-01",
+            second_cycle_load.depends_on,
+        )
+
+    def test_mining_contract_binds_the_surveyed_resource_patch(self):
+        context = {
+            "resource_patches_by_name": {
+                "iron-ore": [
+                    {
+                        "id": "patch-b",
+                        "bounding_box": {
+                            "left_top_x": 20.5,
+                            "left_top_y": 10.5,
+                            "right_bottom_x": 40.5,
+                            "right_bottom_y": 30.5,
+                        },
+                    },
+                    {
+                        "id": "patch-a",
+                        "bounding_box": {
+                            "left": 20.5,
+                            "top": 10.5,
+                            "right": 40.5,
+                            "bottom": 30.5,
+                        },
+                    },
+                ]
+            }
+        }
+
+        self.assertEqual(
+            _resource_patch_contract(
+                context,
+                "iron-ore",
+                Position(25.5, 20.5),
+            ),
+            {
+                "resource_patch_id": "patch-a",
+                "resource_patch_bounds": {
+                    "left": 20.5,
+                    "top": 10.5,
+                    "right": 40.5,
+                    "bottom": 30.5,
+                },
+            },
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
