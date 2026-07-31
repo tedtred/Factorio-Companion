@@ -20,6 +20,7 @@ from factorio_companion.copilot_models import (
     StrategyCandidate,
     TechnologySpec,
     ValidationIssue,
+    WorkPackage,
 )
 from factorio_companion.mission_engine import (
     AdvancedOilComponentsCapabilityPlanner,
@@ -40,6 +41,7 @@ from factorio_companion.mission_engine import (
     WaterFedAssemblyCapabilityPlanner,
     _bind_explicit_power_connections,
     _bounded_outside_corridor_path,
+    _planned_natural_clearances,
     _resource_patch_blockers,
     _select_strategy_candidate,
     _site_transport_discharge_tiles,
@@ -596,6 +598,28 @@ class MissionEngineTests(unittest.TestCase):
             },
             depends_on=(first.id,),
         )
+        third = PlanAction(
+            "pole-3",
+            "build",
+            "Build third pole from an explicit BlueprintIR parent.",
+            {
+                "entity": "medium-electric-pole",
+                "item": "medium-electric-pole",
+                "position": {"x": 24.5, "y": 0.5},
+                "power_parent_position": second.payload["position"],
+                "power_parent_entity": "medium-electric-pole",
+            },
+        )
+        local_service = PlanAction(
+            "pole-local-service",
+            "build",
+            "Build an unwired local service pole.",
+            {
+                "entity": "medium-electric-pole",
+                "item": "medium-electric-pole",
+                "position": {"x": 24.5, "y": 8.5},
+            },
+        )
         plan = PlanRevision(
             "power-plan",
             1,
@@ -609,7 +633,27 @@ class MissionEngineTests(unittest.TestCase):
             ),
             "Powered line",
             "Build an explicitly wired pole line.",
-            (first, second),
+            (first, second, third, local_service),
+            work_packages=(
+                WorkPackage(
+                    "package-1",
+                    (
+                        local_service.id,
+                        third.id,
+                        second.id,
+                        first.id,
+                    ),
+                    {"medium-electric-pole": 4},
+                    (
+                        (
+                            local_service.id,
+                            third.id,
+                            second.id,
+                            first.id,
+                        ),
+                    ),
+                ),
+            ),
         )
 
         bound = _bind_explicit_power_connections(
@@ -646,6 +690,177 @@ class MissionEngineTests(unittest.TestCase):
         self.assertEqual(
             bound.actions[1].payload["power_parent_position"],
             first.payload["position"],
+        )
+        self.assertEqual(
+            bound.actions[2].payload["power_parent_action_id"],
+            second.id,
+        )
+        self.assertIn(second.id, bound.actions[2].depends_on)
+        self.assertEqual(
+            bound.work_packages[0].action_ids,
+            (
+                first.id,
+                second.id,
+                third.id,
+                local_service.id,
+            ),
+        )
+        self.assertEqual(
+            bound.work_packages[0].supply_batches,
+            (
+                (
+                    first.id,
+                    second.id,
+                    third.id,
+                    local_service.id,
+                ),
+            ),
+        )
+        self.assertEqual(
+            bound.actions[3].payload["power_parent_action_id"],
+            third.id,
+        )
+
+    def test_power_tree_is_owned_by_one_package_without_a_wait_cycle(self):
+        catalog = PrototypeCatalog.from_dict(
+            {
+                "items": [
+                    {"name": "medium-electric-pole", "stack_size": 50},
+                ],
+                "entities": [
+                    {
+                        "name": "medium-electric-pole",
+                        "item": "medium-electric-pole",
+                        "type": "electric-pole",
+                        "max_wire_distance": 9,
+                        "supply_area_distance": 3.5,
+                    },
+                ],
+            }
+        )
+        root = PlanAction(
+            "root-pole",
+            "build",
+            "Build root pole.",
+            {
+                "entity": "medium-electric-pole",
+                "item": "medium-electric-pole",
+                "position": {"x": 8.5, "y": 0.5},
+            },
+        )
+        trunk = PlanAction(
+            "trunk-pole",
+            "build",
+            "Build trunk pole.",
+            {
+                "entity": "medium-electric-pole",
+                "item": "medium-electric-pole",
+                "position": {"x": 16.5, "y": 0.5},
+            },
+            depends_on=(root.id,),
+        )
+        service = PlanAction(
+            "service-pole",
+            "build",
+            "Build local service pole.",
+            {
+                "entity": "medium-electric-pole",
+                "item": "medium-electric-pole",
+                "position": {"x": 16.5, "y": 8.5},
+                "power_parent_position": trunk.payload["position"],
+            },
+        )
+        package_one_work = PlanAction(
+            "package-one-work",
+            "set_recipe",
+            "Configure package one.",
+        )
+        package_two_work = PlanAction(
+            "package-two-work",
+            "set_recipe",
+            "Configure package two.",
+        )
+        plan = PlanRevision(
+            "split-power-plan",
+            1,
+            GoalSpec(
+                "split-power-goal",
+                "Power both packages.",
+                "Power both packages",
+                1,
+                "player",
+                "nauvis",
+            ),
+            "Split power",
+            "Bind one power tree across two work regions.",
+            (
+                root,
+                trunk,
+                service,
+                package_one_work,
+                package_two_work,
+            ),
+            work_packages=(
+                WorkPackage(
+                    "package-1",
+                    (root.id, package_one_work.id),
+                    {"medium-electric-pole": 1},
+                    ((root.id, package_one_work.id),),
+                ),
+                WorkPackage(
+                    "package-2",
+                    (
+                        service.id,
+                        trunk.id,
+                        package_two_work.id,
+                    ),
+                    {"medium-electric-pole": 2},
+                    (
+                        (
+                            service.id,
+                            trunk.id,
+                            package_two_work.id,
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        bound = _bind_explicit_power_connections(
+            plan,
+            catalog,
+            {
+                "power_producers": [{"electric_network_id": 2}],
+                "power_poles": [
+                    {
+                        "name": "medium-electric-pole",
+                        "position": {"x": 0.5, "y": 0.5},
+                        "electric_network_id": 2,
+                        "copper_connection_count": 1,
+                    },
+                ],
+            },
+        )
+
+        package_by_action = {
+            action_id: package.id
+            for package in bound.work_packages
+            for action_id in package.action_ids
+        }
+        self.assertEqual(
+            {
+                package_by_action[action.id]
+                for action in (root, trunk, service)
+            },
+            {"package-2"},
+        )
+        self.assertEqual(
+            package_by_action[package_one_work.id],
+            "package-1",
+        )
+        self.assertEqual(
+            package_by_action[package_two_work.id],
+            "package-2",
         )
 
     def test_schema_two_topology_gets_at_most_three_repairs(self):
@@ -2474,6 +2689,279 @@ class MissionEngineTests(unittest.TestCase):
             {"x": 22.5, "y": 0.5},
         )
 
+    def test_solid_output_egress_respects_entity_collision_footprints(self):
+        spec = MissionSpec(
+            "mission-output-footprint",
+            "Build circuits.",
+            "Circuit output",
+            1,
+            "player",
+        )
+        envelope = MissionEnvelope(
+            spec.id,
+            1,
+            "player",
+            ("nauvis",),
+            (
+                {
+                    "id": "zone",
+                    "surface": "nauvis",
+                    "left_top_x": -32,
+                    "left_top_y": -32,
+                    "right_bottom_x": 64,
+                    "right_bottom_y": 64,
+                },
+            ),
+        )
+        stage = MissionStage(
+            "circuits",
+            spec.id,
+            1,
+            "construction",
+            "Build circuits.",
+            verification={
+                "domain": "solid-assembly",
+                "target_item": "electronic-circuit",
+                "target_rate_per_minute": 60,
+            },
+        )
+        mission = MissionState(spec, envelope, (stage,))
+        catalog = PrototypeCatalog.from_dict(
+            {
+                "items": [
+                    {"name": "assembling-machine-1", "stack_size": 50},
+                    {"name": "fast-inserter", "stack_size": 50},
+                    {"name": "steel-chest", "stack_size": 50},
+                ],
+                "entities": [
+                    {
+                        "name": "assembling-machine-1",
+                        "item": "assembling-machine-1",
+                        "type": "assembling-machine",
+                        "collision_box": {
+                            "left_top": {"x": -1.4, "y": -1.4},
+                            "right_bottom": {"x": 1.4, "y": 1.4},
+                        },
+                    },
+                    {
+                        "name": "fast-inserter",
+                        "item": "fast-inserter",
+                        "type": "inserter",
+                    },
+                    {
+                        "name": "steel-chest",
+                        "item": "steel-chest",
+                        "type": "container",
+                    },
+                ],
+            }
+        )
+        output_inserter = PlanAction(
+            "output-inserter",
+            "build",
+            "Build output inserter.",
+            {
+                "entity": "fast-inserter",
+                "item": "fast-inserter",
+                "position": {"x": 19.5, "y": 0.5},
+                "block_id": "block-circuits",
+            },
+        )
+        chest = PlanAction(
+            "output-chest",
+            "build",
+            "Build output chest.",
+            {
+                "entity": "steel-chest",
+                "item": "steel-chest",
+                "position": {"x": 20.5, "y": 0.5},
+                "block_id": "block-circuits",
+            },
+            depends_on=(output_inserter.id,),
+        )
+        adjacent_machine = PlanAction(
+            "adjacent-machine",
+            "build",
+            "Build the neighboring machine.",
+            {
+                "entity": "assembling-machine-1",
+                "item": "assembling-machine-1",
+                "position": {"x": 23.5, "y": 0.5},
+                "block_id": "block-circuits",
+            },
+        )
+        base = PlanRevision(
+            "output-footprint-plan",
+            1,
+            GoalSpec(
+                "output-footprint-goal",
+                stage.objective,
+                stage.objective,
+                1,
+                "player",
+                "nauvis",
+                target_item="electronic-circuit",
+                target_rate=60,
+            ),
+            "Circuit output",
+            "Build a circuit output beside another machine.",
+            (output_inserter, chest, adjacent_machine),
+            production_blocks=(
+                ProductionBlock(
+                    "block-circuits",
+                    "electronic-circuit",
+                    "assembling-machine-1",
+                    1,
+                    0,
+                    Position(16.5, 0.5),
+                    {"iron-plate": 60},
+                    {"electronic-circuit": 60},
+                    (),
+                    (
+                        output_inserter.id,
+                        chest.id,
+                        adjacent_machine.id,
+                    ),
+                    {
+                        "left_top_x": 16,
+                        "left_top_y": -2,
+                        "right_bottom_x": 25,
+                        "right_bottom_y": 2,
+                    },
+                ),
+            ),
+        )
+
+        plan = SolidAssemblyCapabilityPlanner(
+            mission,
+            stage,
+            snapshot(),
+            catalog,
+            StubProceduralPlanner(),
+        )._register_output_contracts(
+            base,
+            "electronic-circuit",
+            60,
+        )
+
+        register = next(
+            action for action in plan.actions if action.type == "register_input"
+        )
+        self.assertEqual(
+            register.payload["egress_direction"],
+            Direction.SOUTH,
+        )
+        self.assertEqual(
+            register.payload["egress_belt_position"],
+            {"x": 20.5, "y": 2.5},
+        )
+
+    def test_planned_natural_clearance_binds_builds_and_output_runways(self):
+        catalog = PrototypeCatalog.from_dict(
+            {
+                "entities": [
+                    {
+                        "name": "assembling-machine-1",
+                        "item": "assembling-machine-1",
+                        "type": "assembling-machine",
+                        "collision_box": {
+                            "left_top": {"x": -1.4, "y": -1.4},
+                            "right_bottom": {"x": 1.4, "y": 1.4},
+                        },
+                    },
+                    {
+                        "name": "wooden-chest",
+                        "item": "wooden-chest",
+                        "type": "container",
+                    },
+                ],
+            }
+        )
+        plan = PlanRevision(
+            "natural-clearance-plan",
+            1,
+            GoalSpec(
+                "natural-clearance-goal",
+                "Build a compact cell.",
+                "Build a compact cell.",
+                1,
+                "player",
+                "nauvis",
+            ),
+            "Compact cell",
+            "Build through approved natural terrain.",
+            (
+                PlanAction(
+                    "build-machine",
+                    "build",
+                    "Build machine.",
+                    {
+                        "entity": "assembling-machine-1",
+                        "position": {"x": 10.5, "y": 10.5},
+                    },
+                ),
+                PlanAction(
+                    "register-output",
+                    "register_input",
+                    "Register output.",
+                    {
+                        "entity": "wooden-chest",
+                        "position": {"x": 20.5, "y": 20.5},
+                        "egress_direction": Direction.EAST,
+                    },
+                ),
+            ),
+            entity_previews=(
+                {
+                    "name": "assembling-machine-1",
+                    "position": {"x": 10.5, "y": 10.5},
+                },
+            ),
+        )
+        context = {
+            "blockers": [
+                {
+                    "name": "tree-01",
+                    "type": "tree",
+                    "force": "neutral",
+                    "unit_number": 101,
+                    "position": {"x": 11.5, "y": 10.5},
+                },
+                {
+                    "name": "rock-big",
+                    "type": "simple-entity",
+                    "force": "neutral",
+                    "unit_number": 102,
+                    "position": {"x": 24.5, "y": 20.5},
+                },
+                {
+                    "name": "tree-02",
+                    "type": "tree",
+                    "force": "neutral",
+                    "unit_number": 103,
+                    "position": {"x": 40.5, "y": 40.5},
+                },
+                {
+                    "name": "wooden-chest",
+                    "type": "container",
+                    "force": "player",
+                    "unit_number": 104,
+                    "position": {"x": 10.5, "y": 10.5},
+                },
+            ]
+        }
+
+        clearances = _planned_natural_clearances(
+            plan,
+            context,
+            catalog,
+        )
+
+        self.assertEqual(
+            [value["unit_number"] for value in clearances],
+            [101, 102],
+        )
+
     def test_advanced_assembly_reports_an_unresolved_fluid_boundary(self):
         spec = MissionSpec(
             "mission-advanced",
@@ -2712,6 +3200,9 @@ class MissionEngineTests(unittest.TestCase):
                         {"position": {"x": 28.5, "y": 0.5}},
                         {"position": {"x": 32.5, "y": 0.5}},
                         {"position": {"x": 36.5, "y": 0.5}},
+                        {"position": {"x": 80.5, "y": 0.5}},
+                        {"position": {"x": 84.5, "y": 0.5}},
+                        {"position": {"x": 88.5, "y": 0.5}},
                     ],
                     "copper-ore": [
                         {"position": {"x": 24.5, "y": 16.5}},
@@ -2719,6 +3210,39 @@ class MissionEngineTests(unittest.TestCase):
                     ],
                     "uranium-ore": [
                         {"position": {"x": 28.5, "y": -1.5}},
+                    ],
+                },
+                "resource_patches_by_name": {
+                    "iron-ore": [
+                        {
+                            "id": "near-iron",
+                            "bounding_box": {
+                                "left_top_x": 20,
+                                "left_top_y": -4,
+                                "right_bottom_x": 40,
+                                "right_bottom_y": 4,
+                            },
+                        },
+                        {
+                            "id": "preferred-iron",
+                            "bounding_box": {
+                                "left_top_x": 78,
+                                "left_top_y": -4,
+                                "right_bottom_x": 92,
+                                "right_bottom_y": 4,
+                            },
+                        },
+                    ],
+                    "copper-ore": [
+                        {
+                            "id": "preferred-copper",
+                            "bounding_box": {
+                                "left_top_x": 20,
+                                "left_top_y": 12,
+                                "right_bottom_x": 32,
+                                "right_bottom_y": 20,
+                            },
+                        },
                     ],
                 },
                 "power_poles": [
@@ -2921,6 +3445,36 @@ class MissionEngineTests(unittest.TestCase):
                 ]
             ),
             2,
+        )
+        preferred_sketch = replace(
+            local_sketch,
+            id=f"{local_sketch.id}-preferred-patches",
+            strategy_preferences={
+                **local_sketch.strategy_preferences,
+                "preferred_resource_patch_ids": [
+                    "preferred-iron",
+                    "preferred-copper",
+                ],
+            },
+        )
+        preferred_plan = MiningCapabilityPlanner(
+            mission,
+            stage,
+            mining_snapshot,
+            catalog,
+        ).compile(preferred_sketch, mining_capability)
+        preferred_iron = [
+            action
+            for action in preferred_plan.actions
+            if action.type == "register_input"
+            and action.payload.get("item") == "iron-ore"
+        ]
+        self.assertTrue(preferred_iron)
+        self.assertTrue(
+            all(
+                float(action.payload["position"]["x"]) >= 78
+                for action in preferred_iron
+            )
         )
         local_build_tiles = {
             (
@@ -3824,6 +4378,22 @@ class MissionEngineTests(unittest.TestCase):
             if action.type == "register_input"
         ]
         self.assertEqual(len(register_actions), 12)
+        for action in register_actions:
+            chest = Position.from_dict(action.payload["position"])
+            self.assertEqual(
+                action.payload["egress_direction"],
+                Direction.SOUTH,
+            )
+            self.assertEqual(
+                Position.from_dict(
+                    action.payload["egress_inserter_position"]
+                ),
+                chest.offset(0, 1),
+            )
+            self.assertEqual(
+                Position.from_dict(action.payload["egress_belt_position"]),
+                chest.offset(0, 2),
+            )
         self.assertEqual(
             {
                 item: sum(
@@ -4072,8 +4642,16 @@ class MissionEngineTests(unittest.TestCase):
             )
             output_chest_action = actions_by_id[action.depends_on[0]]
             self.assertIn(source_action.id, output_chest_action.depends_on)
-            self.assertNotIn("egress_inserter_position", action.payload)
-            self.assertNotIn("egress_belt_position", action.payload)
+            self.assertEqual(
+                Position.from_dict(
+                    action.payload["egress_inserter_position"]
+                ),
+                chest.offset(0, 1),
+            )
+            self.assertEqual(
+                Position.from_dict(action.payload["egress_belt_position"]),
+                chest.offset(0, 2),
+            )
         self.assertNotIn(
             (-25, -3),
             {
@@ -5473,6 +6051,38 @@ class MissionEngineTests(unittest.TestCase):
             )
         )
         self.assertLess(abs(plan.anchor.y - endpoint["position"]["y"]), 200)
+
+        compact_stage = replace(
+            stage,
+            verification={
+                **stage.verification,
+                "lab_count": 1,
+            },
+        )
+        compact_mission = replace(
+            mission,
+            stages=(compact_stage,),
+        )
+        compact_sketch = RuleBasedMissionStrategist().plan_sketch(
+            compact_mission,
+            compact_stage,
+            capabilities,
+            (),
+        )
+        compact_plan = ScienceLabCapabilityPlanner(
+            compact_mission,
+            compact_stage,
+            lab_snapshot,
+            catalog,
+        ).compile(compact_sketch, capabilities)
+        self.assertEqual(
+            sum(
+                action.payload.get("entity") == "lab"
+                for action in compact_plan.actions
+            ),
+            1,
+        )
+        self.assertEqual(compact_plan.mission_quote["power_kw"], 86.0)
 
     def test_rocket_launch_plan_binds_existing_silo_identity(self):
         spec = MissionSpec(

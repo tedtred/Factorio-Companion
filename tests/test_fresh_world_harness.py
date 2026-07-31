@@ -137,6 +137,33 @@ class FreshWorldHarnessTests(unittest.TestCase):
             (ROOT / "artifacts" / "test-fresh-unique").resolve(),
         )
 
+    def test_red_science_target_uses_the_foreman_acceptance_path(self):
+        args = parse_args(
+            [
+                "--stop-after",
+                "red-science",
+                "--seed",
+                "424242",
+            ]
+        )
+        runner = (
+            ROOT / "scripts" / "run_headless_fresh_campaign.py"
+        ).read_text(encoding="utf-8")
+
+        self.assertEqual(args.stop_after, "red-science")
+        self.assertIn("automation_science_foreman_mission(", runner)
+        self.assertIn("MissionEngine(", runner)
+        self.assertIn('"stage-020-logistics-research"', runner)
+        self.assertIn('"research-batch"', runner)
+        self.assertIn('"logistics-unlocked"', runner)
+        self.assertIn('"red-production-stock"', runner)
+        self.assertIn('"red-production"', runner)
+        self.assertIn(
+            '"stage-030-red-science-production"',
+            runner,
+        )
+        self.assertNotIn('"red-module-1-stock"', runner)
+
     def test_runner_has_no_caller_selected_starting_inventory(self):
         runner = (
             ROOT / "scripts" / "run_headless_fresh_campaign.py"

@@ -301,6 +301,39 @@ class GeometryTemplateRegistry:
             position,
             quarter_turns=turns,
         )
+        if spec.capability == "solid-machine-cell":
+            transformed = BlueprintIR(
+                label=transformed.label,
+                description=transformed.description,
+                entities=tuple(
+                    (
+                        entity
+                        if entity.metadata.get("template_role") != "machine"
+                        else BlueprintEntity(
+                            id=entity.id,
+                            name=entity.name,
+                            position=entity.position,
+                            direction=0,
+                            recipe=entity.recipe,
+                            belt_to_ground_type=(
+                                entity.belt_to_ground_type
+                            ),
+                            entity_type=entity.entity_type,
+                            width=entity.width,
+                            height=entity.height,
+                            metadata=dict(entity.metadata),
+                        )
+                    )
+                    for entity in transformed.entities
+                ),
+                tiles=transformed.tiles,
+                wires=transformed.wires,
+                ports=transformed.ports,
+                capability_fingerprint=(
+                    transformed.capability_fingerprint
+                ),
+                source_plan_hash=transformed.source_plan_hash,
+            )
         transformed.validate(catalog).require()
         bounds = transformed.bounds
         if bounds is None:

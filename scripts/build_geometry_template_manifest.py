@@ -7,7 +7,7 @@ import hashlib
 import json
 import math
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -110,7 +110,7 @@ def solid_one_input() -> OwnedTemplate:
             "inserter",
             0,
             -2,
-            direction=8,
+            direction=0,
             entity_type="inserter",
             role="input-inserter-1",
         ),
@@ -129,7 +129,7 @@ def solid_one_input() -> OwnedTemplate:
             "inserter",
             0,
             2,
-            direction=8,
+            direction=0,
             entity_type="inserter",
             role="output-inserter",
         ),
@@ -215,7 +215,7 @@ def solid_two_input() -> OwnedTemplate:
             "inserter",
             -1,
             -2,
-            direction=8,
+            direction=0,
             entity_type="inserter",
             role="input-inserter-1",
         ),
@@ -224,7 +224,7 @@ def solid_two_input() -> OwnedTemplate:
             "long-handed-inserter",
             1,
             -2,
-            direction=8,
+            direction=0,
             entity_type="inserter",
             role="input-inserter-2",
         ),
@@ -243,7 +243,7 @@ def solid_two_input() -> OwnedTemplate:
             "inserter",
             0,
             2,
-            direction=8,
+            direction=0,
             entity_type="inserter",
             role="output-inserter",
         ),
@@ -344,7 +344,7 @@ def solid_three_input() -> OwnedTemplate:
             "inserter",
             -1,
             -2,
-            direction=8,
+            direction=0,
             entity_type="inserter",
             role="input-inserter-1",
         ),
@@ -353,7 +353,7 @@ def solid_three_input() -> OwnedTemplate:
             "long-handed-inserter",
             1,
             -2,
-            direction=8,
+            direction=0,
             entity_type="inserter",
             role="input-inserter-2",
         ),
@@ -362,7 +362,7 @@ def solid_three_input() -> OwnedTemplate:
             "inserter",
             -1,
             2,
-            direction=0,
+            direction=8,
             entity_type="inserter",
             role="input-inserter-3",
         ),
@@ -381,7 +381,7 @@ def solid_three_input() -> OwnedTemplate:
             "inserter",
             2,
             0,
-            direction=4,
+            direction=12,
             entity_type="inserter",
             role="output-inserter",
         ),
@@ -896,6 +896,131 @@ def steam_block() -> OwnedTemplate:
     )
 
 
+def double_steam_block() -> OwnedTemplate:
+    single = steam_block().ir
+    entities = []
+    for prefix, offset_y in (("north", -6), ("south", 6)):
+        for value in single.entities:
+            copied = replace(
+                value,
+                id=f"{prefix}-{value.id}",
+                position=value.position.offset(0, offset_y),
+            )
+            if (
+                prefix == "north"
+                and value.metadata.get("template_role")
+                == "fuel-buffer"
+            ):
+                copied = replace(
+                    copied,
+                    metadata={
+                        **copied.metadata,
+                        "template_role": "fuel-reserve",
+                    },
+                )
+            entities.append(copied)
+    water_tiles = {
+        *((-7, y) for y in range(-2, 12)),
+        *((x, -2) for x in range(-6, 1)),
+        *((x, 10) for x in range(-6, 1)),
+    }
+    entities.extend(
+        entity(
+            f"water-trunk-{index:02d}",
+            "pipe",
+            x,
+            y,
+            entity_type="pipe",
+            role="water-input",
+        )
+        for index, (x, y) in enumerate(sorted(water_tiles), 1)
+    )
+    entities.extend(
+        (
+            entity(
+                "power-link-north",
+                "small-electric-pole",
+                2,
+                -2,
+                entity_type="electric-pole",
+                role="power-output",
+            ),
+            entity(
+                "power-link-south",
+                "small-electric-pole",
+                2,
+                2,
+                entity_type="electric-pole",
+                role="power-output",
+            ),
+        )
+    )
+    entities.extend(
+        entity(
+            f"steam-link-{index:02d}",
+            "pipe",
+            3,
+            y,
+            entity_type="pipe",
+            role="steam",
+        )
+        for index, y in enumerate(range(-2, 3), 1)
+    )
+    return OwnedTemplate(
+        id="steam-two-boiler-four-engine-v1",
+        capability="steam-power",
+        variant="two-boiler-four-engine",
+        ir=BlueprintIR(
+            "Factorio Companion extended starter steam block",
+            entities=tuple(entities),
+            ports=(
+                BlueprintPort(
+                    "water-input",
+                    "fluid",
+                    "input",
+                    Position(-7, 12),
+                    8,
+                    7200,
+                ),
+                BlueprintPort(
+                    "fuel-input-reserve",
+                    "item",
+                    "input",
+                    Position(-5, -9),
+                    12,
+                    120,
+                ),
+                BlueprintPort(
+                    "fuel-input",
+                    "item",
+                    "input",
+                    Position(-5, 3),
+                    12,
+                    120,
+                ),
+                BlueprintPort(
+                    "power-output",
+                    "power",
+                    "output",
+                    Position(4, 0),
+                    4,
+                    3600,
+                ),
+            ),
+        ),
+        service_margin=2,
+        rotations=(0, 1, 2, 3),
+        throughput_per_minute=3600,
+        requirements={
+            "boiler_count": 2,
+            "fuel_buffer_count": 2,
+            "steam_engine_count": 4,
+            "power_output_kw": 3600,
+        },
+        parameters={},
+    )
+
+
 def starter_depot() -> OwnedTemplate:
     entities = (
         entity(
@@ -982,6 +1107,7 @@ def templates() -> tuple[OwnedTemplate, ...]:
         fluid_cell(True),
         furnace_row(),
         steam_block(),
+        double_steam_block(),
         starter_depot(),
     )
 

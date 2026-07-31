@@ -5813,7 +5813,127 @@ mission_api.planned_rail_dependent_placement_valid = function(
   return true
 end
 
-local function validate_plan_placements(plan)
+mission_api.plan_allows_natural_clearance = function(plan)
+  local clearances =
+    (plan.mission_quote or {}).natural_clearances or {}
+  if #clearances == 0 then
+    return false
+  end
+  local state = ensure_storage()
+  local mission_id = trim(plan.mission_id)
+  local mission = state.missions[mission_id]
+  local grant = state.mission_grants[mission_id]
+  if mission == nil or grant == nil or grant.status ~= "active" or
+    grant.envelope_hash ~= mission_api.envelope_hash(mission) or
+    trim(plan.mission_envelope_hash) ~= grant.envelope_hash then
+    return false
+  end
+  return mission_api.value_in_list(
+    (mission.envelope or {}).allowed_actions,
+    "gathering"
+  )
+end
+
+mission_api.natural_clearance_matches = function(clearance, entity)
+  if entity == nil or not entity.valid or
+    entity.force == nil or entity.force.name ~= "neutral" or
+    (entity.type ~= "tree" and entity.type ~= "simple-entity") then
+    return false
+  end
+  local expected_unit = tonumber(clearance.unit_number)
+  if expected_unit ~= nil and expected_unit > 0 then
+    return entity.unit_number == expected_unit
+  end
+  local expected_position = table_to_position(clearance.position)
+  return tostring(clearance.name or "") == entity.name and
+    expected_position ~= nil and
+    math.abs(expected_position.x - entity.position.x) < 0.01 and
+    math.abs(expected_position.y - entity.position.y) < 0.01
+end
+
+mission_api.planned_natural_clearance_valid = function(
+  surface,
+  force,
+  plan,
+  ghost
+)
+  if not mission_api.plan_allows_natural_clearance(plan) then
+    return false
+  end
+  local box = mission_api.planned_collision_box(ghost)
+  if box == nil then
+    return false
+  end
+  local ghost_layers, ghost_layer_count =
+    mission_api.planned_collision_layers(ghost)
+  if ghost_layer_count == 0 then
+    return false
+  end
+  for x = math.floor(box.left), math.ceil(box.right) - 1 do
+    for y = math.floor(box.top), math.ceil(box.bottom) - 1 do
+      local tile = surface.get_tile(x, y)
+      if tile == nil or not tile.valid then
+        return false
+      end
+      local ok_mask, mask = pcall(function()
+        return tile.prototype.collision_mask
+      end)
+      local ok_layers, layers = pcall(function()
+        return mask and mask.layers
+      end)
+      local source = ok_layers and layers or mask
+      local collides = false
+      pcall(function()
+        for key, value in pairs(source or {}) do
+          local layer = type(key) == "number" and value or key
+          local enabled = type(key) == "number" or value == true
+          if enabled and ghost_layers[tostring(layer)] then
+            collides = true
+          end
+        end
+      end)
+      if collides then
+        return false
+      end
+    end
+  end
+
+  local matched_clearance = false
+  local clearances =
+    (plan.mission_quote or {}).natural_clearances or {}
+  for _, entity in ipairs(surface.find_entities_filtered({
+    area = {
+      {box.left, box.top},
+      {box.right, box.bottom}
+    }
+  })) do
+    local live_ghost = {
+      name = entity.name,
+      position = position_to_table(entity.position),
+      direction = entity.direction
+    }
+    if entity.valid and
+      mission_api.planned_entities_collide(ghost, live_ghost) then
+      local permitted = false
+      for _, clearance in ipairs(clearances) do
+        if mission_api.natural_clearance_matches(clearance, entity) then
+          permitted = true
+          matched_clearance = true
+          break
+        end
+      end
+      if not permitted then
+        return false
+      end
+    end
+  end
+  return matched_clearance
+end
+
+local function validate_plan_placements(
+  plan,
+  allow_planned_natural_clearance
+)
   local surface = get_surface(plan.surface)
   local force = get_force(plan.force)
   local errors = {}
@@ -5830,6 +5950,16 @@ local function validate_plan_placements(plan)
   end
   for _, ghost in ipairs(plan.entity_ghosts or {}) do
     local ok, error_message = can_place_entity_ghost(surface, force, ghost)
+    if not ok and allow_planned_natural_clearance == true and
+      mission_api.planned_natural_clearance_valid(
+        surface,
+        force,
+        plan,
+        ghost
+      ) then
+      ok = true
+      error_message = nil
+    end
     if not ok and mission_api.planned_rail_dependent_placement_valid(
       surface,
       force,
@@ -5900,7 +6030,7 @@ local function bridge_validate_plan(payload)
   if not ok then
     return {ok = false, error = error_message}
   end
-  local errors = validate_plan_placements(plan)
+  local errors = validate_plan_placements(plan, true)
   if #errors > 0 then
     return {ok = true, status = "blocked", errors = errors}
   end
@@ -6576,7 +6706,8 @@ mission_api.validate_subplan = function(plan, task)
     end
     if (
       action_type == "survey_sector" or
-      action_type == "mine_entity"
+      action_type == "mine_entity" or
+      action_type == "move_to"
     ) and
       not mission_api.value_in_list(
         envelope.allowed_actions,
@@ -8632,12 +8763,41 @@ mission_api.entity_direction_matches = function(entity, expected_direction)
     return true
   end
   local supports_direction = mission_api.safe_property(
-    entity.prototype,
+    entity,
     "supports_direction",
-    nil
+    mission_api.safe_property(
+      entity.prototype,
+      "supports_direction",
+      nil
+    )
   )
   if supports_direction == false then
     return true
+  end
+  if entity.type == "assembling-machine" then
+    local ok_recipe, recipe = pcall(function()
+      return entity.get_recipe()
+    end)
+    if ok_recipe and recipe ~= nil then
+      local uses_fluid = false
+      for _, ingredient in ipairs(recipe.ingredients or {}) do
+        if tostring(ingredient.type or "item") == "fluid" then
+          uses_fluid = true
+          break
+        end
+      end
+      if not uses_fluid then
+        for _, product in ipairs(recipe.products or {}) do
+          if tostring(product.type or "item") == "fluid" then
+            uses_fluid = true
+            break
+          end
+        end
+      end
+      if not uses_fluid then
+        return true
+      end
+    end
   end
   local directionless_types = {
     ["container"] = true,
@@ -8720,6 +8880,93 @@ local function worker_build_entity(worker, surface, force, action)
     })
     for _, nearby in ipairs(nearby_workers) do
       if nearby.valid and nearby.unit_number ~= worker.unit_number then
+        local state = ensure_storage()
+        local completed_record = nil
+        local completed_task = nil
+        for _, candidate in pairs(state.workers) do
+          local candidate_entity = resolve_entity(candidate, "character")
+          if candidate_entity ~= nil and candidate_entity.valid and
+            candidate_entity.unit_number == nearby.unit_number then
+            local candidate_task = state.tasks[
+              tostring(candidate.current_task or "")
+            ]
+            if candidate_task ~= nil then
+              for _, candidate_package in ipairs(
+                candidate_task.work_packages or {}
+              ) do
+                if tostring(candidate_package.id or "") ==
+                  tostring(candidate.current_package or "") and
+                  candidate_package.status == "complete" then
+                  completed_record = candidate
+                  completed_task = candidate_task
+                  break
+                end
+              end
+            end
+            break
+          end
+        end
+        if completed_record ~= nil and completed_task ~= nil then
+          local clearance_key = table.concat({
+            tostring(completed_task.id or ""),
+            tostring(entity_name),
+            string.format("%.3f", position.x),
+            string.format("%.3f", position.y)
+          }, ":")
+          if completed_record.clearance_action_key ~= clearance_key or
+            completed_record.destination == nil then
+            local approaches = mission_api.worker_approach_positions(
+              surface,
+              force,
+              position,
+              nearby,
+              worker_origin(completed_task, surface),
+              false,
+              7
+            )
+            if approaches[1] == nil then
+              approaches = mission_api.worker_approach_positions(
+                surface,
+                force,
+                position,
+                nearby,
+                worker_origin(completed_task, surface),
+                true,
+                7
+              )
+            end
+            if approaches[1] ~= nil then
+              completed_record.approach_destinations = {}
+              for _, approach in ipairs(approaches) do
+                table.insert(
+                  completed_record.approach_destinations,
+                  position_to_table(approach)
+                )
+              end
+              completed_record.approach_index = 1
+              completed_record.clearance_action_key = clearance_key
+              completed_record.blocker = nil
+              local redirected = set_worker_destination(
+                completed_record,
+                nearby,
+                approaches[1],
+                completed_task.id,
+                true
+              )
+              if redirected then
+                return false,
+                  "redirecting a completed package worker clear of " ..
+                    entity_name,
+                  true
+              end
+            end
+          else
+            return false,
+              "waiting for a completed package worker to clear " ..
+                entity_name,
+              true
+          end
+        end
         return false, "waiting for another package worker to clear " .. entity_name, true
       end
     end
@@ -13555,11 +13802,15 @@ local function bridge_work_package_step(payload)
   local action_payload = plan_action_payload(action)
   local action_type = tostring(action.type or "")
   local action_entity = tostring(action_payload.entity or "")
-  local allow_belt_approach = action_type == "build" and (
-    action_entity == "transport-belt" or
-    action_entity == "underground-belt" or
-    action_entity == "splitter"
-  )
+  local allow_belt_approach =
+    action_type == "transfer_inventory" or
+    (
+      action_type == "build" and (
+        action_entity == "transport-belt" or
+        action_entity == "underground-belt" or
+        action_entity == "splitter"
+      )
+    )
   local destination = table_to_position(action_payload.position)
   if destination == nil and action_type == "hand_craft" then
     destination = worker.position
@@ -13590,6 +13841,8 @@ local function bridge_work_package_step(payload)
   local required_reach = WORKER_REACH_DISTANCE
   if action_type == "survey_sector" then
     required_reach = 7.5
+  elseif action_type == "move_to" then
+    required_reach = 1
   elseif action_type == "mine_entity" then
     required_reach = math.max(
       1.5,
@@ -13637,7 +13890,8 @@ local function bridge_work_package_step(payload)
         (
           action_type == "survey_sector" or
           action_type == "mine_entity" or
-          action_type == "transfer_inventory"
+          action_type == "transfer_inventory" or
+          action_type == "move_to"
         ) and required_reach or nil
       )
       record.approach_action_key = approach_key
@@ -13777,6 +14031,9 @@ local function bridge_work_package_step(payload)
         record,
         action_id
       )
+  elseif action_type == "move_to" then
+    ok_action = true
+    action_message = "worker reached the approved movement waypoint"
   elseif action_type == "mine_entity" then
     ok_action, action_message, retryable =
       mission_api.worker_mine_entity(

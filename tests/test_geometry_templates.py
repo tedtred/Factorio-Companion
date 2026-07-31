@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import subprocess
 import sys
 import unittest
@@ -178,6 +179,7 @@ class GeometryTemplateManifestTests(unittest.TestCase):
                 "fluid-2-input-v1",
                 "furnace-row-v1",
                 "steam-one-boiler-two-engine-v1",
+                "steam-two-boiler-four-engine-v1",
                 "starter-depot-v1",
             },
         )
@@ -312,6 +314,67 @@ class GeometryTemplateManifestTests(unittest.TestCase):
         self.assertEqual(by_role["fuel-inserter"].direction, 4)
         self.assertIn(Position(3, -3), fuel_belts)
 
+    def test_extended_steam_template_doubles_power_without_mixing_fluids(self):
+        registry = GeometryTemplateRegistry.load_default()
+
+        _, ir = registry.instantiate(
+            "steam-two-boiler-four-engine-v1",
+            "extended-steam",
+            Position(0, 0),
+            catalog(),
+        )
+
+        self.assertEqual(
+            sum(value.name == "boiler" for value in ir.entities),
+            2,
+        )
+        self.assertEqual(
+            sum(value.name == "steam-engine" for value in ir.entities),
+            4,
+        )
+        self.assertEqual(
+            sum(
+                value.metadata.get("template_role")
+                in {"fuel-buffer", "fuel-reserve"}
+                for value in ir.entities
+            ),
+            2,
+        )
+        self.assertEqual(
+            {
+                value.metadata.get("template_role")
+                for value in ir.entities
+                if value.name == "wooden-chest"
+            },
+            {"fuel-buffer", "fuel-reserve"},
+        )
+        water = {
+            (
+                math.floor(value.position.x),
+                math.floor(value.position.y),
+            )
+            for value in ir.entities
+            if value.metadata.get("template_role") == "water-input"
+        }
+        steam = {
+            (
+                math.floor(value.position.x),
+                math.floor(value.position.y),
+            )
+            for value in ir.entities
+            if value.metadata.get("template_role") == "steam"
+        }
+        self.assertTrue(water)
+        self.assertTrue(steam)
+        self.assertFalse(water & steam)
+        self.assertFalse(
+            any(
+                abs(water_x - steam_x) + abs(water_y - steam_y) == 1
+                for water_x, water_y in water
+                for steam_x, steam_y in steam
+            )
+        )
+
     def test_architecture_templates_reference_compact_geometry(self):
         templates = {
             value.capability: value
@@ -387,6 +450,14 @@ class GeometryTemplateRuntimeTests(unittest.TestCase):
             if value.metadata.get("template_role") == "machine"
         )
         self.assertEqual(machine.recipe, "iron-gear-wheel")
+        self.assertEqual(machine.direction, 0)
+        inserters = {
+            value.metadata.get("template_role"): value
+            for value in ir.entities
+            if value.entity_type == "inserter"
+        }
+        self.assertEqual(inserters["input-inserter-1"].direction, 4)
+        self.assertEqual(inserters["output-inserter"].direction, 4)
         input_belts = [
             value
             for value in ir.entities

@@ -47,57 +47,52 @@ sources. The immutable layout contract records those routes separately from
 the compact production core. Remaining optimization should target lead-in
 route material, not enlarge the machine districts.
 
-## Fresh-World Holding Point
+## Compact Red-Science Holding Point
 
-Recorded after commit `492d3db` and before another clean-world attempt.
+Recorded on 2026-07-30 after the fresh-world bootstrap and compact 60 SPM
+automation-science workflow passed end to end.
 
 ### Proven
 
-- The complete Python suite passes at `313 passed, 3 skipped`.
-- Draftsman template validation and production-mod packaging pass.
-- A saved-checkpoint seed-424242 run completed powered plates with both
-  physical workers, service restart, save reload, a registered depot, two
-  steam engines, 75.85% power reserve, and these measured rates:
-  - Iron plate: 74.965/min.
-  - Copper plate: 37.483/min.
-  - Coal: 29.862/min.
-  - Stone: 30.415/min.
-- Evidence:
-  `artifacts/headless-fresh-campaign-optimized/20260730T094845Z-91ef8e8a/result.json`.
-
-### Clean-World Reproduction
-
-Two no-resume runs generated unique, enemy-free seed-424242 worlds from tick
-zero and audited the exact Freeplay starting inventory.
-
-The first reached power-stock gathering and exposed a stale mining-approach
-cache after 70 coal. The scheduler now keys approaches by both action and live
-resource position and releases the prior mining state when the resource target
-changes.
-
-The second run proved that change by completing all 212 coal, including a
-physical resource-tile transition. It then reproduced the movement failure
-after 27 iron ore. The captured worker state shows:
-
-- Worker position: `(35.316, 25.777)` in the run log.
-- A valid physical path was returned, but the character stopped advancing.
-- All 12 stable approach candidates were attempted.
-- The final failed path retained a next waypoint and exhausted one repath.
+- Seed `424242` began in a generated, enemy-free Base 2.0.77 Freeplay world
+  with only the live Freeplay starting inventory.
+- Physical workers surveyed, gathered, hand-crafted, built four-engine steam
+  power, mined and smelted plates, registered a depot, researched logistics,
+  and constructed the compact red-science factory.
+- Both workers committed construction actions. The scheduler restarted during
+  construction and Factorio saved and reloaded during the second package.
+- The final factory sustained 56.5 automation science and 60 gears per minute.
+- Plate production measured 131.63 iron and 74.79 copper per minute. The power
+  network retained 59.8% reserve capacity.
+- No fixture world mutation or duplicate construction was detected.
 
 Evidence:
 
-- Run artifacts:
-  `artifacts/headless-fresh-campaign-clean-proof-v2/20260730T105017Z-75eb0dfc`.
-- Full diagnostic:
-  `artifacts/fresh-resume-diagnostic.err.log`.
+`artifacts/fresh-world-red-v2/20260730T145458Z-fe1d109a/result.json`
 
-### Remaining Gate
+### Test State
 
-The next change must resolve movement/mining-state arbitration when a
-multi-target hand-mining action changes resource entities. Then rerun seed
-424242 from another unique world without `--resume`.
+The complete suite at this checkpoint reports `338 passed, 3 skipped,
+1 failed`, with 9 passing subtests. The only failure is:
 
-After that clean powered-plates proof passes, rerun red, logistic, and mixed
-solid/fluid headless acceptance. Fresh mining and smelting also still need to
-move from their deterministic domain planners into the compact BlueprintIR
-compiler; power and compact production already use the blueprint-first path.
+`ProceduralPlannerTests.test_logistic_science_compiler_builds_exact_graph_and_allocations`
+
+Compact red science compiles into one 31x27 production core and passes live
+throughput verification. The logistic graph still fits a 64x64 packing bound,
+but all 64 generated candidates currently use the same zero-gap strategy.
+Exact port routing then rejects them after packing.
+
+### Known State Issue
+
+The red-science result records the completed foreman mission while the older
+bootstrap record has regressed from `complete` to `working`. Later stock and
+production actions are updating bootstrap phase metadata after powered plates.
+Bootstrap completion must become monotonic before the next live acceptance.
+
+### Next Gate
+
+Preserve this state as a checkpoint, make bootstrap completion monotonic, then
+diversify and score compact candidates using typed port reachability. The next
+acceptance target is deterministic offline compilation of the complete 60 SPM
+logistic-science graph inside one 64x64 production district and under the
+ten-second planner deadline.

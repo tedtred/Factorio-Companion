@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass, replace
 from typing import Any, Iterable
 
@@ -45,7 +45,6 @@ from .procedural_planner import (
     PrototypeCatalog,
     _bounded_wire_path,
     _material_flow_verification_timing,
-    _maximum_route_tiles,
     _site_blocker_tiles,
     _validate_action_dependencies,
     _validate_dedicated_belt_connections,
@@ -91,6 +90,17 @@ class _FlowContract:
     entity_ids: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class _SolidLogistics:
+    belt_name: str
+    inserter_name: str
+    long_handed_inserter_name: str
+    chest_name: str
+    pole_name: str
+    inserter_capacity_per_minute: float
+    long_handed_capacity_per_minute: float
+
+
 class CompactSolidProductionCompiler:
     """Compile enabled one-to-three-item recipe graphs through BlueprintIR."""
 
@@ -123,6 +133,12 @@ class CompactSolidProductionCompiler:
         capability_fingerprint = str(
             goal.constraints.get("capability_fingerprint", "")
         )
+        logistics = _select_solid_logistics(
+            catalog,
+            requires_long_handed=any(
+                len(node.recipe.ingredients) >= 2 for node in nodes
+            ),
+        )
         depth_by_recipe = _recipe_depths(nodes)
         consumers_by_product: dict[str, int] = defaultdict(int)
         products = {
@@ -134,38 +150,43 @@ class CompactSolidProductionCompiler:
             for ingredient in node.recipe.ingredients:
                 if ingredient.name in products:
                     consumers_by_product[ingredient.name] += 1
-        prepared = tuple(
-            self._prepare_block(
-                node,
-                depth_by_recipe[node.recipe.name],
-                consumers_by_product,
-                catalog,
-                capability_fingerprint,
-                (
-                    max(
-                        1,
-                        int(
-                            goal.constraints.get(
-                                "minimum_output_buffers",
-                                1,
-                            )
-                        ),
-                    )
-                    if any(
-                        product.name == goal.target_item
-                        for product in node.recipe.products
-                    )
-                    else 1
-                ),
+        prepared_values: list[_PreparedBlock] = []
+        for node in sorted(
+            nodes,
+            key=lambda value: (
+                depth_by_recipe[value.recipe.name],
+                value.recipe.name,
+            ),
+        ):
+            depth = depth_by_recipe[node.recipe.name]
+            is_final = any(
+                product.name == goal.target_item
+                for product in node.recipe.products
             )
-            for node in sorted(
-                nodes,
-                key=lambda value: (
-                    depth_by_recipe[value.recipe.name],
-                    value.recipe.name,
-                ),
+            prepared_values.append(
+                self._prepare_block(
+                    node,
+                    depth,
+                    consumers_by_product,
+                    catalog,
+                    capability_fingerprint,
+                    logistics,
+                    (
+                        max(
+                            1,
+                            int(
+                                goal.constraints.get(
+                                    "minimum_output_buffers",
+                                    1,
+                                )
+                            ),
+                        )
+                        if is_final
+                        else 1
+                    ),
+                )
             )
-        )
+        prepared = tuple(prepared_values)
         pack_blocks = tuple(
             _pack_block(value)
             for value in prepared
@@ -216,6 +237,17 @@ class CompactSolidProductionCompiler:
             or (snapshot.site_context or {}).get("blockers")
             or ()
         )
+        allocated_endpoint_ids = {
+            allocation.endpoint_id
+            for allocation in allocations
+            if allocation.allocated_rate_per_minute > 0
+        }
+        site_blocked.update(
+            tile
+            for endpoint in endpoints
+            if endpoint.id not in allocated_endpoint_ids
+            for tile in _reserved_endpoint_egress_tiles(endpoint)
+        )
         existing_power = tuple(
             sorted(
                 (
@@ -238,20 +270,16 @@ class CompactSolidProductionCompiler:
             raise CompactLayoutError(
                 "compact production requires a live powered pole anchor"
             )
-        anchor_offsets = (
-            (16, -district_size // 2),
-            (16, 16),
-            (district_size + 16, -district_size // 2),
-            (16, -(district_size + 16)),
-            (-(district_size + 16), -district_size // 2),
+        anchor_offsets = _compact_anchor_offsets(
+            district_size,
         )
         coordinate_phase = _endpoint_coordinate_phase(
             endpoints,
             allocations,
         )
         errors: list[str] = []
-        for offset_x, offset_y in anchor_offsets:
-            for candidate, evaluation in search.ranked_candidates:
+        for candidate, evaluation in search.ranked_candidates:
+            for offset_x, offset_y in anchor_offsets:
                 core_origin = Position(
                     round(anchor.x)
                     + offset_x
@@ -260,6 +288,12 @@ class CompactSolidProductionCompiler:
                     + offset_y
                     + coordinate_phase.y,
                 )
+                if not _core_origin_within_bounds(
+                    core_origin,
+                    district_size,
+                    goal.constraints.get("construction_bounds"),
+                ):
+                    continue
                 try:
                     return self._compose_candidate(
                         goal,
@@ -278,6 +312,7 @@ class CompactSolidProductionCompiler:
                         verification_targets,
                         risk,
                         capability_fingerprint,
+                        logistics,
                     )
                 except (
                     CompactLayoutError,
@@ -302,7 +337,10 @@ class CompactSolidProductionCompiler:
         consumers_by_product: dict[str, int],
         catalog: PrototypeCatalog,
         capability_fingerprint: str,
+        logistics: _SolidLogistics,
         minimum_output_buffers: int,
+        *,
+        block_id: str = "",
     ) -> _PreparedBlock:
         ingredients = tuple(
             value
@@ -346,7 +384,7 @@ class CompactSolidProductionCompiler:
             2: "solid-two-input-v1",
             3: "solid-three-input-v1",
         }[len(ordered)]
-        block_id = f"block-{depth:02d}-{node.recipe.name}"
+        block_id = block_id or f"block-{depth:02d}-{node.recipe.name}"
         bindings = {
             f"input-{index}": value.name
             for index, value in enumerate(ordered, 1)
@@ -354,7 +392,11 @@ class CompactSolidProductionCompiler:
         bindings["output"] = product
         inserter_counts: dict[str, int] = {}
         for index, ingredient in enumerate(ordered, 1):
-            capacity = 60.0 if index == 2 else 120.0
+            capacity = (
+                logistics.long_handed_capacity_per_minute
+                if index == 2
+                else logistics.inserter_capacity_per_minute
+            )
             inserter_counts[f"input-inserter-{index}"] = max(
                 1,
                 math.ceil(
@@ -367,16 +409,28 @@ class CompactSolidProductionCompiler:
         inserter_counts["output-inserter"] = max(
             1,
             math.ceil(
-                output_rate / node.machine_count / 120.0
+                output_rate
+                / node.machine_count
+                / logistics.inserter_capacity_per_minute
             ),
         )
         substitutions = {
-            "input-inserter-1": "fast-inserter",
-            "input-inserter-2": "long-handed-inserter",
-            "input-inserter-3": "fast-inserter",
-            "output-inserter": "fast-inserter",
-            "power": "medium-electric-pole",
+            "input-inserter-1": logistics.inserter_name,
+            "input-inserter-2": logistics.long_handed_inserter_name,
+            "input-inserter-3": logistics.inserter_name,
+            "output-inserter": logistics.inserter_name,
+            "output-buffer": logistics.chest_name,
+            "power": logistics.pole_name,
         }
+        has_downstream = consumers_by_product.get(product, 0) > 0
+        machines_per_row = (
+            5 if node.recipe.name == "automation-science-pack" else 4
+        )
+        connect_output_rows = (
+            has_downstream
+            or node.recipe.name != "automation-science-pack"
+            or node.machine_count <= machines_per_row
+        )
         instances, grid, routes = emit_machine_grid(
             self.registry,
             template_id,
@@ -384,13 +438,16 @@ class CompactSolidProductionCompiler:
             Position(0, 0),
             catalog,
             machine_count=node.machine_count,
+            machines_per_row=machines_per_row,
             machine_spacing=5,
+            row_spacing=16,
             block_id=block_id,
             recipe=node.recipe.name,
             machine_name=node.machine.name,
             substitutions=substitutions,
             port_bindings=bindings,
             inserter_counts=inserter_counts,
+            connect_output_rows=connect_output_rows,
             capability_fingerprint=capability_fingerprint,
         )
         if (
@@ -408,8 +465,9 @@ class CompactSolidProductionCompiler:
             block_id,
             product,
             output_rate=output_rate,
-            has_downstream=consumers_by_product.get(product, 0) > 0,
+            has_downstream=has_downstream,
             minimum_output_buffers=minimum_output_buffers,
+            logistics=logistics,
         )
         decorated = _bind_full_port_ids(decorated)
         return _PreparedBlock(
@@ -443,6 +501,7 @@ class CompactSolidProductionCompiler:
         verification_targets: tuple[VerificationTarget, ...],
         risk: RiskAssessment,
         capability_fingerprint: str,
+        logistics: _SolidLogistics,
     ) -> PlanRevision:
         prepared_by_id = {
             value.id: value for value in _prepared_in_candidate_order
@@ -519,11 +578,21 @@ class CompactSolidProductionCompiler:
         )
         base_ir.validate(catalog).require()
         occupied = _occupied_tiles(base_entities)
-        occupied.update(
-            tile
-            for block in placed
-            for tile in _output_service_tiles(block.ir)
-        )
+        output_service_tiles: set[tuple[int, int]] = set()
+        for block in placed:
+            block_service = _output_service_tiles(block.ir)
+            if block_service & occupied:
+                raise CompactLayoutError(
+                    f"block {block.prepared.id} output service corridor "
+                    "intersects production geometry"
+                )
+            if block_service & output_service_tiles:
+                raise CompactLayoutError(
+                    f"block {block.prepared.id} output service corridor "
+                    "overlaps another managed output"
+                )
+            output_service_tiles.update(block_service)
+        occupied.update(output_service_tiles)
         occupied.update(
             tile
             for block in placed
@@ -561,6 +630,7 @@ class CompactSolidProductionCompiler:
                 endpoint,
                 catalog,
                 capability_fingerprint,
+                logistics,
             )
             endpoint_irs.append(endpoint_ir)
             endpoint_port[endpoint.id] = port
@@ -585,7 +655,6 @@ class CompactSolidProductionCompiler:
             ),
         )
 
-        block_by_id = {value.prepared.id: value for value in placed}
         source_block_by_item = {
             value.prepared.product: value
             for value in placed
@@ -803,7 +872,6 @@ class CompactSolidProductionCompiler:
                         entity_ids=secondary_entity_ids,
                     )
             previous_block = first_block
-            previous_lane = first_lane
             for target_block, target_rate in consumers[1:]:
                 through = _through_port(previous_block.ir, item)
                 target_input = _input_port(target_block.ir, item)
@@ -874,7 +942,6 @@ class CompactSolidProductionCompiler:
                 )
                 layout_routes.append(_route_contract(route_id, route))
                 previous_block = target_block
-                previous_lane = target_lane
                 bus_entity_ids = list(target_entity_ids)
 
         coverage_ir = _ensure_power_coverage(
@@ -1196,6 +1263,7 @@ def _decorate_solid_block(
     *,
     output_rate: float,
     has_downstream: bool,
+    logistics: _SolidLogistics,
     minimum_output_buffers: int = 1,
 ) -> BlueprintIR:
     entities = list(ir.entities)
@@ -1211,8 +1279,15 @@ def _decorate_solid_block(
         raise CompactLayoutError(
             f"block {block_id} has no typed output port for {product}"
         )
-    output = min(output_ports, key=lambda value: value.id)
-    ports.remove(output)
+    output_ports.sort(key=lambda value: value.id)
+    output = output_ports[0]
+    if has_downstream:
+        ports.remove(output)
+    else:
+        output_port_ids = {value.id for value in output_ports}
+        ports = [
+            value for value in ports if value.id not in output_port_ids
+        ]
     output_vector = _direction_vector(output.facing)
     service_direction = output.facing
     buffers = [
@@ -1220,6 +1295,25 @@ def _decorate_solid_block(
         for value in entities
         if value.metadata.get("template_role") == "output-buffer"
     ]
+    if buffers and not has_downstream:
+        buffer_ids = {value.id for value in buffers}
+        collector_ids = {
+            dependency
+            for value in buffers
+            for dependency in value.metadata.get("depends_on", ())
+            if any(
+                entity.id == dependency
+                and entity.metadata.get("template_role")
+                == "managed-output-inserter"
+                for entity in entities
+            )
+        }
+        entities = [
+            value
+            for value in entities
+            if value.id not in buffer_ids | collector_ids
+        ]
+        buffers = []
     direct_source = has_downstream and not buffers
     if direct_source:
         ports.append(
@@ -1240,7 +1334,6 @@ def _decorate_solid_block(
             value
             for value in entities
             if value.name == "transport-belt"
-            and value.direction == output.facing
             and (
                 value.metadata.get("material_item") == product
                 or value.metadata.get("material_name") == product
@@ -1251,19 +1344,63 @@ def _decorate_solid_block(
             occupied.update(_fluid_port_service_tiles(ports))
             collector_count = max(
                 max(1, int(minimum_output_buffers)),
-                math.ceil(max(0.0, output_rate) / 120.0),
-            )
-            vector = _direction_vector(output.facing)
-            candidates = sorted(
-                existing_belts,
-                key=lambda value: (
-                    -(
-                        value.position.x * vector[0]
-                        + value.position.y * vector[1]
-                    ),
-                    value.id,
+                len(output_ports),
+                math.ceil(
+                    max(0.0, output_rate)
+                    / logistics.inserter_capacity_per_minute
                 ),
             )
+            lanes: list[
+                tuple[BlueprintPort, tuple[BlueprintEntity, ...]]
+            ] = []
+            for lane_port in output_ports:
+                lane_vector = _direction_vector(lane_port.facing)
+                terminal = _offset(
+                    lane_port.position,
+                    lane_vector,
+                    -1,
+                )
+                lane = tuple(
+                    sorted(
+                        (
+                            value
+                            for value in existing_belts
+                            if value.direction == lane_port.facing
+                            and (
+                                (
+                                    value.position.x - terminal.x
+                                )
+                                * lane_vector[1]
+                                - (
+                                    value.position.y - terminal.y
+                                )
+                                * lane_vector[0]
+                                == 0
+                            )
+                        ),
+                        key=lambda value: (
+                            -(
+                                value.position.x * lane_vector[0]
+                                + value.position.y * lane_vector[1]
+                            ),
+                            value.id,
+                        ),
+                    )
+                )
+                if not lane:
+                    raise CompactLayoutError(
+                        f"block {block_id} output {lane_port.id} has no "
+                        "matching belt lane"
+                    )
+                lanes.append((lane_port, lane))
+            candidates = [
+                (lane_port, lane[index])
+                for index in range(
+                    max(len(lane) for _, lane in lanes)
+                )
+                for lane_port, lane in lanes
+                if index < len(lane)
+            ]
             collectors: list[
                 tuple[
                     BlueprintEntity,
@@ -1272,10 +1409,10 @@ def _decorate_solid_block(
                     Position,
                 ]
             ] = []
-            for belt in candidates:
+            for lane_port, belt in candidates:
                 for candidate_direction in (
-                    (output.facing - 4) % 16,
-                    (output.facing + 4) % 16,
+                    (lane_port.facing - 4) % 16,
+                    (lane_port.facing + 4) % 16,
                 ):
                     candidate_vector = _direction_vector(
                         candidate_direction
@@ -1335,12 +1472,15 @@ def _decorate_solid_block(
             ) in enumerate(collectors, 1):
                 inserter = BlueprintEntity(
                     f"{block_id}:managed-output:{index:02d}:inserter",
-                    "fast-inserter",
+                    logistics.inserter_name,
                     inserter_position,
-                    collector_direction,
+                    (collector_direction + 8) % 16,
                     entity_type="inserter",
                     metadata={
-                        "item": "fast-inserter",
+                        "item": _entity_item(
+                            catalog,
+                            logistics.inserter_name,
+                        ),
                         "block_id": block_id,
                         "template_role": "managed-output-inserter",
                         "depends_on": [belt.id],
@@ -1348,14 +1488,18 @@ def _decorate_solid_block(
                 )
                 buffer = BlueprintEntity(
                     f"{block_id}:managed-output:{index:02d}:chest",
-                    "steel-chest",
+                    logistics.chest_name,
                     chest_position,
                     entity_type="container",
                     metadata={
-                        "item": "steel-chest",
+                        "item": _entity_item(
+                            catalog,
+                            logistics.chest_name,
+                        ),
                         "block_id": block_id,
                         "template_role": "output-buffer",
                         "buffer_item": product,
+                        "external_service_margin": len(output_ports) > 1,
                         "depends_on": [inserter.id],
                     },
                 )
@@ -1384,12 +1528,15 @@ def _decorate_solid_block(
         )
         egress_inserter = BlueprintEntity(
             f"{block_id}:source:inserter",
-            "fast-inserter",
+            logistics.inserter_name,
             egress_inserter_position,
             service_direction,
             entity_type="inserter",
             metadata={
-                "item": "fast-inserter",
+                "item": _entity_item(
+                    catalog,
+                    logistics.inserter_name,
+                ),
                 "filter_item": product,
                 "block_id": block_id,
                 "template_role": "source-egress-inserter",
@@ -1667,12 +1814,9 @@ def _endpoint_egress_ir(
     endpoint: InputEndpoint,
     catalog: PrototypeCatalog,
     capability_fingerprint: str,
+    logistics: _SolidLogistics,
 ) -> tuple[BlueprintIR, BlueprintPort, tuple[str, ...]]:
-    direction = (
-        int(endpoint.egress_direction)
-        if endpoint.egress_direction is not None
-        else int(endpoint.direction)
-    )
+    direction = _endpoint_egress_direction(endpoint)
     vector = _direction_vector(direction)
     inserter_position = endpoint.egress_inserter_position or _offset(
         endpoint.position,
@@ -1686,12 +1830,15 @@ def _endpoint_egress_ir(
     )
     inserter = BlueprintEntity(
         f"endpoint:{endpoint.id}:inserter",
-        "fast-inserter",
+        logistics.inserter_name,
         inserter_position,
-        direction,
+        (direction + 8) % 16,
         entity_type="inserter",
         metadata={
-            "item": "fast-inserter",
+            "item": _entity_item(
+                catalog,
+                logistics.inserter_name,
+            ),
             "filter_item": endpoint.item,
             "source_endpoint_id": endpoint.id,
             "template_role": "endpoint-egress-inserter",
@@ -1728,6 +1875,177 @@ def _endpoint_egress_ir(
     )
     result.validate(catalog).require()
     return result, port, (inserter.id, belt.id)
+
+
+def _endpoint_egress_direction(endpoint: InputEndpoint) -> int:
+    if endpoint.egress_direction is not None:
+        return int(endpoint.egress_direction)
+    if endpoint.source_position is None:
+        return int(endpoint.direction)
+    delta_x = endpoint.position.x - endpoint.source_position.x
+    delta_y = endpoint.position.y - endpoint.source_position.y
+    if abs(delta_x) >= abs(delta_y) and abs(delta_x) > 1e-6:
+        return int(Direction.EAST if delta_x > 0 else Direction.WEST)
+    if abs(delta_y) > 1e-6:
+        return int(Direction.SOUTH if delta_y > 0 else Direction.NORTH)
+    return int(endpoint.direction)
+
+
+def _select_solid_logistics(
+    catalog: PrototypeCatalog,
+    *,
+    requires_long_handed: bool,
+) -> _SolidLogistics:
+    if not catalog.strict_entities:
+        return _SolidLogistics(
+            "transport-belt",
+            "fast-inserter",
+            "long-handed-inserter",
+            "steel-chest",
+            "medium-electric-pole",
+            120.0,
+            60.0,
+        )
+
+    def select(role: str, candidates: tuple[str, ...]) -> str:
+        selected = next(
+            (
+                name
+                for name in candidates
+                if name in catalog.entities
+                and catalog.entities[name].available
+            ),
+            "",
+        )
+        if not selected:
+            raise CompactLayoutError(
+                f"compact production has no currently placeable {role}; "
+                f"checked {', '.join(candidates)}"
+            )
+        return selected
+
+    belt_name = select("transport belt", ("transport-belt",))
+    inserter_name = select(
+        "solid-item inserter",
+        ("fast-inserter", "bulk-inserter", "inserter"),
+    )
+    long_handed_name = next(
+        (
+            name
+            for name in ("long-handed-inserter",)
+            if name in catalog.entities
+            and catalog.entities[name].available
+        ),
+        "",
+    )
+    if requires_long_handed and not long_handed_name:
+        raise CompactLayoutError(
+            "compact multi-input production requires a currently "
+            "placeable long-handed inserter"
+        )
+    chest_name = select(
+        "output chest",
+        ("steel-chest", "iron-chest", "wooden-chest"),
+    )
+    pole_name = select(
+        "compact electric pole",
+        ("medium-electric-pole", "small-electric-pole"),
+    )
+    return _SolidLogistics(
+        belt_name,
+        inserter_name,
+        long_handed_name or inserter_name,
+        chest_name,
+        pole_name,
+        _inserter_capacity_per_minute(inserter_name),
+        (
+            _inserter_capacity_per_minute(long_handed_name)
+            if long_handed_name
+            else _inserter_capacity_per_minute(inserter_name)
+        ),
+    )
+
+
+def _compact_anchor_offsets(
+    district_size: int,
+) -> tuple[tuple[int, int], ...]:
+    base = (16, -district_size // 2)
+    offsets = [
+        base,
+        (16, 16),
+        (district_size + 16, -district_size // 2),
+        (16, -(district_size + 16)),
+        (-(district_size + 16), -district_size // 2),
+    ]
+    for radius in (48, 96, 144, 192):
+        ring = [
+            (delta_x, delta_y)
+            for delta_x in range(-radius, radius + 1, 48)
+            for delta_y in range(-radius, radius + 1, 48)
+            if max(abs(delta_x), abs(delta_y)) == radius
+        ]
+        ring.sort(
+            key=lambda value: (
+                abs(value[0]) + abs(value[1]),
+                value[1],
+                value[0],
+            )
+        )
+        offsets.extend(
+            (base[0] + delta_x, base[1] + delta_y)
+            for delta_x, delta_y in ring
+        )
+    return tuple(dict.fromkeys(offsets))
+
+
+def _core_origin_within_bounds(
+    origin: Position,
+    district_size: int,
+    raw_bounds: object,
+) -> bool:
+    if not isinstance(raw_bounds, dict):
+        return True
+    try:
+        left = float(
+            raw_bounds.get("left_top_x", raw_bounds.get("left"))
+        )
+        top = float(
+            raw_bounds.get("left_top_y", raw_bounds.get("top"))
+        )
+        right = float(
+            raw_bounds.get(
+                "right_bottom_x",
+                raw_bounds.get("right"),
+            )
+        )
+        bottom = float(
+            raw_bounds.get(
+                "right_bottom_y",
+                raw_bounds.get("bottom"),
+            )
+        )
+    except (TypeError, ValueError):
+        return True
+    return (
+        origin.x >= left
+        and origin.y >= top
+        and origin.x + district_size <= right
+        and origin.y + district_size <= bottom
+    )
+
+
+def _inserter_capacity_per_minute(name: str) -> float:
+    return {
+        "inserter": 45.0,
+        "long-handed-inserter": 60.0,
+        "fast-inserter": 120.0,
+        "bulk-inserter": 240.0,
+    }.get(name, 45.0)
+
+
+def _entity_item(catalog: PrototypeCatalog, name: str) -> str:
+    entity = catalog.entities.get(name)
+    return entity.item if entity is not None and entity.item else name
 
 
 def _endpoint_coordinate_phase(
@@ -2250,31 +2568,39 @@ def _pack_block(value: _PreparedBlock) -> PackBlock:
 
 def _packing_tiles(ir: BlueprintIR) -> set[tuple[int, int]]:
     occupied = _occupied_tiles(ir.entities)
-    occupied.update(_output_service_tiles(ir))
+    external_output_margin = any(
+        entity.metadata.get("template_role") == "output-buffer"
+        and entity.metadata.get("external_service_margin") is True
+        for entity in ir.entities
+    )
+    if not external_output_margin:
+        occupied.update(_output_service_tiles(ir))
     occupied.update(_fluid_port_service_tiles(ir.ports))
+    material_port_tiles = {
+        _tile(port.position)
+        for port in ir.ports
+        if port.material_kind in {"item", "fluid"}
+    }
     for entity in ir.entities:
         if entity.name != "transport-belt":
             continue
         vector = _direction_vector(entity.direction)
-        occupied.add(
-            (
-                _tile(entity.position)[0] + vector[0],
-                _tile(entity.position)[1] + vector[1],
-            )
+        forward = (
+            _tile(entity.position)[0] + vector[0],
+            _tile(entity.position)[1] + vector[1],
         )
+        if (
+            external_output_margin
+            and
+            entity.metadata.get("template_role") == "output-belt"
+            and forward not in material_port_tiles
+        ):
+            continue
+        occupied.add(forward)
     for port in ir.ports:
         if port.material_kind not in {"item", "fluid"}:
             continue
         occupied.add(_tile(port.position))
-        occupied.add(
-            _tile(
-                _offset(
-                    port.position,
-                    _direction_vector(port.facing),
-                    1,
-                )
-            )
-        )
     if not occupied:
         return set()
     return occupied
@@ -2323,7 +2649,7 @@ def _output_service_tiles(
         )
         if inserter is None:
             continue
-        vector = _direction_vector(inserter.direction)
+        vector = _direction_vector((inserter.direction + 8) % 16)
         for distance in range(1, max(1, int(corridor_length)) + 1):
             result.add(
                 _tile(
@@ -2660,6 +2986,27 @@ def _rotate_position(position: Position, turns: int) -> Position:
 
 def _tile(position: Position) -> tuple[int, int]:
     return math.floor(position.x), math.floor(position.y)
+
+
+def _reserved_endpoint_egress_tiles(
+    endpoint: InputEndpoint,
+) -> set[tuple[int, int]]:
+    positions = {
+        _tile(position)
+        for position in (
+            endpoint.egress_inserter_position,
+            endpoint.egress_belt_position,
+        )
+        if position is not None
+    }
+    if endpoint.egress_direction is None:
+        return positions
+    vector = _direction_vector(endpoint.egress_direction)
+    positions.update(
+        _tile(_offset(endpoint.position, vector, distance))
+        for distance in range(1, 7)
+    )
+    return positions
 
 
 def _safe_id(value: str) -> str:

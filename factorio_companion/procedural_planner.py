@@ -1366,6 +1366,7 @@ class ProceduralPlanner:
         revision: int,
         target_rate: float,
     ) -> PlanRevision | None:
+        target_item = goal.target_item or _infer_target_item(goal.text)
         endpoints = tuple(
             sorted(
                 (
@@ -1378,6 +1379,7 @@ class ProceduralPlanner:
                     )
                     if endpoint.force == goal.force
                     and endpoint.surface == goal.surface
+                    and endpoint.item != target_item
                 ),
                 key=lambda endpoint: (
                     endpoint.item,
@@ -1392,13 +1394,12 @@ class ProceduralPlanner:
         terminals = {endpoint.item for endpoint in endpoints}
         requirements = self._external_requirements(
             catalog,
-            goal.target_item or _infer_target_item(goal.text),
+            target_item,
             target_rate,
             terminal_items=terminals,
         )
         allocations = self._allocate_inputs(endpoints, requirements)
 
-        target_item = goal.target_item or _infer_target_item(goal.text)
         nodes = self._production_graph(
             catalog,
             target_item,
@@ -1852,7 +1853,7 @@ class ProceduralPlanner:
         )
         if not power_poles:
             raise ValueError("a reachable existing electric pole is required near the plan site")
-        self._require_solid_entities(catalog)
+        self._require_solid_entities(catalog, nodes)
 
         compact_supported = all(
             len(node.recipe.ingredients)
@@ -2155,24 +2156,45 @@ class ProceduralPlanner:
         )
 
     @staticmethod
-    def _require_solid_entities(catalog: PrototypeCatalog) -> None:
-        required = {
-            "transport-belt",
-            "fast-inserter",
-            "long-handed-inserter",
-            "steel-chest",
-            "medium-electric-pole",
-        }
+    def _require_solid_entities(
+        catalog: PrototypeCatalog,
+        nodes: Iterable[ProductionNode],
+    ) -> None:
         if not catalog.strict_entities:
             return
-        missing = sorted(
-            name
-            for name in required
-            if name not in catalog.entities or not catalog.entities[name].available
-        )
+        alternatives = {
+            "transport belt": ("transport-belt",),
+            "solid-item inserter": (
+                "fast-inserter",
+                "bulk-inserter",
+                "inserter",
+            ),
+            "output chest": (
+                "steel-chest",
+                "iron-chest",
+                "wooden-chest",
+            ),
+            "compact electric pole": (
+                "medium-electric-pole",
+                "small-electric-pole",
+            ),
+        }
+        if any(len(node.recipe.ingredients) >= 2 for node in nodes):
+            alternatives["long-handed inserter"] = (
+                "long-handed-inserter",
+            )
+        missing = [
+            role
+            for role, names in alternatives.items()
+            if not any(
+                name in catalog.entities
+                and catalog.entities[name].available
+                for name in names
+            )
+        ]
         if missing:
             raise ValueError(
-                "the solid-item compiler requires currently placeable "
+                "the solid-item compiler has no currently placeable "
                 + ", ".join(missing)
             )
 

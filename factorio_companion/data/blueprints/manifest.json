@@ -1,5 +1,5 @@
 {
-  "manifest_hash": "8b98aebc67d0bf418f7498a268c24312cc7194431a6654880cca2e609b2fbfe1",
+  "manifest_hash": "6f01bc358217b0e076c692d59db68bd394866c7e20c73acd87d3c7ced08cb9f8",
   "manifest_schema": 1,
   "templates": [
     {
@@ -266,7 +266,7 @@
       "width": 17
     },
     {
-      "blueprint_string": "0eNqV1d1qgzAUB/BXkXMdh99Vbwt7iTFGtIftQD4kSceK+O4LLaywtvTkRkLk/DTJ/+gKkzri4sgEGFdAEygQehjfVjiQwzmQNTA24nLr9GGOekIHYynASI0wQnDS+MW6kE+oAghYrKdL2Qo/MObNSyHgFAf1toknbMVn6wS25rNVAtvw2TKBbdlskaB2bDXlXXdsNWVje7aakoKBrT6ObH/bCcUfS8ajC3Hy9qAuXHXm/gPXXpLeo54Umc9cy/mLDOblI6x4vuCySg8oYx/LOjmgHLVJDihHbZMDylG75IBy1F1yQDn57Nn5vB/Pa9t4LZXKUcWHOZrzxSq892E+W+W2vQuggDoWXn8yApSMS4pzr3IO1pHN9lYv0kQg81bRIbMx9WSWY8hmVCpWfKPzZ7/tqqEZhrZvul28bNsvf107Hg==",
+      "blueprint_string": "0eNqV1d1qgzAUwPFXkXMdh9+t3g72EmOMaA/bgXxIEseK+O4LLazQOXpyI6Lkh4n/6AqjWnB2ZAIMK6AJFAg9DK8rnMjhFMgaGBpxvXV+N4se0cFQCjBSIwwQnDR+ti7kI6oAAmbr6TpshW8Y8uapEHCOJ/W2iQdsxWfrBLbms1UC2/DZMoFt2WyRoHZsNeVZD2w1ZWGPbDWlgp6t3iV7337xC5Hx6EK8+PfVXIFqF7jtHuk96lGR+ci1nD7JYF7+hxWPp1hW6UkyVq6sk5PkqE1ykhy1TU6So3bJSXLUQ3KS+0Ue2UXuB3nbGl5LpXJU8aEdTflsFe59fC9WuW1vAiigjgNvPxIBSsZJxGsvcgrWkc2erZ6liUDmraJTZmPnZOYlZBMqFUd8ofMXv+2qvun79th0h3jYth9yhzHY",
       "capability": "solid-machine-cell",
       "entity_roles": {
         "1": "input-belt-1",
@@ -349,7 +349,7 @@
       "width": 9
     },
     {
-      "blueprint_string": "0eNqd1t1qwjAUwPFXkXPdjDb90PZ2sJcYY8R6mIE0KUkcE/Hdlyms27TzHG9ErPk1hPzTHmBtdjh6bSN0B0AbddQYoHs+wEZ77KN2FroqO1/av9rdsEYPXZGBVQNCB9ErG0bno1ijiZDB6II+DzvAB3Siesgz2H99OR6zG6yksyWDLemsZLAVnS0YbE1mc4bakFXOXJdklbOwK7LK2QUtWZ3fsqvLEvJv1jj7JrbKbnAjtA3oY/rD5fKeaUmgp8rmOfHL+ytIuiBvr2BR3pF9SXCrO7qnuPUd4VPc5o7yKe6Snz6FXfHbp7AtP34CK3N+/RS24OdPYSU/CQpb8ougsBU/CApb83ugsA07B4q6ZNdQXjtb5VSVCgGHtdHp+B9Uv9UWRXFljicrv2pNKYWIaES/xXBtw/8g/n/jyQkHv5yfUDnVEgZljECTbuZ1L0ZncG5i6RHykoGOOKRx05tlBkalBU6/Pak+Oq/d4tENo7Jp/CI4ozeLuPWI6aE57uKiR2PSmHf04XSDupFt1bb1qmqW6eN4/AT4x4h0",
+      "blueprint_string": "0eNqd1t1qwjAUwPFXkXPdjDb90PZ2sJcYY8R6mIE0KUkcE/Hdl01YnVY8xxsRNb+mIf/UA6zNDkevbYTuAGijjhoDdK8H2GiPfdTOQldlp6/273Y3rNFDV2Rg1YDQQfTKhtH5KNZoImQwuqBPww7wBZ2onvIM9j9vjsfsDivpbMlgSzorGWxFZwsGW5PZnKE2ZJUz1yVZ5SzsiqxydkFLVi+27OXez/8g4+yH2Cq7wY3QNqCP6QfXC3rC5Cw2lXQbEP+Es5tcXYcp6Z68v2ZF+UDoJcGtHiid4tYPpE5xmwdap7hLfuwUdsWvncK2/NwJrMz5vVPYgh88hZX8JChsyS+Cwlb8IChsze+BwjbsHCjqkl1DOXdWy6kqFQIOa6PT8T+ofqstimJmjr9WPmtNKYWIaES/xTC34c+Is5v8OeYv/+TkhJNf3p5ROeUSBmWMQJOu5nUvRmfw1szSM+QtAx1xSOOmP5MZGJVWOH32ovrovHaLZzeMyqbxi+CM3izi1iOmp+a4i4sejUljPtGH3wvUjWyrtq1XVbNML8fjN8P6hAA=",
       "capability": "solid-machine-cell",
       "entity_roles": {
         "1": "input-belt-2",
@@ -466,7 +466,7 @@
       "width": 9
     },
     {
-      "blueprint_string": "0eNqd1l1rgzAUBuC/Iudah8aPqreD/YkxRrRhDcREknRbEf/7sgoTVkvP8UZEzePX+0Yn6NRZjFZqD+0EQnvppXDQvk5wlFb0XhoNbREvuy7v+jx0wkKbxaD5IKAFb7l2o7E+6YTyEMNonFyGTfANbVI8pTFcflfmOX7AMjybE9gczzICW+DZjMCWaDYlqBVapVzrAa1SHmyNVikpaNDq/cjWt01I/1hl9Edy4voojonUTlgfDrh9vAvNEPTasvtccs/bKC3b0doc4eY7aotxix29xbjljuJi3IreXAx7oFcXw9b07mLYhl5eBMtSensX9j+0loo7J4ZOydDagfcnqUWSbbyqK5YiLpHRY4W585ycKoxakEOFUUtypjBqRY4URj2QE5U/nrNZjZizF41txnOtjxu4UolQ4WRW9slolNiaUK9WNs9vMUgvhjBw/aeLQfFwS2HbC++9sdJEz2YYuQ5A5IySx8h/mfCxGs8+6oVSYcSnsO7qlxVriqYp66I6hMU8/wAjPlwM",
+      "blueprint_string": "0eNqd1t9qgzAUBvBXkXNthsZ/1dvBXmKMkWpYAzGRJN1WxHdf1sJkndvO6Y2Imh9Rvy86w14f5eSUCdDNIE1QQUkP3eMMg3KyD8oa6Mr0cur0bI7jXjro8hSMGCV0EJwwfrIusL3UAVKYrFeXYTO8Q8fKuyyF0+fOsqT/sBzPFgS2wLOcwJZ4NiewFZrNCGqNVilzbdAq5cHu0ColBS1avYrsdfazL0hb88IOwgxyYMp46UK84OcDvWB8E1ub9DvAvgl/F5Pf0MwC4RY3VBPjljd0E+NWN5QT49b0dmLYhl5PDLuj9xPDtvSCIlie0RtabJWKr6US3stxr1Xs6Sj6gzKS5Ruv6oxliClyeqwwd16QU4VRS3KoMGpFzhRGrcmRwqgNOVHbgdohVunL+M1Vnq+F8aPQmkkdJ+1Uzyar5dYSerbyZXlKQQU5xoHrn1oKWsSbiMceRB+sUza5t+MkTAQSb7UakvBm4wdpOoakl1rHEa/S+bNf1bwt27balXUTN8vyAcOsTiM=",
       "capability": "solid-machine-cell",
       "entity_roles": {
         "1": "input-belt-2",
@@ -715,6 +715,159 @@
       "variant": "one-boiler-two-engine",
       "version": 1,
       "width": 14
+    },
+    {
+      "blueprint_string": "0eNqdmN2OmzAQhV8l8jWswL/A7Up9iaqqSGK1VsEgcNpdRXn3kk2VRskEH+9NLpL9zgzWmTlmj2zbHew4OR9Yc2TWBxecnVnz9cj2brK74AbPGpldfnr/7g/91k6sKTPm296yhm0H1y3fZGwcZnf58yN7Y03xojL2zppcn05ZRI1f1eZg2z63/ofz9lFTXxTruKJIUxRxRXlVDFPr53GYQr61XXjUzMVLATeqcFmeIKtx2TJB1sCyRYJqBaum9FrDqncHe2/14ir0Zxj21ue7n3amTlKtqdxMzGHydsqdn+0UyNG56FT3z1jyxznkuGwu1/q7mZi+7brcdkvZye3yceiIwZG3w32v9X9WRjcSMF+DVQQWa7DG4IqEDQZLEq4wmD78GoMFBfMCgw0JlxisSJhH4GKtbYHB5GlzmebWf4bjpJb6jBYHUk3DIYlkpEmKNCDReJWkCKxcXqeHJNCoKNJDEpEt00MSkeXJIYmoiuSQRFRlckiSwyxUWkbSIjo1IiWQkMIkJyTdXfWZgCRTStRQPpKsxLY9zWLLnty4kkMsGaxSQCx57FJCLBmrErtKkNkmsZsEGarSQNFG91xBLH3O4DWCjEEFXiNKEsacVZAs5iy6LuYs+oFjzsrN2nEpkKb71hhNH5jBYLpyhcH0Q9cYTE6yLjCYXD+6xGByljXHYHJpaoHB5CbQoMfIcdagxcg9okGHlaTFNGox0mM66jG9Mlm6xmi6cxN1mVqpbUqMflI76jO5Vltg9JPaUaetLX+jMPpJ7ajX1t6/jMHoJ7WjXivXatcYTdeuCuwVlixdlRB8rvwtYy7Y/nyDvf63NmNdu1zUl+++tLswTG7YvA792PpFYGPfgvV7u9/MoT3fdDcf73ebbTfsfi3kbzvNH3WU5rWsa1VJbZaP0+kv1yssQg==",
+      "capability": "steam-power",
+      "entity_roles": {
+        "1": "boiler",
+        "10": "fuel-reserve",
+        "11": "fuel-inserter",
+        "12": "fuel-loader",
+        "13": "power-output",
+        "14": "steam",
+        "15": "steam",
+        "16": "steam",
+        "17": "steam",
+        "18": "steam",
+        "19": "steam",
+        "2": "steam-engine",
+        "20": "steam",
+        "21": "steam",
+        "22": "water-input",
+        "23": "water-input",
+        "24": "power-output",
+        "25": "power-output",
+        "26": "boiler",
+        "27": "steam-engine",
+        "28": "steam-engine",
+        "29": "fuel-belt",
+        "3": "steam-engine",
+        "30": "fuel-belt",
+        "31": "fuel-belt",
+        "32": "fuel-belt",
+        "33": "fuel-belt",
+        "34": "fuel-belt",
+        "35": "fuel-buffer",
+        "36": "fuel-inserter",
+        "37": "fuel-loader",
+        "38": "power-output",
+        "39": "steam",
+        "4": "fuel-belt",
+        "40": "steam",
+        "41": "steam",
+        "42": "steam",
+        "43": "steam",
+        "44": "steam",
+        "45": "steam",
+        "46": "steam",
+        "47": "water-input",
+        "48": "water-input",
+        "49": "steam",
+        "5": "fuel-belt",
+        "50": "steam",
+        "51": "steam",
+        "52": "steam",
+        "53": "steam",
+        "54": "water-input",
+        "55": "water-input",
+        "56": "water-input",
+        "57": "water-input",
+        "58": "water-input",
+        "59": "water-input",
+        "6": "fuel-belt",
+        "60": "water-input",
+        "61": "water-input",
+        "62": "water-input",
+        "63": "water-input",
+        "64": "water-input",
+        "65": "water-input",
+        "66": "water-input",
+        "67": "water-input",
+        "68": "water-input",
+        "69": "water-input",
+        "7": "fuel-belt",
+        "70": "water-input",
+        "71": "water-input",
+        "72": "water-input",
+        "73": "water-input",
+        "74": "water-input",
+        "75": "water-input",
+        "76": "water-input",
+        "77": "water-input",
+        "78": "water-input",
+        "79": "water-input",
+        "8": "fuel-belt",
+        "80": "water-input",
+        "81": "water-input",
+        "9": "fuel-belt"
+      },
+      "height": 22,
+      "id": "steam-two-boiler-four-engine-v1",
+      "parameters": {},
+      "ports": [
+        {
+          "capacity_per_minute": 7200.0,
+          "direction": "input",
+          "facing": 8,
+          "id": "water-input",
+          "material_kind": "fluid",
+          "position": {
+            "x": -7,
+            "y": 12
+          }
+        },
+        {
+          "capacity_per_minute": 120.0,
+          "direction": "input",
+          "facing": 12,
+          "id": "fuel-input-reserve",
+          "material_kind": "item",
+          "position": {
+            "x": -5,
+            "y": -9
+          }
+        },
+        {
+          "capacity_per_minute": 120.0,
+          "direction": "input",
+          "facing": 12,
+          "id": "fuel-input",
+          "material_kind": "item",
+          "position": {
+            "x": -5,
+            "y": 3
+          }
+        },
+        {
+          "capacity_per_minute": 3600.0,
+          "direction": "output",
+          "facing": 4,
+          "id": "power-output",
+          "material_kind": "power",
+          "position": {
+            "x": 4,
+            "y": 0
+          }
+        }
+      ],
+      "requirements": {
+        "boiler_count": 2,
+        "fuel_buffer_count": 2,
+        "power_output_kw": 3600,
+        "steam_engine_count": 4
+      },
+      "rotations": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "service_margin": 2,
+      "throughput_per_minute": 3600.0,
+      "variant": "two-boiler-four-engine",
+      "version": 1,
+      "width": 16
     }
   ]
 }

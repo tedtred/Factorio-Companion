@@ -232,6 +232,7 @@ def emit_machine_grid(
     substitutions: dict[str, str] | None = None,
     port_bindings: dict[str, str] | None = None,
     inserter_counts: dict[str, int] | None = None,
+    connect_output_rows: bool = True,
     capability_fingerprint: str = "",
 ) -> tuple[
     tuple[GeometryTemplateInstance, ...],
@@ -248,7 +249,12 @@ def emit_machine_grid(
     row_index = 0
     while remaining:
         row_count = min(row_capacity, remaining)
-        row_turns = 0 if row_index % 2 == 0 else 2
+        if connect_output_rows:
+            row_turns = 0 if row_index % 2 == 0 else 2
+        else:
+            # Final-product rows put their outputs on the outside edges. The
+            # ingredient lanes still face inward and can share one feed.
+            row_turns = 2 if row_index % 2 == 0 else 0
         row_port_bindings = dict(port_bindings or {})
         row_inserter_counts = dict(inserter_counts or {})
         if row_turns == 2:
@@ -283,6 +289,11 @@ def emit_machine_grid(
                 0
                 if row_turns == 0
                 else (row_capacity - 1) * max(1, int(machine_spacing))
+            )
+            + (
+                1
+                if not connect_output_rows and row_index % 2 == 1
+                else 0
             ),
             row_index * max(1, int(row_spacing)),
         )
@@ -355,6 +366,7 @@ def emit_machine_grid(
                 role
                 for role, target_role in target_role_for_source.items()
                 if target_role in target_lanes
+                and (connect_output_rows or role != "output-belt")
             ),
             key=_internal_lane_route_key,
         )
@@ -521,7 +533,10 @@ def emit_machine_grid(
                 ports.append(port)
             elif port.direction == "input" and index == 0:
                 ports.append(port)
-            elif port.direction == "output" and index == len(row_values) - 1:
+            elif port.direction == "output" and (
+                not connect_output_rows
+                or index == len(row_values) - 1
+            ):
                 ports.append(port)
             elif port.direction == "bidirectional" and index in {
                 0,

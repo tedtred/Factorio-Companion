@@ -24,6 +24,7 @@ from factorio_companion.bridge import FactorioBridge
 from factorio_companion.copilot_models import (
     MissionStage,
     MissionState,
+    MissionStatus,
     PlanRevision,
     PlanSketch,
 )
@@ -45,16 +46,26 @@ from factorio_companion.fresh_bootstrap import (
     survey_sector_centers,
     temporary_furnace_positions,
 )
+from factorio_companion.fresh_foreman import (
+    AUTOMATION_SCIENCE_RESEARCH_BATCH,
+    FOREMAN_MINING_RATES,
+    FOREMAN_PLATE_RATES,
+    automation_science_foreman_mission,
+)
 from factorio_companion.geometry_templates import (
     GeometryTemplateRegistry,
 )
 from factorio_companion.mission_engine import (
+    MissionEngine,
     MiningCapabilityPlanner,
     SmeltingCapabilityPlanner,
 )
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
 from factorio_companion.mission_planner import TechnologyGraph
-from factorio_companion.procedural_planner import PrototypeCatalog
+from factorio_companion.procedural_planner import (
+    ProceduralPlanner,
+    PrototypeCatalog,
+)
 from factorio_companion.state_store import CompanionStateStore
 from factorio_companion.tasks import StepType, TaskStatus
 from scripts.run_headless_60spm import (
@@ -68,10 +79,11 @@ from scripts.run_headless_legacy_campaign import open_factorio_client
 
 
 GAME_PORT = 34197
-PHASES = ("survey", "starter", "power", "plates")
+PHASES = ("survey", "starter", "power", "plates", "red-science")
 CHECKPOINT_PHASES = (
     "survey",
     "starter",
+    "power-stock",
     "power",
     "research",
     "supply",
@@ -80,6 +92,13 @@ CHECKPOINT_PHASES = (
     "mining",
     "smelting-stock",
     "plates",
+    "foreman-approved",
+    "research-batch",
+    "logistics-unlocked",
+    "logistics-research",
+    "red-production-stock",
+    "red-production",
+    "red-science",
 )
 STARTER_TRIGGER_TECHNOLOGIES = ("electronics", "steam-power")
 MISSION_RESEARCH_TECHNOLOGIES = (
@@ -123,6 +142,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--resume",
         type=Path,
         help="Explicitly resume an existing run artifact directory.",
+    )
+    parser.add_argument(
+        "--resume-from",
+        choices=CHECKPOINT_PHASES,
+        help=(
+            "Resume an explicit saved phase within --resume instead of "
+            "the latest checkpoint."
+        ),
     )
     parser.add_argument(
         "--stop-after",
@@ -170,6 +197,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.resume is not None and args.artifact_dir is not None:
         parser.error("--resume and --artifact-dir are mutually exclusive")
+    if args.resume_from is not None and args.resume is None:
+        parser.error("--resume-from requires --resume")
     if args.planner_workers < 1 or args.planner_workers > 4:
         parser.error("--planner-workers must be between 1 and 4")
     if args.joined_audit:
@@ -363,6 +392,7 @@ def drive_plan(
     bootstrap_id: str,
     recovery: dict[str, bool],
     exercise_restarts: bool,
+    generic_package_restarts: bool = False,
 ) -> FactorioBridge:
     deadline = time.monotonic() + timeout
     last_report = 0.0
@@ -410,6 +440,53 @@ def drive_plan(
         step = task.next_step()
         if step is None:
             raise RuntimeError(f"{task_id} has no runnable step")
+        package_completed = sum(
+            int(
+                value.get(
+                    "completed_action_count",
+                    value.get("current_action", 0),
+                )
+                or 0
+            )
+            for value in task.work_packages
+        )
+        package_total = sum(
+            int(
+                value.get(
+                    "action_count",
+                    len(value.get("action_ids", [])),
+                )
+                or 0
+            )
+            for value in task.work_packages
+        )
+        if (
+            exercise_restarts
+            and generic_package_restarts
+            and step.type == StepType.EXECUTE_PACKAGES
+            and package_total > 0
+            and not recovery["service_restart"]
+            and package_completed >= max(1, package_total // 3)
+        ):
+            bridge.close()
+            bridge = scenario.bridge()
+            recovery["service_restart"] = True
+            continue
+        if (
+            exercise_restarts
+            and generic_package_restarts
+            and step.type == StepType.EXECUTE_PACKAGES
+            and package_total > 0
+            and not recovery["save_reload"]
+            and package_completed >= max(2, package_total * 2 // 3)
+        ):
+            bridge.close()
+            scenario.save_and_reload(
+                f"{bootstrap_id}-production-package-reload"
+            )
+            bridge = scenario.bridge()
+            recovery["save_reload"] = True
+            continue
         current_action: PlanRevision | Any = None
         if step.type == StepType.EXECUTE_PACKAGES:
             package = next(
@@ -564,7 +641,19 @@ def authoritative_mission(
     bridge: FactorioBridge,
     mission_id: str,
 ) -> MissionState:
-    mission = next(
+    mission = find_authoritative_mission(bridge, mission_id)
+    if mission is None:
+        raise RuntimeError(
+            f"authoritative mission {mission_id} is missing"
+        )
+    return mission
+
+
+def find_authoritative_mission(
+    bridge: FactorioBridge,
+    mission_id: str,
+) -> MissionState | None:
+    return next(
         (
             value
             for value in bridge.missions()
@@ -572,11 +661,118 @@ def authoritative_mission(
         ),
         None,
     )
+
+
+def stage_approved_foreman_mission(
+    scenario: HeadlessScenario,
+    bridge: FactorioBridge,
+    mission: MissionState,
+) -> MissionState:
+    staged = bridge.stage_mission(mission)
+    if str(staged.get("status", "")) != "awaiting_approval":
+        raise RuntimeError(f"foreman mission staging failed: {staged}")
+    approved = scenario.remote(
+        "factorio_companion_test_helper",
+        "approve_mission",
+        mission.spec.id,
+    )
+    if not approved.get("ok"):
+        raise RuntimeError(
+            f"foreman mission approval failed: {approved}"
+        )
+    return authoritative_mission(bridge, mission.spec.id)
+
+
+def compile_foreman_stage(
+    engine: MissionEngine,
+    store: CompanionStateStore,
+    mission_id: str,
+    expected_stage_id: str,
+    artifact_dir: Path,
+) -> tuple[MissionState, PlanRevision]:
+    mission: MissionState | None = None
+    stage: MissionStage | None = None
+    for _ in range(4):
+        mission = engine.advance_mission(mission_id)
+        if mission is None:
+            break
+        stage = next(
+            (
+                value
+                for value in mission.stages
+                if value.id == expected_stage_id
+            ),
+            None,
+        )
+        if stage is not None and stage.plan_ids:
+            break
+        if mission.blocker and mission.status in {
+            MissionStatus.BLOCKED,
+            MissionStatus.PAUSED_STRATEGY,
+        }:
+            break
     if mission is None:
         raise RuntimeError(
-            f"authoritative mission {mission_id} is missing"
+            f"foreman mission {mission_id} returned no state"
         )
-    return mission
+    if mission.blocker and mission.status == MissionStatus.BLOCKED:
+        raise RuntimeError(
+            f"foreman stage {expected_stage_id} is blocked: "
+            f"{mission.blocker}"
+        )
+    if stage is None:
+        raise RuntimeError(
+            f"foreman mission has no stage {expected_stage_id}"
+        )
+    if not stage.plan_ids:
+        raise RuntimeError(
+            f"foreman stage {expected_stage_id} compiled no plan: "
+            f"{mission.blocker or 'no strategy diagnostic was recorded'}"
+        )
+    plan = load_foreman_stage_plan(
+        store,
+        mission,
+        expected_stage_id,
+        artifact_dir,
+    )
+    return mission, plan
+
+
+def load_foreman_stage_plan(
+    store: CompanionStateStore,
+    mission: MissionState,
+    expected_stage_id: str,
+    artifact_dir: Path,
+) -> PlanRevision:
+    stage = next(
+        (
+            value
+            for value in mission.stages
+            if value.id == expected_stage_id
+        ),
+        None,
+    )
+    if stage is None or not stage.plan_ids:
+        raise RuntimeError(
+            f"foreman stage {expected_stage_id} has no compiled plan"
+        )
+    plan = next(
+        (
+            stored
+            for plan_id in reversed(stage.plan_ids)
+            if (stored := store.load_plan(plan_id)) is not None
+        ),
+        None,
+    )
+    if plan is None:
+        raise RuntimeError(
+            f"foreman stage {expected_stage_id} has no SQLite artifact"
+        )
+    write_json(
+        artifact_dir / f"{plan.plan_id}.json",
+        plan.to_dict(),
+    )
+    return plan
 
 
 def plan_fits_material_budget(
@@ -845,6 +1041,7 @@ def compile_domain_plan(
     *,
     domain: str,
     rates: dict[str, float],
+    preferred_resource_patch_ids: tuple[str, ...] = (),
 ) -> PlanRevision:
     capabilities = bridge.capabilities("player")
     context = bridge.site_context(
@@ -854,6 +1051,18 @@ def compile_domain_plan(
         BOOTSTRAP_RADIUS,
         resource_sample_limit=512,
     )
+    patches_by_name: dict[str, list[dict[str, Any]]] = {}
+    for patch in sorted(
+        bridge.resource_patches(
+            surface="nauvis",
+            force="player",
+        ),
+        key=lambda value: (value.resource, value.id),
+    ):
+        patches_by_name.setdefault(patch.resource, []).append(
+            patch.to_dict()
+        )
+    context["resource_patches_by_name"] = patches_by_name
     snapshot = WorldSnapshot(
         tick=int(bridge.ping()["tick"]),
         players=[
@@ -917,8 +1126,13 @@ def compile_domain_plan(
             "output_chest": "wooden-chest",
             "allow_natural_obstacle_clearing": domain == "smelting",
             "source_aligned_rows": domain == "smelting",
-            "compact_direct_outputs": domain == "smelting",
+            "compact_direct_outputs": False,
             "local_output_buffers": domain == "mining",
+            "preferred_resource_patch_ids": (
+                list(preferred_resource_patch_ids)
+                if domain == "mining"
+                else []
+            ),
         },
         acceptance_metrics=dict(rates),
         capability_fingerprint=capabilities.fingerprint,
@@ -1003,6 +1217,7 @@ def replenish_domain_supply(
     recovery: dict[str, Any],
     *,
     domain: str,
+    stage_suffix: str = "plates",
 ) -> FactorioBridge:
     missing = supply_deficits(bridge, plan)
     bootstrap = bridge.bootstrap_status(1, "nauvis", "player")
@@ -1029,9 +1244,7 @@ def replenish_domain_supply(
             "unit_number": endpoint.unit_number,
         }
         for endpoint in bridge.inputs("player", "nauvis", 1)
-        if endpoint.id.startswith(
-            f"fc-mission-input-{mission.spec.id}-"
-        )
+        if endpoint.id.startswith("fc-mission-input-")
     )
     replenishment_inventory = bootstrap_inventory(bridge)
     replenishment_fingerprint = hashlib.sha256(
@@ -1052,7 +1265,7 @@ def replenish_domain_supply(
         site,
         context,
         catalog,
-        stage_suffix="plates",
+        stage_suffix=stage_suffix,
         plan_suffix=(
             f"{domain}-replenishment-v3-"
             f"{plan.revision_hash[:12]}-"
@@ -1144,6 +1357,8 @@ def wait_for_joined_owner(
 def assert_power_gate(
     bridge: FactorioBridge,
     site: BootstrapSite,
+    *,
+    expected_engine_count: int = 2,
 ) -> dict[str, Any]:
     context = bridge.site_context(
         "nauvis",
@@ -1160,10 +1375,15 @@ def assert_power_gate(
         int(value.get("electric_network_id") or 0)
         for value in engines
     }
-    if len(engines) != 2 or len(network_ids) != 1 or 0 in network_ids:
+    if (
+        len(engines) != expected_engine_count
+        or len(network_ids) != 1
+        or 0 in network_ids
+    ):
         raise RuntimeError(
-            "compact power gate requires two steam engines on one "
-            f"live electric network; engines={engines}"
+            "compact power gate requires "
+            f"{expected_engine_count} steam engines on one live "
+            f"electric network; engines={engines}"
         )
     observation = bridge.observe(
         "power",
@@ -1211,10 +1431,31 @@ def final_result(
     stop_after: str,
 ) -> dict[str, Any]:
     bootstrap = bridge.bootstrap_status(1, "nauvis", "player")
+    bootstrap_mission_id = str(
+        progress.get("bootstrap_mission_id")
+        or (progress.get("mission") or {}).get("id", "")
+    )
+    mission_ids = {
+        value
+        for value in (bootstrap_mission_id, mission.spec.id)
+        if value
+    }
+    bootstrap_mission = (
+        next(
+            (
+                value
+                for value in bridge.missions()
+                if value.spec.id == bootstrap_mission_id
+            ),
+            None,
+        )
+        if bootstrap_mission_id
+        else mission
+    )
     tasks = [
         value
         for value in bridge.tasks(runtime_summary=True)
-        if value.mission_id == mission.spec.id
+        if value.mission_id in mission_ids
     ]
     rates: dict[str, float] = {}
     contributing_workers: set[str] = set()
@@ -1237,7 +1478,10 @@ def final_result(
             if assigned_worker:
                 workers.append(assigned_worker)
             contributing_workers.update(workers)
-    rate_ok = stop_after != "plates" or all(
+    plate_rate_ok = stop_after not in {
+        "plates",
+        "red-science",
+    } or all(
             rates.get(item, 0) + 0.01 >= minimum
             for item, minimum in {
                 "iron-plate": 54,
@@ -1246,9 +1490,17 @@ def final_result(
                 "stone": 13.5,
             }.items()
         )
-    completed = stop_after != "plates" or (
+    science_rate_ok = (
+        stop_after != "red-science"
+        or rates.get("automation-science-pack", 0) + 0.01 >= 54
+    )
+    completed = stop_after not in {
+        "plates",
+        "red-science",
+    } or (
         bootstrap is not None
-        and bootstrap.status == "complete"
+        and bootstrap_mission is not None
+        and bootstrap_mission.status == MissionStatus.COMPLETE
         and mission.status == "complete"
     )
     power_reserve = float(
@@ -1256,14 +1508,33 @@ def final_result(
             (progress.get("power_gate") or {}).get("power") or {}
         ).get("reserve_ratio", 0)
     )
-    power_ok = stop_after != "plates" or power_reserve + 1e-9 >= 0.20
+    power_ok = stop_after not in {
+        "plates",
+        "red-science",
+    } or power_reserve + 1e-9 >= 0.20
+    researched = (
+        technologies_researched(bridge)
+        if stop_after == "red-science"
+        else set()
+    )
+    research_ok = (
+        stop_after != "red-science"
+        or "logistics" in researched
+    )
     return {
-        "ok": rate_ok and completed and power_ok,
+        "ok": (
+            plate_rate_ok
+            and science_rate_ok
+            and completed
+            and power_ok
+            and research_ok
+        ),
         "acceptance_scope": f"fresh-world-{stop_after}",
         "run_id": progress["run_id"],
         "seed": progress["seed"],
         "phase": stop_after,
         "mission_id": mission.spec.id,
+        "bootstrap_mission_id": bootstrap_mission_id,
         "mission_envelope_hash": mission.envelope.envelope_hash,
         "bootstrap_id": bootstrap.id if bootstrap else "",
         "bootstrap_status": bootstrap.status if bootstrap else "",
@@ -1276,6 +1547,7 @@ def final_result(
         "worker_ids": list(bootstrap.worker_ids) if bootstrap else [],
         "contributing_workers": sorted(contributing_workers),
         "measured_rates": rates,
+        "researched_technologies": sorted(researched),
         "power_gate": dict(progress.get("power_gate") or {}),
         "recovery": dict(recovery),
         "fixture_world_mutation": False,
@@ -1295,6 +1567,21 @@ def main(argv: list[str] | None = None) -> int:
     bridge: FactorioBridge | None = None
     store: CompanionStateStore | None = None
     progress = read_json(artifact_dir / "progress.json")
+    campaign_target = str(
+        progress.get("campaign_target", args.stop_after)
+    )
+    if campaign_target not in PHASES:
+        raise RuntimeError(
+            f"stored campaign target is invalid: {campaign_target}"
+        )
+    args.stop_after = campaign_target
+    extended_foreman = campaign_target == "red-science"
+    mining_rates = (
+        FOREMAN_MINING_RATES if extended_foreman else MINING_RATES
+    )
+    plate_rates = (
+        FOREMAN_PLATE_RATES if extended_foreman else PLATE_RATES
+    )
     clear_wrecks = bool(
         args.clear_wrecks or progress.get("clear_wrecks", False)
     )
@@ -1306,7 +1593,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         if resuming:
-            save_name = str(progress.get("save_name", ""))
+            if args.resume_from is not None:
+                save_name = f"{identifier}-{args.resume_from}"
+                progress["phase"] = args.resume_from
+                progress["save_name"] = save_name
+            else:
+                save_name = str(progress.get("save_name", ""))
             save = scenario.saves / f"{save_name}.zip"
             if not save.is_file():
                 raise RuntimeError(
@@ -1346,6 +1638,7 @@ def main(argv: list[str] | None = None) -> int:
             mission = bootstrap_mission(
                 identifier,
                 capabilities.fingerprint,
+                steam_blocks=2 if extended_foreman else 1,
             )
             staged = bridge.stage_mission(mission)
             if str(staged.get("status", "")) != "awaiting_approval":
@@ -1375,6 +1668,8 @@ def main(argv: list[str] | None = None) -> int:
                 "seed": args.seed,
                 "speed": args.speed,
                 "phase": "start",
+                "campaign_target": campaign_target,
+                "bootstrap_mission_id": mission.spec.id,
                 "mission": mission.to_dict(),
                 "profile": profile.to_dict(),
                 "pristine": pristine,
@@ -1419,6 +1714,15 @@ def main(argv: list[str] | None = None) -> int:
                 clear_wrecks or bootstrap.clear_wrecks
             )
             progress["clear_wrecks"] = clear_wrecks
+
+        expected_engine_count = (
+            int(mission.spec.constraints.get("steam_blocks", 1)) * 2
+        )
+        if extended_foreman and expected_engine_count != 4:
+            raise RuntimeError(
+                "red-science acceptance requires the extended "
+                "four-engine bootstrap checkpoint"
+            )
 
         completed_phase = str(progress.get("phase", "start"))
         phase_index = (
@@ -1582,6 +1886,11 @@ def main(argv: list[str] | None = None) -> int:
             power.layout_contract is None
             or power.layout_contract.template_manifest_hash
             != GeometryTemplateRegistry.load_default().manifest_hash
+            or (
+                expected_engine_count == 4
+                and power.mission_quote.get("construction_order")
+                != "shoreline-first-v4"
+            )
             )
         ):
             power = None
@@ -1606,6 +1915,7 @@ def main(argv: list[str] | None = None) -> int:
                 depot_stock={},
                 include_lab=True,
                 clear_wrecks=clear_wrecks,
+                steam_blocks=expected_engine_count // 2,
             )
             write_json(power_path, power.to_dict())
             write_json(
@@ -1616,7 +1926,7 @@ def main(argv: list[str] | None = None) -> int:
                 },
             )
 
-        if phase_index < CHECKPOINT_PHASES.index("power"):
+        if phase_index < CHECKPOINT_PHASES.index("power-stock"):
             catalog = PrototypeCatalog.from_dict(
                 bridge.prototype_catalog("player", page_size=200)
             )
@@ -1680,6 +1990,17 @@ def main(argv: list[str] | None = None) -> int:
                 args.timeout,
                 label="lab crafting trigger",
             )
+            progress["recovery"] = recovery
+            checkpoint(
+                scenario,
+                bridge,
+                store,
+                progress,
+                "power-stock",
+            )
+            phase_index = CHECKPOINT_PHASES.index("power-stock")
+
+        if phase_index < CHECKPOINT_PHASES.index("power"):
             stage_plan(bridge, power, artifact_dir)
             bridge = drive_plan(
                 scenario,
@@ -1688,18 +2009,23 @@ def main(argv: list[str] | None = None) -> int:
                 args.timeout,
                 bootstrap_id=bootstrap.id,
                 recovery=recovery,
-                exercise_restarts=False,
+                exercise_restarts=not args.skip_restarts,
             )
             progress["power_gate"] = assert_power_gate(
                 bridge,
                 site,
+                expected_engine_count=expected_engine_count,
             )
             advance_mission_stage(bridge, mission.spec.id)
             progress["recovery"] = recovery
             checkpoint(scenario, bridge, store, progress, "power")
             phase_index = CHECKPOINT_PHASES.index("power")
 
-        progress["power_gate"] = assert_power_gate(bridge, site)
+        progress["power_gate"] = assert_power_gate(
+            bridge,
+            site,
+            expected_engine_count=expected_engine_count,
+        )
         if args.stop_after == "power":
             result = final_result(
                 bridge,
@@ -1857,7 +2183,14 @@ def main(argv: list[str] | None = None) -> int:
                 dict(site_data["bounds"]),
                 catalog,
                 domain="mining",
-                rates=MINING_RATES,
+                rates=mining_rates,
+                preferred_resource_patch_ids=tuple(
+                    str(value)
+                    for value in site_data.get(
+                        "resource_patch_ids",
+                        (),
+                    )
+                ),
             )
             write_json(mining_path, mining.to_dict())
             mining_stock = dict(mining.required_items)
@@ -2010,7 +2343,11 @@ def main(argv: list[str] | None = None) -> int:
                         power
                     ).get("coal", 0),
                 }
-            progress["power_gate"] = assert_power_gate(bridge, site)
+            progress["power_gate"] = assert_power_gate(
+                bridge,
+                site,
+                expected_engine_count=expected_engine_count,
+            )
             progress["recovery"] = recovery
             checkpoint(scenario, bridge, store, progress, "fuel")
             phase_index = CHECKPOINT_PHASES.index("fuel")
@@ -2067,7 +2404,11 @@ def main(argv: list[str] | None = None) -> int:
                     direction_repair.plan_id
                 )
                 progress["power_fuel_buffer"] = fuel_progress
-            progress["power_gate"] = assert_power_gate(bridge, site)
+            progress["power_gate"] = assert_power_gate(
+                bridge,
+                site,
+                expected_engine_count=expected_engine_count,
+            )
             progress["recovery"] = recovery
             checkpoint(scenario, bridge, store, progress, "prime")
             phase_index = CHECKPOINT_PHASES.index("prime")
@@ -2079,6 +2420,26 @@ def main(argv: list[str] | None = None) -> int:
         )
         mining_path = artifact_dir / "mining-plan.json"
         mining = load_plan(mining_path)
+        preferred_resource_patch_ids = tuple(
+            str(value)
+            for value in site_data.get(
+                "resource_patch_ids",
+                (),
+            )
+        )
+        if (
+            mining is not None
+            and phase_index < CHECKPOINT_PHASES.index("mining")
+            and tuple(
+                str(value)
+                for value in mining.mission_quote.get(
+                    "preferred_resource_patch_ids",
+                    (),
+                )
+            )
+            != preferred_resource_patch_ids
+        ):
+            mining = None
         if phase_index < CHECKPOINT_PHASES.index("mining"):
             catalog = PrototypeCatalog.from_dict(
                 bridge.prototype_catalog("player", page_size=200)
@@ -2097,7 +2458,10 @@ def main(argv: list[str] | None = None) -> int:
                     dict(site_data["bounds"]),
                     catalog,
                     domain="mining",
-                    rates=MINING_RATES,
+                    rates=mining_rates,
+                    preferred_resource_patch_ids=(
+                        preferred_resource_patch_ids
+                    ),
                 )
                 write_json(mining_path, mining.to_dict())
             bridge = replenish_domain_supply(
@@ -2159,7 +2523,7 @@ def main(argv: list[str] | None = None) -> int:
                 dict(site_data["bounds"]),
                 catalog,
                 domain="smelting",
-                rates=PLATE_RATES,
+                rates=plate_rates,
             )
             write_json(smelting_path, smelting.to_dict())
             bridge = replenish_domain_supply(
@@ -2268,7 +2632,11 @@ def main(argv: list[str] | None = None) -> int:
                     "revision_hash": fuel_delivery.revision_hash,
                     "source_endpoint_id": coal_endpoints[0].id,
                 }
-                progress["power_gate"] = assert_power_gate(bridge, site)
+                progress["power_gate"] = assert_power_gate(
+                    bridge,
+                    site,
+                    expected_engine_count=expected_engine_count,
+                )
                 progress["recovery"] = recovery
                 checkpoint(
                     scenario,
@@ -2321,7 +2689,7 @@ def main(argv: list[str] | None = None) -> int:
                     dict(site_data["bounds"]),
                     catalog,
                     domain="smelting",
-                    rates=PLATE_RATES,
+                    rates=plate_rates,
                 )
                 write_json(smelting_path, smelting.to_dict())
                 bridge = replenish_domain_supply(
@@ -2365,19 +2733,29 @@ def main(argv: list[str] | None = None) -> int:
             )
             progress["recovery"] = recovery
 
-        progress["power_gate"] = assert_power_gate(bridge, site)
-        mission = finalize_bootstrap_mission(
-            bridge,
-            mission.spec.id,
-            bootstrap.id,
-            mission.envelope.envelope_hash,
-        )
-        progress["mission"] = mission.to_dict()
-        progress["recovery"] = recovery
-        checkpoint(scenario, bridge, store, progress, "plates")
+        if phase_index < CHECKPOINT_PHASES.index("plates"):
+            progress["power_gate"] = assert_power_gate(
+                bridge,
+                site,
+                expected_engine_count=expected_engine_count,
+            )
+            mission = finalize_bootstrap_mission(
+                bridge,
+                mission.spec.id,
+                bootstrap.id,
+                mission.envelope.envelope_hash,
+            )
+            progress["mission"] = mission.to_dict()
+            progress["recovery"] = recovery
+            checkpoint(scenario, bridge, store, progress, "plates")
+            phase_index = CHECKPOINT_PHASES.index("plates")
+        else:
+            mission = authoritative_mission(
+                bridge,
+                str(progress["bootstrap_mission_id"]),
+            )
 
-        scenario.assert_clean_logs()
-        result = final_result(
+        plate_result = final_result(
             bridge,
             progress,
             mission,
@@ -2385,19 +2763,467 @@ def main(argv: list[str] | None = None) -> int:
             recovery,
             "plates",
         )
-        if not result["ok"]:
+        if not plate_result["ok"]:
             raise AssertionError(
                 "powered-plate rate acceptance failed: "
-                f"{result['measured_rates']}"
+                f"{plate_result['measured_rates']}"
             )
-        if len(result["worker_ids"]) < 2:
+        if len(plate_result["worker_ids"]) < 2:
             raise AssertionError(
                 "fresh campaign did not activate two physical workers"
             )
-        if len(result["contributing_workers"]) < 2:
+        if len(plate_result["contributing_workers"]) < 2:
             raise AssertionError(
                 "fresh campaign did not record construction commits from "
                 "two physical workers"
+            )
+        if args.stop_after == "plates":
+            scenario.assert_clean_logs()
+            write_json(artifact_dir / "result.json", plate_result)
+            print(json.dumps(plate_result, indent=2, sort_keys=True))
+            return hold_if_watching(args, scenario)
+
+        foreman_id = str(progress.get("foreman_mission_id", ""))
+        if phase_index < CHECKPOINT_PHASES.index("foreman-approved"):
+            foreman = (
+                find_authoritative_mission(bridge, foreman_id)
+                if foreman_id
+                else None
+            )
+            if foreman is None:
+                capabilities = bridge.capabilities("player")
+                foreman = automation_science_foreman_mission(
+                    identifier,
+                    capabilities.fingerprint,
+                    mission.envelope.expansion_zones,
+                    planning_center=site.center,
+                )
+                foreman = stage_approved_foreman_mission(
+                    scenario,
+                    bridge,
+                    foreman,
+                )
+                foreman_id = foreman.spec.id
+            progress["foreman_mission_id"] = foreman_id
+            progress["foreman_mission"] = foreman.to_dict()
+            checkpoint(
+                scenario,
+                bridge,
+                store,
+                progress,
+                "foreman-approved",
+            )
+            phase_index = CHECKPOINT_PHASES.index("foreman-approved")
+        else:
+            foreman = (
+                find_authoritative_mission(bridge, foreman_id)
+                if foreman_id
+                else None
+            )
+            if foreman is None and args.resume_from is not None:
+                legacy_foreman_id = (
+                    f"fc-fresh-red-science-{identifier}"
+                )
+                foreman = find_authoritative_mission(
+                    bridge,
+                    legacy_foreman_id,
+                )
+                if foreman is not None:
+                    foreman_id = foreman.spec.id
+                    progress["foreman_mission_id"] = foreman_id
+            if not foreman_id or foreman is None:
+                raise RuntimeError(
+                    "foreman-approved checkpoint has no mission ID"
+                )
+        engine = MissionEngine(
+            bridge=bridge,
+            planner=ProceduralPlanner(),
+            state_store=store,
+        )
+
+        if phase_index < CHECKPOINT_PHASES.index("research-batch"):
+            foreman = authoritative_mission(bridge, foreman_id)
+            catalog = PrototypeCatalog.from_dict(
+                bridge.prototype_catalog("player", page_size=200)
+            )
+            context = planning_context(
+                bridge,
+                observed_context,
+                site.center,
+            )
+            plate_sources = tuple(
+                {
+                    "id": endpoint.id,
+                    "item": endpoint.item,
+                    "entity": "wooden-chest",
+                    "position": endpoint.position.to_dict(),
+                    "rate_per_minute": endpoint.rate_per_minute,
+                    "unit_number": endpoint.unit_number,
+                }
+                for endpoint in bridge.inputs("player", "nauvis", 1)
+                if endpoint.item in {"iron-plate", "copper-plate"}
+            )
+            if {
+                value["item"] for value in plate_sources
+            } != {"iron-plate", "copper-plate"}:
+                raise RuntimeError(
+                    "foreman research batch requires live registered "
+                    "iron-plate and copper-plate sources"
+                )
+            lab_position = plan_entity_position(power, "lab")
+            research_batch, projection = inventory_preparation_plan(
+                foreman,
+                bootstrap.id,
+                bootstrap_inventory(bridge),
+                site,
+                context,
+                catalog,
+                stage_suffix="research-batch",
+                plan_suffix="foreman-logistics-research-batch",
+                targets={
+                    "automation-science-pack": (
+                        AUTOMATION_SCIENCE_RESEARCH_BATCH
+                    )
+                },
+                material_sources=plate_sources,
+                terminal_transfers=(
+                    {
+                        "description": (
+                            "Load the exact logistics research batch into "
+                            "the existing powered bootstrap lab."
+                        ),
+                        "destination_entity": "lab",
+                        "destination_position": lab_position.to_dict(),
+                        "destination_inventory": "lab-input",
+                        "items": {
+                            "automation-science-pack": (
+                                AUTOMATION_SCIENCE_RESEARCH_BATCH
+                            )
+                        },
+                    },
+                ),
+                world_profile_fingerprint=profile.profile_fingerprint,
+                seed=args.seed,
+                title="Physical logistics research batch",
+                summary=(
+                    "Withdraw live plate production, hand-craft the exact "
+                    "research bill, and reuse the powered bootstrap lab."
+                ),
+            )
+            write_json(
+                artifact_dir / "foreman-research-batch-projection.json",
+                projection.to_dict(),
+            )
+            stage_plan(bridge, research_batch, artifact_dir)
+            bridge = drive_plan(
+                scenario,
+                bridge,
+                research_batch,
+                args.timeout,
+                bootstrap_id=bootstrap.id,
+                recovery=recovery,
+                exercise_restarts=False,
+            )
+            engine.bridge = bridge
+            progress["foreman_research_batch_plan"] = {
+                "plan_id": research_batch.plan_id,
+                "revision_hash": research_batch.revision_hash,
+                "planner_version": research_batch.planner_version,
+                "plate_source_ids": [
+                    value["id"] for value in plate_sources
+                ],
+                "target_count": AUTOMATION_SCIENCE_RESEARCH_BATCH,
+            }
+            progress["foreman_mission"] = authoritative_mission(
+                bridge,
+                foreman_id,
+            ).to_dict()
+            progress["recovery"] = recovery
+            checkpoint(
+                scenario,
+                bridge,
+                store,
+                progress,
+                "research-batch",
+            )
+            phase_index = CHECKPOINT_PHASES.index("research-batch")
+
+        if phase_index < CHECKPOINT_PHASES.index("logistics-unlocked"):
+            foreman = None
+            research_stage = None
+            for _ in range(4):
+                foreman = engine.advance_mission(foreman_id)
+                if foreman is None:
+                    continue
+                research_stage = next(
+                    value
+                    for value in foreman.stages
+                    if value.id == "stage-020-logistics-research"
+                )
+                if research_stage.research_plan_id:
+                    break
+                if foreman.blocker and foreman.status in {
+                    MissionStatus.BLOCKED,
+                    MissionStatus.PAUSED_STRATEGY,
+                }:
+                    raise RuntimeError(
+                        "foreman logistics research is blocked: "
+                        f"{foreman.blocker}"
+                    )
+            if (
+                foreman is None
+                or research_stage is None
+                or not research_stage.research_plan_id
+            ):
+                raise RuntimeError(
+                    "foreman did not queue a typed logistics research plan"
+                )
+            wait_for_technologies(
+                bridge,
+                ("logistics",),
+                args.timeout,
+                label="foreman logistics research",
+            )
+            progress["foreman_mission"] = authoritative_mission(
+                bridge,
+                foreman_id,
+            ).to_dict()
+            progress["researched_capability_fingerprint"] = (
+                bridge.capabilities("player").fingerprint
+            )
+            progress["recovery"] = recovery
+            checkpoint(
+                scenario,
+                bridge,
+                store,
+                progress,
+                "logistics-unlocked",
+            )
+            phase_index = CHECKPOINT_PHASES.index("logistics-unlocked")
+
+        if phase_index < CHECKPOINT_PHASES.index(
+            "logistics-research"
+        ):
+            foreman = engine.advance_mission(foreman_id)
+            research_stage = (
+                next(
+                    (
+                        value
+                        for value in foreman.stages
+                        if value.id
+                        == "stage-020-logistics-research"
+                    ),
+                    None,
+                )
+                if foreman is not None
+                else None
+            )
+            if (
+                foreman is None
+                or research_stage is None
+                or research_stage.status != "complete"
+            ):
+                raise RuntimeError(
+                    "foreman did not persist completed logistics research"
+                )
+            progress["foreman_mission"] = foreman.to_dict()
+            progress["researched_capability_fingerprint"] = (
+                bridge.capabilities("player").fingerprint
+            )
+            progress["recovery"] = recovery
+            checkpoint(
+                scenario,
+                bridge,
+                store,
+                progress,
+                "logistics-research",
+            )
+            phase_index = CHECKPOINT_PHASES.index(
+                "logistics-research"
+            )
+
+        expected_foreman = automation_science_foreman_mission(
+            identifier,
+            bridge.capabilities("player").fingerprint,
+            mission.envelope.expansion_zones,
+            planning_center=site.center,
+            research_complete=True,
+        )
+        if foreman_id != expected_foreman.spec.id:
+            previous_foreman_id = foreman_id
+            foreman = find_authoritative_mission(
+                bridge,
+                expected_foreman.spec.id,
+            )
+            if foreman is None:
+                if previous_foreman_id:
+                    cancelled = bridge.cancel_mission(
+                        previous_foreman_id,
+                        1,
+                    )
+                    if not cancelled.get("ok", True):
+                        raise RuntimeError(
+                            "legacy foreman cancellation failed before "
+                            f"compact migration: {cancelled}"
+                        )
+                foreman = stage_approved_foreman_mission(
+                    scenario,
+                    bridge,
+                    expected_foreman,
+                )
+            foreman_id = foreman.spec.id
+            progress["foreman_mission_id"] = foreman_id
+            progress["foreman_migration"] = {
+                "from": previous_foreman_id,
+                "to": foreman_id,
+                "strategy": "single-compact-60-spm",
+            }
+            progress["foreman_mission"] = foreman.to_dict()
+            write_json(artifact_dir / "progress.json", progress)
+
+        production_stage_id = "stage-030-red-science-production"
+        if phase_index < CHECKPOINT_PHASES.index(
+            "red-production-stock"
+        ):
+            foreman, production_plan = compile_foreman_stage(
+                engine,
+                store,
+                foreman_id,
+                production_stage_id,
+                artifact_dir,
+            )
+            catalog = PrototypeCatalog.from_dict(
+                bridge.prototype_catalog("player", page_size=200)
+            )
+            bridge = replenish_domain_supply(
+                scenario,
+                bridge,
+                foreman,
+                bootstrap.id,
+                site,
+                observed_context,
+                catalog,
+                furnace_positions,
+                production_plan,
+                artifact_dir,
+                profile.profile_fingerprint,
+                args.seed,
+                args.timeout,
+                recovery,
+                domain="red-science-production",
+                stage_suffix="red-science-production",
+            )
+            engine.bridge = bridge
+            progress["red_science_plan"] = {
+                "plan_id": production_plan.plan_id,
+                "revision_hash": production_plan.revision_hash,
+                "planner_version": production_plan.planner_version,
+                "required_items": dict(production_plan.required_items),
+                "status": "stocked",
+            }
+            progress["foreman_mission"] = authoritative_mission(
+                bridge,
+                foreman_id,
+            ).to_dict()
+            progress["recovery"] = recovery
+            checkpoint(
+                scenario,
+                bridge,
+                store,
+                progress,
+                "red-production-stock",
+            )
+            phase_index = CHECKPOINT_PHASES.index(
+                "red-production-stock"
+            )
+        else:
+            foreman = authoritative_mission(bridge, foreman_id)
+            production_plan = load_foreman_stage_plan(
+                store,
+                foreman,
+                production_stage_id,
+                artifact_dir,
+            )
+        if phase_index < CHECKPOINT_PHASES.index("red-production"):
+            bridge = drive_plan(
+                scenario,
+                bridge,
+                production_plan,
+                args.timeout,
+                bootstrap_id=bootstrap.id,
+                recovery=recovery,
+                exercise_restarts=not args.skip_restarts,
+                generic_package_restarts=True,
+            )
+            engine.bridge = bridge
+            progress["red_science_plan"] = {
+                "plan_id": production_plan.plan_id,
+                "revision_hash": production_plan.revision_hash,
+                "planner_version": production_plan.planner_version,
+                "required_items": dict(production_plan.required_items),
+                "status": "complete",
+            }
+            progress["foreman_mission"] = authoritative_mission(
+                bridge,
+                foreman_id,
+            ).to_dict()
+            progress["recovery"] = recovery
+            checkpoint(
+                scenario,
+                bridge,
+                store,
+                progress,
+                "red-production",
+            )
+            phase_index = CHECKPOINT_PHASES.index("red-production")
+
+        if phase_index < CHECKPOINT_PHASES.index("red-science"):
+            foreman = None
+            for _ in range(4):
+                foreman = engine.advance_mission(foreman_id)
+                if (
+                    foreman is not None
+                    and foreman.status == MissionStatus.COMPLETE
+                ):
+                    break
+            if (
+                foreman is None
+                or foreman.status != MissionStatus.COMPLETE
+            ):
+                raise RuntimeError(
+                    "foreman mission did not complete after the compact "
+                    "60 SPM red-science production stage"
+                )
+            progress["foreman_mission"] = foreman.to_dict()
+            progress["power_gate"] = assert_power_gate(
+                bridge,
+                site,
+                expected_engine_count=expected_engine_count,
+            )
+            progress["recovery"] = recovery
+            checkpoint(
+                scenario,
+                bridge,
+                store,
+                progress,
+                "red-science",
+            )
+
+        foreman = authoritative_mission(bridge, foreman_id)
+        scenario.assert_clean_logs()
+        result = final_result(
+            bridge,
+            progress,
+            foreman,
+            site_data,
+            recovery,
+            "red-science",
+        )
+        if not result["ok"]:
+            raise AssertionError(
+                "automation-science foreman acceptance failed: "
+                f"rates={result['measured_rates']}, "
+                f"technologies={result['researched_technologies']}"
             )
         write_json(artifact_dir / "result.json", result)
         print(json.dumps(result, indent=2, sort_keys=True))

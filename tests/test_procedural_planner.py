@@ -310,6 +310,90 @@ class ProceduralPlannerTests(unittest.TestCase):
             {"iron-plate", "copper-plate"},
         )
 
+    def test_existing_target_endpoint_does_not_replace_new_production(self):
+        endpoints = [
+            InputEndpoint(
+                "iron",
+                "iron-plate",
+                120,
+                10,
+                Position(-20, 0),
+                Direction.EAST,
+                "player",
+                "nauvis",
+                1,
+            ).to_dict(),
+            InputEndpoint(
+                "copper",
+                "copper-plate",
+                60,
+                11,
+                Position(-20, 20),
+                Direction.EAST,
+                "player",
+                "nauvis",
+                1,
+            ).to_dict(),
+            InputEndpoint(
+                "existing-red-output",
+                "automation-science-pack",
+                20,
+                12,
+                Position(-20, 40),
+                Direction.EAST,
+                "player",
+                "nauvis",
+                1,
+            ).to_dict(),
+        ]
+        world = WorldSnapshot(
+            tick=1,
+            players=[
+                PlayerSnapshot(
+                    1,
+                    "ted",
+                    "player",
+                    "nauvis",
+                    Position(0, 0),
+                )
+            ],
+            input_endpoints=endpoints,
+            site_context={
+                "power_poles": [
+                    {
+                        "name": "medium-electric-pole",
+                        "position": {"x": -5, "y": -5},
+                    }
+                ]
+            },
+        )
+        goal = GoalSpec(
+            "goal-repeat-red",
+            "add another 20 spm red science module",
+            "Red science module",
+            1,
+            "player",
+            "nauvis",
+            10,
+            "automation-science-pack",
+            20,
+            constraints={"require_input_endpoints": True},
+        )
+
+        plan = ProceduralPlanner(
+            PrototypeCatalog.from_dict(CATALOG)
+        ).plan(goal, world)
+
+        self.assertTrue(plan.production_blocks)
+        self.assertEqual(
+            {endpoint.item for endpoint in plan.input_endpoints},
+            {"iron-plate", "copper-plate"},
+        )
+        self.assertIn(
+            "automation-science-pack",
+            {block.recipe for block in plan.production_blocks},
+        )
+
     def test_measured_rate_uses_factorio_ticks(self):
         self.assertEqual(measured_rate_per_minute(100, 208, 7200), 54)
         self.assertEqual(measured_rate_per_minute(10, 20, 0), 0)
@@ -2336,7 +2420,10 @@ class ProceduralPlannerTests(unittest.TestCase):
             Position.from_dict(source_action.payload["position"]),
             endpoint.egress_inserter_position,
         )
-        self.assertEqual(source_action.payload["direction"], Direction.EAST)
+        self.assertEqual(
+            source_action.payload["direction"],
+            (endpoint.egress_direction + 8) % 16,
+        )
         self.assertEqual(source_action.payload["filter_item"], "iron-plate")
 
     def test_same_item_endpoint_runways_merge_out_of_adjacent_bank(self):

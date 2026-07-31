@@ -140,8 +140,25 @@ def bootstrap_mission(
     owner_player: int = 1,
     force: str = "player",
     surface: str = "nauvis",
+    steam_blocks: int = 1,
 ) -> MissionState:
+    if steam_blocks not in {1, 2}:
+        raise FreshBootstrapError(
+            "fresh bootstrap supports one or two compact steam blocks"
+        )
     mission_id = f"fc-fresh-bootstrap-{run_id}"
+    material_budget = dict(BOOTSTRAP_MATERIAL_BUDGET)
+    if steam_blocks == 2:
+        material_budget.update(
+            {
+                "boiler": 2,
+                "electric-mining-drill": 10,
+                "pipe": 128,
+                "small-electric-pole": 120,
+                "steam-engine": 4,
+                "transport-belt": 520,
+            }
+        )
     spec = MissionSpec(
         mission_id,
         (
@@ -156,6 +173,7 @@ def bootstrap_mission(
             "bootstrap_radius": BOOTSTRAP_RADIUS,
             "enemy_bases": False,
             "world_mutation": False,
+            "steam_blocks": steam_blocks,
             "allowed_technologies": [
                 "automation",
                 "electric-mining-drill",
@@ -190,8 +208,8 @@ def bootstrap_mission(
             "hand-crafting",
             "research",
         ),
-        material_budget=dict(BOOTSTRAP_MATERIAL_BUDGET),
-        power_budget_kw=1800,
+        material_budget=material_budget,
+        power_budget_kw=1800 * steam_blocks,
         area_budget_tiles=BOOTSTRAP_RADIUS * BOOTSTRAP_RADIUS * 4,
         tolerance=0.15,
     )
@@ -601,10 +619,15 @@ def compile_power_layout(
     depot_stock: dict[str, int] | None = None,
     include_lab: bool = True,
     clear_wrecks: bool = False,
+    steam_blocks: int = 1,
     registry: GeometryTemplateRegistry | None = None,
 ) -> PlanRevision:
     stage = _stage(mission, "power")
     registry = registry or GeometryTemplateRegistry.load_default()
+    if steam_blocks not in {1, 2}:
+        raise FreshBootstrapError(
+            "fresh bootstrap supports one or two compact steam blocks"
+        )
     pump_record = site.offshore_pump
     pump_position = Position.from_dict(pump_record.get("position"))
     pump_direction = int(pump_record.get("direction", Direction.NORTH))
@@ -620,7 +643,13 @@ def compile_power_layout(
     if not output_points:
         raise FreshBootstrapError("offshore pump has no exported output port")
     pump_output, pump_output_direction = output_points[0]
-    steam_spec = registry.get("steam-one-boiler-two-engine-v1")
+    steam_spec = registry.get(
+        (
+            "steam-one-boiler-two-engine-v1"
+            if steam_blocks == 1
+            else "steam-two-boiler-four-engine-v1"
+        )
+    )
     water_port_data = next(
         value for value in steam_spec.ports if value["id"] == "water-input"
     )
@@ -654,11 +683,12 @@ def compile_power_layout(
                 )
                 if not _point_in_site(steam_anchor, site):
                     continue
+                depot_distance = 7 if steam_blocks == 1 else 16
                 for depot_dx, depot_dy in (
-                    (0, 7),
-                    (0, -7),
-                    (7, 0),
-                    (-7, 0),
+                    (0, depot_distance),
+                    (0, -depot_distance),
+                    (depot_distance, 0),
+                    (-depot_distance, 0),
                 ):
                     depot_anchor = Position(
                         steam_anchor.x + depot_dx,
@@ -849,75 +879,171 @@ def compile_power_layout(
         contract,
         title="Compact steam power and starter depot",
         summary=(
-            "Build the repository-owned one-boiler/two-engine template, "
+            "Build the repository-owned "
+            f"{steam_blocks}-boiler/{steam_blocks * 2}-engine template, "
             "route live water, and register the starter depot."
         ),
         package_count=1,
     )
     actions = list(compiled.actions)
-    boiler_action = next(
-        value
-        for value in actions
-        if value.type == "build"
-        and value.payload.get("template_role") == "boiler"
+    if steam_blocks == 2:
+        water_sources = [
+            value
+            for value in actions
+            if value.type == "build"
+            and value.payload.get("template_role") == "water-source"
+        ]
+        water_route = sorted(
+            (
+                value
+                for value in actions
+                if value.type == "build"
+                and value.payload.get("template_role")
+                == "inter-port-route"
+            ),
+            key=lambda value: value.id,
+            reverse=True,
+        )
+        early_fuel_buffers = sorted(
+            (
+                value
+                for value in actions
+                if value.type == "build"
+                and value.payload.get("template_role")
+                in {"fuel-buffer", "fuel-reserve"}
+            ),
+            key=lambda value: (
+                float(value.payload["position"]["y"]),
+                float(value.payload["position"]["x"]),
+                value.id,
+            ),
+        )
+        prioritized_ids = {
+            value.id
+            for value in (
+                *water_sources,
+                *water_route,
+                *early_fuel_buffers,
+            )
+        }
+        actions = [
+            *water_sources,
+            *water_route,
+            *early_fuel_buffers,
+            *(
+                value
+                for value in actions
+                if value.id not in prioritized_ids
+            ),
+        ]
+    boiler_actions = sorted(
+        (
+            value
+            for value in actions
+            if value.type == "build"
+            and value.payload.get("template_role") == "boiler"
+        ),
+        key=lambda value: (
+            float(value.payload["position"]["y"]),
+            float(value.payload["position"]["x"]),
+            value.id,
+        ),
     )
-    fuel_buffer_action = next(
-        value
-        for value in actions
-        if value.type == "build"
-        and value.payload.get("template_role") == "fuel-buffer"
+    fuel_buffer_actions = sorted(
+        (
+            value
+            for value in actions
+            if value.type == "build"
+            and value.payload.get("template_role")
+            in {"fuel-buffer", "fuel-reserve"}
+        ),
+        key=lambda value: (
+            float(value.payload["position"]["y"]),
+            float(value.payload["position"]["x"]),
+            value.id,
+        ),
     )
+    if (
+        len(boiler_actions) != steam_blocks
+        or len(fuel_buffer_actions) != steam_blocks
+    ):
+        raise FreshBootstrapError(
+            "compact power template boiler and fuel-buffer counts "
+            "do not match its declared capacity"
+        )
     depot_action = next(
         value
         for value in actions
         if value.type == "build"
         and value.payload.get("template_role") == "supply-depot"
     )
-    fuel_buffer_position = Position.from_dict(
-        fuel_buffer_action.payload["position"]
-    )
-    boiler_position = Position.from_dict(boiler_action.payload["position"])
     depot_position = Position.from_dict(depot_action.payload["position"])
-    fuel_action = PlanAction(
-        "bootstrap-stock-power-fuel-buffer",
-        "transfer_inventory",
-        "Stock the approved persistent steam-power fuel buffer.",
-        {
-            "bootstrap_id": bootstrap_id,
-            "bootstrap_phase": "power",
-            "position": fuel_buffer_position.to_dict(),
-            "source_kind": "worker",
-            "destination_kind": "entity",
-            "destination_entity": "wooden-chest",
-            "destination_position": fuel_buffer_position.to_dict(),
-            "destination_inventory": "chest",
-            "items": {
-                "coal": STEAM_FUEL_RESERVE - STEAM_FUEL_PRIME
+    fuel_action_groups: list[
+        tuple[str, str, PlanAction, PlanAction]
+    ] = []
+    for index, (boiler_action, fuel_buffer_action) in enumerate(
+        zip(boiler_actions, fuel_buffer_actions),
+        1,
+    ):
+        suffix = "" if index == 1 else f"-{index:02d}"
+        fuel_buffer_position = Position.from_dict(
+            fuel_buffer_action.payload["position"]
+        )
+        boiler_position = Position.from_dict(
+            boiler_action.payload["position"]
+        )
+        fuel_action = PlanAction(
+            f"bootstrap-stock-power-fuel-buffer{suffix}",
+            "transfer_inventory",
+            "Stock the approved persistent steam-power fuel buffer.",
+            {
+                "bootstrap_id": bootstrap_id,
+                "bootstrap_phase": "power",
+                "position": fuel_buffer_position.to_dict(),
+                "source_kind": "worker",
+                "destination_kind": "entity",
+                "destination_entity": "wooden-chest",
+                "destination_position": fuel_buffer_position.to_dict(),
+                "destination_inventory": "chest",
+                "items": {
+                    "coal": STEAM_FUEL_RESERVE - STEAM_FUEL_PRIME
+                },
             },
-        },
-        depends_on=(fuel_buffer_action.id,),
-        idempotency_key=(
-            f"{mission.spec.id}:{stage.id}:stock-power-fuel-buffer"
-        ),
-    )
-    prime_action = PlanAction(
-        "bootstrap-prime-power-boiler",
-        "transfer_inventory",
-        "Prime the approved boiler while the persistent fuel line starts.",
-        {
-            "bootstrap_id": bootstrap_id,
-            "bootstrap_phase": "power",
-            "position": boiler_position.to_dict(),
-            "source_kind": "worker",
-            "destination_kind": "entity",
-            "destination_entity": "boiler",
-            "destination_position": boiler_position.to_dict(),
-            "destination_inventory": "fuel",
-            "items": {"coal": STEAM_FUEL_PRIME},
-        },
-        depends_on=(boiler_action.id, fuel_action.id),
-        idempotency_key=f"{mission.spec.id}:{stage.id}:prime-power-boiler",
-    )
+            depends_on=(fuel_buffer_action.id,),
+            idempotency_key=(
+                f"{mission.spec.id}:{stage.id}:"
+                f"stock-power-fuel-buffer{suffix}"
+            ),
+        )
+        prime_action = PlanAction(
+            f"bootstrap-prime-power-boiler{suffix}",
+            "transfer_inventory",
+            "Prime the approved boiler while the persistent fuel line starts.",
+            {
+                "bootstrap_id": bootstrap_id,
+                "bootstrap_phase": "power",
+                "position": boiler_position.to_dict(),
+                "source_kind": "worker",
+                "destination_kind": "entity",
+                "destination_entity": "boiler",
+                "destination_position": boiler_position.to_dict(),
+                "destination_inventory": "fuel",
+                "items": {"coal": STEAM_FUEL_PRIME},
+            },
+            depends_on=(boiler_action.id, fuel_action.id),
+            idempotency_key=(
+                f"{mission.spec.id}:{stage.id}:"
+                f"prime-power-boiler{suffix}"
+            ),
+        )
+        fuel_action_groups.append(
+            (
+                fuel_buffer_action.id,
+                boiler_action.id,
+                fuel_action,
+                prime_action,
+            )
+        )
     register_action = PlanAction(
         "bootstrap-register-depot",
         "register_supply",
@@ -931,7 +1057,88 @@ def compile_power_layout(
         depends_on=(depot_action.id,),
         idempotency_key=f"{mission.spec.id}:{stage.id}:register-depot",
     )
-    actions.extend((fuel_action, prime_action, register_action))
+    if steam_blocks == 2:
+        for (
+            buffer_action_id,
+            _,
+            fuel_action,
+            _,
+        ) in (
+            fuel_action_groups
+        ):
+            buffer_index = next(
+                index
+                for index, value in enumerate(actions)
+                if value.id == buffer_action_id
+            )
+            actions[buffer_index + 1:buffer_index + 1] = [
+                fuel_action,
+            ]
+        for (
+            _,
+            boiler_action_id,
+            _,
+            prime_action,
+        ) in fuel_action_groups:
+            boiler_index = next(
+                index
+                for index, value in enumerate(actions)
+                if value.id == boiler_action_id
+            )
+            actions[boiler_index + 1:boiler_index + 1] = [
+                prime_action,
+            ]
+        gate_action, egress_position = _power_egress_gate(
+            actions,
+            depot_position,
+            ir,
+            blockers,
+        )
+        actions.remove(gate_action)
+        egress_action = PlanAction(
+            "bootstrap-exit-power-block",
+            "move_to",
+            "Walk out through the temporary power-block access gate.",
+            {
+                "bootstrap_id": bootstrap_id,
+                "bootstrap_phase": "power",
+                "position": egress_position.to_dict(),
+                "purpose": "construction-egress",
+                "gate_action_id": gate_action.id,
+            },
+            mutates_world=False,
+            depends_on=((actions[-1].id,) if actions else ()),
+            idempotency_key=(
+                f"{mission.spec.id}:{stage.id}:exit-power-block"
+            ),
+        )
+        gate_action = replace(
+            gate_action,
+            depends_on=tuple(
+                dict.fromkeys((*gate_action.depends_on, egress_action.id))
+            ),
+        )
+        register_action = replace(
+            register_action,
+            depends_on=tuple(
+                dict.fromkeys(
+                    (*register_action.depends_on, gate_action.id)
+                )
+            ),
+        )
+        actions.extend((egress_action, gate_action, register_action))
+    else:
+        actions.extend(
+            (
+                *(
+                    action
+                    for _, _, fuel_action, prime_action
+                    in fuel_action_groups
+                    for action in (fuel_action, prime_action)
+                ),
+                register_action,
+            )
+        )
     stock = dict(
         DEFAULT_DEPOT_STOCK
         if depot_stock is None
@@ -978,9 +1185,113 @@ def compile_power_layout(
             "area_tiles": _bounds_area(ir.bounds),
             "capability_fingerprint": mission.capability_fingerprint,
             "strategy_id": FRESH_BOOTSTRAP_PLANNER_VERSION,
+            "construction_order": (
+                "shoreline-first-v4"
+                if steam_blocks == 2
+                else "template-order-v1"
+            ),
         },
         planner_version=FRESH_BOOTSTRAP_PLANNER_VERSION,
     )
+
+
+def _power_egress_gate(
+    actions: list[PlanAction],
+    depot_position: Position,
+    ir: BlueprintIR,
+    blockers: set[tuple[int, int]],
+) -> tuple[PlanAction, Position]:
+    water_pipes = [
+        action
+        for action in actions
+        if action.type == "build"
+        and action.payload.get("entity") == "pipe"
+        and action.payload.get("template_role") == "water-input"
+    ]
+    horizontal: dict[float, list[PlanAction]] = {}
+    vertical: dict[float, list[PlanAction]] = {}
+    for action in water_pipes:
+        position = Position.from_dict(action.payload.get("position"))
+        horizontal.setdefault(position.y, []).append(action)
+        vertical.setdefault(position.x, []).append(action)
+
+    occupied = _entity_tiles(ir.entities)
+    candidates: list[
+        tuple[tuple[float, float, str], PlanAction, Position]
+    ] = []
+    for axis, groups in (("horizontal", horizontal), ("vertical", vertical)):
+        for actions_on_line in groups.values():
+            if len(actions_on_line) < 5:
+                continue
+            ordered = sorted(
+                actions_on_line,
+                key=lambda action: (
+                    (
+                        float(action.payload["position"]["x"])
+                        if axis == "horizontal"
+                        else float(action.payload["position"]["y"])
+                    ),
+                    action.id,
+                ),
+            )
+            midpoint = Position(
+                sum(
+                    float(action.payload["position"]["x"])
+                    for action in ordered
+                )
+                / len(ordered),
+                sum(
+                    float(action.payload["position"]["y"])
+                    for action in ordered
+                )
+                / len(ordered),
+            )
+            for gate_action in ordered[1:-1]:
+                gate = Position.from_dict(
+                    gate_action.payload.get("position")
+                )
+                if axis == "horizontal":
+                    normal_x = 0
+                    normal_y = (
+                        1 if depot_position.y > gate.y else -1
+                    )
+                else:
+                    normal_x = (
+                        1 if depot_position.x > gate.x else -1
+                    )
+                    normal_y = 0
+                gate_tile = _tile(gate)
+                occupied_without_gate = occupied - {gate_tile}
+                corridor = [
+                    Position(
+                        gate.x + normal_x * distance_tiles,
+                        gate.y + normal_y * distance_tiles,
+                    )
+                    for distance_tiles in (1, 2, 3)
+                ]
+                if any(
+                    _tile(position)
+                    in (occupied_without_gate | blockers)
+                    for position in corridor
+                ):
+                    continue
+                egress = corridor[-1]
+                score = (
+                    _distance(egress, depot_position),
+                    _distance(gate, midpoint),
+                    gate_action.id,
+                )
+                candidates.append((score, gate_action, egress))
+    if not candidates:
+        raise FreshBootstrapError(
+            "compact power template has no deterministic physical "
+            "construction egress"
+        )
+    _, gate_action, egress = min(
+        candidates,
+        key=lambda value: value[0],
+    )
+    return gate_action, egress
 
 
 def starter_plan(
@@ -1541,65 +1852,101 @@ def compile_power_fuel_delivery(
         raise FreshBootstrapError(
             "steam fuel delivery target must fit one wooden chest"
         )
-    fuel_buffer = next(
-        (
-            value
-            for value in power_plan.entity_previews
-            if value.get("role") == "fuel-buffer"
-            and value.get("name") == "wooden-chest"
-        ),
-        None,
+    fuel_buffers = tuple(
+        sorted(
+            (
+                value
+                for value in power_plan.entity_previews
+                if value.get("role") == "fuel-buffer"
+                and value.get("name") == "wooden-chest"
+            ),
+            key=lambda value: (
+                float(value["position"]["y"]),
+                float(value["position"]["x"]),
+            ),
+        )
     )
-    if fuel_buffer is None:
+    if not fuel_buffers:
         raise FreshBootstrapError(
             "stored power plan has no approved wooden fuel buffer"
         )
     stage = _stage(mission, "plates")
-    buffer_position = Position.from_dict(fuel_buffer.get("position"))
     source_position = coal_endpoint.position
-    withdraw = PlanAction(
-        "bootstrap-withdraw-operating-coal",
-        "transfer_inventory",
-        "Withdraw the operating coal target from powered extraction.",
-        {
-            "bootstrap_id": bootstrap_id,
-            "bootstrap_phase": "plates",
-            "position": source_position.to_dict(),
-            "source_kind": "entity",
-            "source_unit_number": coal_endpoint.unit_number,
-            "source_position": source_position.to_dict(),
-            "source_inventory": "chest",
-            "destination_kind": "worker",
-            "items": {"coal": target_count},
-            "destination_target_counts": True,
-            "wait_for_items": True,
-            "source_endpoint_id": coal_endpoint.id,
-        },
-        idempotency_key=(
-            f"{mission.spec.id}:{stage.id}:withdraw-operating-coal"
-        ),
-    )
-    deliver = PlanAction(
-        "bootstrap-deliver-operating-coal",
-        "transfer_inventory",
-        "Deliver mined coal to the approved persistent steam buffer.",
-        {
-            "bootstrap_id": bootstrap_id,
-            "bootstrap_phase": "plates",
-            "position": buffer_position.to_dict(),
-            "source_kind": "worker",
-            "destination_kind": "entity",
-            "destination_entity": "wooden-chest",
-            "destination_position": buffer_position.to_dict(),
-            "destination_inventory": "chest",
-            "items": {"coal": target_count},
-            "destination_target_counts": True,
-        },
-        depends_on=(withdraw.id,),
-        idempotency_key=(
-            f"{mission.spec.id}:{stage.id}:deliver-operating-coal"
-        ),
-    )
+    actions: list[PlanAction] = []
+    routes: list[dict[str, Any]] = []
+    previous_delivery_id = ""
+    for index, fuel_buffer in enumerate(fuel_buffers, 1):
+        suffix = "" if index == 1 else f"-{index:02d}"
+        buffer_position = Position.from_dict(fuel_buffer.get("position"))
+        withdraw = PlanAction(
+            f"bootstrap-withdraw-operating-coal{suffix}",
+            "transfer_inventory",
+            "Withdraw the operating coal target from powered extraction.",
+            {
+                "bootstrap_id": bootstrap_id,
+                "bootstrap_phase": "plates",
+                "position": source_position.to_dict(),
+                "source_kind": "entity",
+                "source_unit_number": coal_endpoint.unit_number,
+                "source_position": source_position.to_dict(),
+                "source_inventory": "chest",
+                "destination_kind": "worker",
+                "items": {"coal": target_count},
+                "destination_target_counts": True,
+                "wait_for_items": True,
+                "source_endpoint_id": coal_endpoint.id,
+            },
+            depends_on=(
+                (previous_delivery_id,)
+                if previous_delivery_id
+                else ()
+            ),
+            idempotency_key=(
+                f"{mission.spec.id}:{stage.id}:"
+                f"withdraw-operating-coal{suffix}"
+            ),
+        )
+        deliver = PlanAction(
+            f"bootstrap-deliver-operating-coal{suffix}",
+            "transfer_inventory",
+            "Deliver mined coal to the approved persistent steam buffer.",
+            {
+                "bootstrap_id": bootstrap_id,
+                "bootstrap_phase": "plates",
+                "position": buffer_position.to_dict(),
+                "source_kind": "worker",
+                "destination_kind": "entity",
+                "destination_entity": "wooden-chest",
+                "destination_position": buffer_position.to_dict(),
+                "destination_inventory": "chest",
+                "items": {"coal": target_count},
+                "destination_target_counts": True,
+            },
+            depends_on=(withdraw.id,),
+            idempotency_key=(
+                f"{mission.spec.id}:{stage.id}:"
+                f"deliver-operating-coal{suffix}"
+            ),
+        )
+        actions.extend((withdraw, deliver))
+        previous_delivery_id = deliver.id
+        routes.append(
+            {
+                "id": (
+                    "bootstrap-worker-coal-delivery"
+                    if index == 1
+                    else f"bootstrap-worker-coal-delivery{suffix}"
+                ),
+                "material_kind": "item",
+                "material_name": "coal",
+                "tile_count": math.ceil(
+                    math.dist(
+                        (source_position.x, source_position.y),
+                        (buffer_position.x, buffer_position.y),
+                    )
+                ),
+            }
+        )
     ir = BlueprintIR(
         "Physical bootstrap steam fuel delivery",
         capability_fingerprint=mission.capability_fingerprint,
@@ -1613,23 +1960,10 @@ def compile_power_fuel_delivery(
         world_profile_fingerprint=world_profile_fingerprint,
         site_context=site_context,
         seed=seed,
-        routes=(
-            {
-                "id": "bootstrap-worker-coal-delivery",
-                "material_kind": "item",
-                "material_name": "coal",
-                "tile_count": math.ceil(
-                    math.dist(
-                        (source_position.x, source_position.y),
-                        (buffer_position.x, buffer_position.y),
-                    )
-                ),
-            },
-        ),
+        routes=tuple(routes),
         production_core_bounds=dict(site.bounds),
         catalog=catalog,
     )
-    actions = (withdraw, deliver)
     package = WorkPackage(
         "bootstrap-power-fuel-delivery-package",
         tuple(value.id for value in actions),
@@ -1648,13 +1982,13 @@ def compile_power_fuel_delivery(
             "Move machine-produced coal from its authoritative mining buffer "
             "to the approved steam-power buffer before sustained construction."
         ),
-        actions=actions,
+        actions=tuple(actions),
         acceptance_criteria=(
             "Coal is withdrawn only from the approved powered mining endpoint.",
             "The persistent fuel buffer reaches its deterministic target.",
             "Retries do not overfill or duplicate coal.",
         ),
-        anchor=buffer_position,
+        anchor=Position.from_dict(fuel_buffers[0].get("position")),
         planner_version=FRESH_BOOTSTRAP_PLANNER_VERSION,
         work_packages=(package,),
         revision_schema=5,
@@ -1802,38 +2136,6 @@ def inventory_preparation_plan(
     actions: list[PlanAction] = []
     previews: list[dict[str, Any]] = []
     required: Counter[str] = Counter()
-
-    resource_samples = site_context.get("resource_samples_by_name") or {}
-
-    def resource_position(name: str, offset: int = 0) -> Position:
-        samples = resource_samples.get(name, ())
-        if not samples:
-            raise FreshBootstrapError(f"survey has no {name} mining sample")
-        value = samples[min(offset, len(samples) - 1)]
-        return Position.from_dict(value.get("position"))
-
-    mine_amounts = {
-        "iron-ore": iron_plates,
-        "copper-ore": copper_plates,
-        "stone": (
-            direct_stone
-            + (
-                (TEMPORARY_FURNACE_COUNT - 1) * 5
-                if build_temporary_furnaces
-                else 0
-            )
-        ),
-        "coal": (
-            direct_coal
-            + _temporary_smelting_fuel(
-                catalog,
-                iron_plates,
-                copper_plates,
-            )
-            + (8 if build_temporary_furnaces else 0)
-        ),
-    }
-    previous_mining = ""
     sources_by_item: dict[str, list[dict[str, Any]]] = {}
     for source in material_sources:
         item = str(source.get("item", ""))
@@ -1847,6 +2149,47 @@ def inventory_preparation_plan(
                 str(value.get("id", "")),
             )
         )
+
+    iron_ore_to_smelt = (
+        0 if sources_by_item.get("iron-plate") else iron_plates
+    )
+    copper_ore_to_smelt = (
+        0 if sources_by_item.get("copper-plate") else copper_plates
+    )
+
+    resource_samples = site_context.get("resource_samples_by_name") or {}
+
+    def resource_position(name: str, offset: int = 0) -> Position:
+        samples = resource_samples.get(name, ())
+        if not samples:
+            raise FreshBootstrapError(f"survey has no {name} mining sample")
+        value = samples[min(offset, len(samples) - 1)]
+        return Position.from_dict(value.get("position"))
+
+    mine_amounts = {
+        "iron-plate": iron_plates - iron_ore_to_smelt,
+        "copper-plate": copper_plates - copper_ore_to_smelt,
+        "iron-ore": iron_ore_to_smelt,
+        "copper-ore": copper_ore_to_smelt,
+        "stone": (
+            direct_stone
+            + (
+                (TEMPORARY_FURNACE_COUNT - 1) * 5
+                if build_temporary_furnaces
+                else 0
+            )
+        ),
+        "coal": (
+            direct_coal
+            + _temporary_smelting_fuel(
+                catalog,
+                iron_ore_to_smelt,
+                copper_ore_to_smelt,
+            )
+            + (8 if build_temporary_furnaces else 0)
+        ),
+    }
+    previous_mining = ""
 
     for item, amount in sorted(mine_amounts.items()):
         if amount <= 0:
@@ -1883,7 +2226,7 @@ def inventory_preparation_plan(
                     "transfer_inventory",
                     (
                         f"Withdraw {allocation} {item} from registered "
-                        "electric extraction."
+                        "material production."
                     ),
                     {
                         "bootstrap_id": bootstrap_id,
@@ -2106,7 +2449,9 @@ def inventory_preparation_plan(
             ),
         )
         actions.append(craft_furnaces)
-    elif (iron_plates > 0 or copper_plates > 0) and not furnace_positions:
+    elif (
+        iron_ore_to_smelt > 0 or copper_ore_to_smelt > 0
+    ) and not furnace_positions:
         raise FreshBootstrapError(
             "physical inventory preparation requires the persisted "
             "temporary furnace positions"
@@ -2207,8 +2552,8 @@ def inventory_preparation_plan(
         )
 
     for item, total in (
-        ("iron-ore", iron_plates),
-        ("copper-ore", copper_plates),
+        ("iron-ore", iron_ore_to_smelt),
+        ("copper-ore", copper_ore_to_smelt),
     ):
         output_item = (
             "iron-plate"
@@ -3035,6 +3380,36 @@ def _natural_obstacles_for_plan(
                 position.y + height / 2,
             )
         )
+    direction_vectors = {
+        Direction.NORTH: (0, -1),
+        Direction.EAST: (1, 0),
+        Direction.SOUTH: (0, 1),
+        Direction.WEST: (-1, 0),
+    }
+    for action in getattr(plan, "actions", ()):
+        if action.type != "register_input":
+            continue
+        endpoint_position = Position.from_dict(
+            action.payload.get("position")
+        )
+        vector = direction_vectors.get(
+            int(action.payload.get("egress_direction", -1))
+        )
+        if vector is None:
+            continue
+        for distance in range(1, 7):
+            position = endpoint_position.offset(
+                vector[0] * distance,
+                vector[1] * distance,
+            )
+            footprints.append(
+                AABB(
+                    position.x - 0.5,
+                    position.y - 0.5,
+                    position.x + 0.5,
+                    position.y + 0.5,
+                )
+            )
     return tuple(
         value
         for value in context.get("blockers", ())

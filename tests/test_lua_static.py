@@ -338,7 +338,32 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("record.approach_action_key == approach_key", package_step)
         self.assertIn("record.stand_action_key == stand_key", package_step)
 
-    def test_belt_builds_may_use_walkable_belt_approaches(self):
+    def test_completed_package_worker_is_physically_redirected_from_builds(self):
+        start = CONTROL.index("local function worker_build_entity")
+        end = CONTROL.index(
+            "mission_api.worker_position_is_stable = function",
+            start,
+        )
+        build = CONTROL[start:end]
+        self.assertIn(
+            'candidate_package.status == "complete"',
+            build,
+        )
+        self.assertIn(
+            "mission_api.worker_approach_positions(",
+            build,
+        )
+        self.assertIn(
+            "set_worker_destination(",
+            build,
+        )
+        self.assertIn(
+            '"redirecting a completed package worker clear of "',
+            build,
+        )
+        self.assertNotIn(".teleport(", build)
+
+    def test_belt_builds_and_transfers_may_use_walkable_belt_approaches(self):
         stable_start = CONTROL.index(
             "mission_api.worker_position_is_stable = function"
         )
@@ -353,6 +378,10 @@ class LuaStaticTests(unittest.TestCase):
         package_end = CONTROL.index("local function bridge_secret", package_start)
         package_step = CONTROL[package_start:package_end]
         self.assertIn("local allow_belt_approach =", package_step)
+        self.assertIn(
+            'action_type == "transfer_inventory"',
+            package_step,
+        )
         self.assertIn(
             "worker_origin(task, surface),\n"
             "        allow_belt_approach",
@@ -752,6 +781,34 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("mission_api.worker_survey_sector", CONTROL)
         self.assertIn("mission_api.worker_mine_entity", CONTROL)
         self.assertIn(
+            "mission_api.planned_natural_clearance_valid",
+            CONTROL,
+        )
+        self.assertIn(
+            'if entity.type == "assembling-machine" then',
+            CONTROL,
+        )
+        self.assertIn(
+            "for _, ingredient in ipairs(recipe.ingredients or {})",
+            CONTROL,
+        )
+        self.assertIn(
+            "for _, product in ipairs(recipe.products or {})",
+            CONTROL,
+        )
+        self.assertIn(
+            "mission_api.plan_allows_natural_clearance",
+            CONTROL,
+        )
+        self.assertIn(
+            "validate_plan_placements(plan, true)",
+            CONTROL,
+        )
+        self.assertIn(
+            "local placement_errors = validate_plan_placements(plan)",
+            CONTROL,
+        )
+        self.assertIn(
             "mission_api.bootstrap_character_mining_ticks",
             CONTROL,
         )
@@ -832,6 +889,11 @@ class LuaStaticTests(unittest.TestCase):
         )
         self.assertIn("mission_api.worker_hand_craft", CONTROL)
         self.assertIn("mission_api.worker_transfer_inventory", CONTROL)
+        self.assertIn('elseif action_type == "move_to" then', CONTROL)
+        self.assertIn(
+            'action_type == "move_to" then\n    required_reach = 1',
+            CONTROL,
+        )
         self.assertIn("mission_api.worker_set_direction", CONTROL)
         self.assertIn(
             'elseif action_type == "set_direction" then',

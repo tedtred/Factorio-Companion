@@ -19,6 +19,7 @@ from factorio_companion.fresh_bootstrap import (
     _fuel_buffer_geometry,
     _guaranteed_natural_output,
     _hard_blocked_tiles,
+    _natural_obstacles_for_plan,
     _resource_patch_contract,
     _starter_power_fluid_guard_tiles,
     _temporary_smelting_fuel,
@@ -34,6 +35,11 @@ from factorio_companion.fresh_bootstrap import (
     survey_plan,
     survey_requirements_met,
     survey_sector_centers,
+)
+from factorio_companion.fresh_foreman import (
+    FOREMAN_MINING_RATES,
+    FOREMAN_PLATE_RATES,
+    automation_science_foreman_mission,
 )
 from factorio_companion.models import Position
 from factorio_companion.procedural_planner import PrototypeCatalog
@@ -52,6 +58,7 @@ def craft_catalog() -> PrototypeCatalog:
                     "transport-belt",
                     "copper-ore",
                     "copper-plate",
+                    "automation-science-pack",
                 )
             ],
             "recipes": [
@@ -76,6 +83,21 @@ def craft_catalog() -> PrototypeCatalog:
                     ],
                     "products": [
                         {"name": "transport-belt", "amount": 2}
+                    ],
+                },
+                {
+                    "name": "automation-science-pack",
+                    "category": "crafting",
+                    "enabled": True,
+                    "ingredients": [
+                        {"name": "copper-plate", "amount": 1},
+                        {"name": "iron-gear-wheel", "amount": 1},
+                    ],
+                    "products": [
+                        {
+                            "name": "automation-science-pack",
+                            "amount": 1,
+                        }
                     ],
                 },
             ],
@@ -112,6 +134,118 @@ def patches() -> tuple[ResourcePatch, ...]:
 
 
 class FreshBootstrapTests(unittest.TestCase):
+    def test_foreman_followup_binds_sources_labs_and_research(self):
+        mission = automation_science_foreman_mission(
+            "unit",
+            "capability-hash",
+            (
+                {
+                    "id": "fresh-zone",
+                    "surface": "nauvis",
+                    "left_top_x": -384,
+                    "left_top_y": -384,
+                    "right_bottom_x": 384,
+                    "right_bottom_y": 384,
+                },
+            ),
+            planning_center=Position(16, -32),
+        )
+
+        self.assertEqual(
+            mission.spec.constraints["source_contracts"],
+            FOREMAN_PLATE_RATES,
+        )
+        self.assertEqual(
+            FOREMAN_MINING_RATES["iron-ore"],
+            FOREMAN_PLATE_RATES["iron-plate"],
+        )
+        self.assertEqual(
+            [stage.verification["domain"] for stage in mission.stages],
+            [
+                "physical-research-batch",
+                "research",
+                "solid-assembly",
+            ],
+        )
+        self.assertEqual(
+            mission.stages[0].verification["target_count"],
+            20,
+        )
+        self.assertEqual(
+            mission.stages[1].required_capabilities,
+            ("logistics",),
+        )
+        self.assertEqual(
+            mission.stages[2].dependencies,
+            ("stage-020-logistics-research",),
+        )
+        self.assertEqual(
+            mission.stages[2].id,
+            "stage-030-red-science-production",
+        )
+        self.assertEqual(
+            mission.stages[2].verification["production_strategy"],
+            "single-compact-60-spm",
+        )
+        self.assertEqual(
+            sum(
+                stage.verification.get("target_rate_per_minute", 0)
+                for stage in mission.stages
+            ),
+            60,
+        )
+        self.assertIn(
+            "hand-crafting",
+            mission.envelope.allowed_actions,
+        )
+        self.assertIn(
+            "gathering",
+            mission.envelope.allowed_actions,
+        )
+        self.assertEqual(
+            mission.spec.constraints["planning_center"],
+            {"x": 16, "y": -32},
+        )
+
+        post_research = automation_science_foreman_mission(
+            "fresh-run",
+            "capability-hash",
+            mission.envelope.expansion_zones,
+            research_complete=True,
+        )
+        self.assertEqual(
+            [stage.id for stage in post_research.stages],
+            ["stage-030-red-science-production"],
+        )
+        self.assertEqual(post_research.stages[0].dependencies, ())
+        self.assertTrue(
+            post_research.spec.constraints[
+                "research_complete_at_creation"
+            ]
+        )
+
+    def test_extended_bootstrap_quotes_four_engine_power(self):
+        mission = bootstrap_mission(
+            "extended",
+            "capability-hash",
+            steam_blocks=2,
+        )
+
+        self.assertEqual(mission.spec.constraints["steam_blocks"], 2)
+        self.assertEqual(mission.envelope.power_budget_kw, 3600)
+        self.assertEqual(
+            mission.envelope.material_budget["steam-engine"],
+            4,
+        )
+        self.assertEqual(
+            mission.envelope.material_budget["boiler"],
+            2,
+        )
+        self.assertEqual(
+            mission.envelope.material_budget["transport-belt"],
+            520,
+        )
+
     def test_hard_blocked_tiles_use_nested_factorio_collision_box(self):
         context = {
             "blockers": [
@@ -306,6 +440,54 @@ class FreshBootstrapTests(unittest.TestCase):
             [action.payload["amount"] for action in clear_actions],
             [2, 2, 2, 2],
         )
+
+    def test_natural_clearance_includes_registered_output_runways(self):
+        register = PlanAction(
+            "register-output",
+            "register_input",
+            "Register the managed output.",
+            {
+                "entity": "iron-chest",
+                "item": "automation-science-pack",
+                "position": {"x": 0.5, "y": 0.5},
+                "egress_direction": 4,
+                "egress_inserter_position": {"x": 1.5, "y": 0.5},
+                "egress_belt_position": {"x": 2.5, "y": 0.5},
+            },
+        )
+        plan = PlanRevision(
+            "managed-output-plan",
+            1,
+            GoalSpec(
+                "managed-output-goal",
+                "Build science.",
+                "Science",
+                1,
+                "player",
+                "nauvis",
+            ),
+            "Managed output",
+            "Register a composable science output.",
+            (register,),
+        )
+        tree = {
+            "name": "tree-01",
+            "type": "tree",
+            "force": "neutral",
+            "position": {"x": 4.5, "y": 0.5},
+            "bounding_box": {
+                "left_top": {"x": 4.1, "y": 0.1},
+                "right_bottom": {"x": 4.9, "y": 0.9},
+            },
+        }
+
+        obstacles = _natural_obstacles_for_plan(
+            plan,
+            {"blockers": [tree]},
+            PrototypeCatalog(),
+        )
+
+        self.assertEqual(obstacles, (tree,))
 
     def test_mission_binds_physical_bootstrap_permissions_and_stages(self):
         mission = bootstrap_mission("unit", "capability-hash")
@@ -918,6 +1100,105 @@ class FreshBootstrapTests(unittest.TestCase):
             "mission-iron-1",
         )
         self.assertTrue(withdrawal.payload["wait_for_items"])
+
+    def test_registered_plates_feed_a_physical_research_batch(self):
+        mission = automation_science_foreman_mission(
+            "registered-plates",
+            "capability-hash",
+            (
+                {
+                    "id": "fresh-zone",
+                    "surface": "nauvis",
+                    "left_top_x": -384,
+                    "left_top_y": -384,
+                    "right_bottom_x": 384,
+                    "right_bottom_y": 384,
+                },
+            ),
+        )
+        site = BootstrapSite(
+            Position(0, 0),
+            {
+                "left": -48,
+                "top": -48,
+                "right": 48,
+                "bottom": 48,
+            },
+            {},
+            (),
+            (0.0, 0, 0.0, 0.0, 0.0),
+        )
+
+        plan, projection = inventory_preparation_plan(
+            mission,
+            "bootstrap-1",
+            {},
+            site,
+            {"resource_samples_by_name": {}, "blockers": []},
+            craft_catalog(),
+            stage_suffix="research-batch",
+            plan_suffix="registered-plate-research",
+            targets={"automation-science-pack": 20},
+            material_sources=(
+                {
+                    "id": "iron-plates",
+                    "item": "iron-plate",
+                    "entity": "wooden-chest",
+                    "position": {"x": 10.5, "y": 12.5},
+                    "rate_per_minute": 120,
+                },
+                {
+                    "id": "copper-plates",
+                    "item": "copper-plate",
+                    "entity": "wooden-chest",
+                    "position": {"x": 14.5, "y": 12.5},
+                    "rate_per_minute": 60,
+                },
+            ),
+            terminal_transfers=(
+                {
+                    "destination_entity": "lab",
+                    "destination_position": {"x": 2.5, "y": 2.5},
+                    "destination_inventory": "lab-input",
+                    "items": {"automation-science-pack": 20},
+                },
+            ),
+            world_profile_fingerprint="world",
+            seed=424242,
+        )
+
+        self.assertEqual(
+            projection.boundary_items,
+            {"copper-plate": 20, "iron-plate": 40},
+        )
+        self.assertFalse(
+            any(action.type == "mine_entity" for action in plan.actions)
+        )
+        self.assertFalse(
+            any(
+                action.payload.get("destination_inventory")
+                == "furnace-source"
+                for action in plan.actions
+            )
+        )
+        withdrawals = [
+            action
+            for action in plan.actions
+            if action.type == "transfer_inventory"
+            and action.payload.get("source_endpoint_id")
+        ]
+        self.assertEqual(
+            {
+                item
+                for action in withdrawals
+                for item in action.payload.get("items", {})
+            },
+            {"iron-plate", "copper-plate"},
+        )
+        self.assertEqual(
+            plan.actions[-1].payload["destination_inventory"],
+            "lab-input",
+        )
 
     def test_mining_contract_binds_the_surveyed_resource_patch(self):
         context = {

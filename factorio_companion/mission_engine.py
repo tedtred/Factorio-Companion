@@ -116,7 +116,98 @@ BULK_INSERTER_CHEST_RATE = 120.0
 TRANSPORT_BELT_SINGLE_LANE_RATE = 450.0
 MINING_ENDPOINT_EGRESS_RUNWAY = 16
 SMELTING_INPUT_APPROACH_RUNWAY = 12
+SMELTING_OUTPUT_EGRESS_RUNWAY = 6
 SMELTING_STEADY_STATE_BUFFER_TICKS = 7200
+
+
+def _is_clearable_natural_blocker(value: dict[str, Any]) -> bool:
+    return (
+        str(value.get("type", "")) in {"tree", "simple-entity"}
+        and str(value.get("force", "neutral")) == "neutral"
+    )
+
+
+def _planned_natural_clearances(
+    plan: PlanRevision,
+    context: dict[str, Any],
+    catalog: PrototypeCatalog,
+) -> tuple[dict[str, Any], ...]:
+    occupied: set[tuple[int, int]] = set()
+    for preview in plan.entity_previews:
+        position = Position.from_dict(preview.get("position"))
+        prototype = catalog.entities.get(str(preview.get("name", "")))
+        if prototype is None:
+            prototype = catalog.machines.get(str(preview.get("name", "")))
+        width = max(1, int(getattr(prototype, "width", 1)))
+        height = max(1, int(getattr(prototype, "height", 1)))
+        if int(preview.get("direction", Direction.NORTH)) in {
+            Direction.EAST,
+            Direction.WEST,
+        }:
+            width, height = height, width
+        center_x, center_y = _position_tile(position)
+        left = center_x - width // 2
+        top = center_y - height // 2
+        occupied.update(
+            (x, y)
+            for x in range(left, left + width)
+            for y in range(top, top + height)
+        )
+
+    direction_vectors = {
+        Direction.NORTH: (0, -1),
+        Direction.EAST: (1, 0),
+        Direction.SOUTH: (0, 1),
+        Direction.WEST: (-1, 0),
+    }
+    for action in plan.actions:
+        if action.type != "register_input":
+            continue
+        vector = direction_vectors.get(
+            int(action.payload.get("egress_direction", -1))
+        )
+        if vector is None:
+            continue
+        position = Position.from_dict(action.payload.get("position"))
+        occupied.update(
+            _position_tile(
+                position.offset(
+                    vector[0] * distance,
+                    vector[1] * distance,
+                )
+            )
+            for distance in range(1, 7)
+        )
+
+    clearances: list[dict[str, Any]] = []
+    for blocker in context.get("blockers", ()):
+        if not _is_clearable_natural_blocker(blocker):
+            continue
+        if not occupied.intersection(
+            _site_blocked_tiles({"blockers": [blocker]})
+        ):
+            continue
+        position = Position.from_dict(blocker.get("position"))
+        record = {
+            "name": str(blocker.get("name", "")),
+            "type": str(blocker.get("type", "")),
+            "force": str(blocker.get("force", "neutral")),
+            "position": position.to_dict(),
+        }
+        if blocker.get("unit_number") is not None:
+            record["unit_number"] = int(blocker["unit_number"])
+        clearances.append(record)
+    return tuple(
+        sorted(
+            clearances,
+            key=lambda value: (
+                int(value.get("unit_number", 0)),
+                str(value["name"]),
+                float(value["position"]["y"]),
+                float(value["position"]["x"]),
+            ),
+        )
+    )
 
 
 def _append_managed_fluid_outputs(
@@ -2776,6 +2867,7 @@ class SolidAssemblyCapabilityPlanner:
                 str(value.get("item", ""))
                 for value in self.snapshot.input_endpoints
                 if value.get("item")
+                and str(value.get("item", "")) != target
             }
             graph_builder = getattr(self.planner, "_production_graph", None)
             if callable(graph_builder):
@@ -2893,6 +2985,7 @@ class SolidAssemblyCapabilityPlanner:
             )
             if endpoint.force == self.mission.spec.force
             and endpoint.surface == sketch.surfaces[0]
+            and endpoint.item != target
         )
         terminals = {endpoint.item for endpoint in endpoints}
         requirements = self._item_source_requirements(
@@ -2938,6 +3031,13 @@ class SolidAssemblyCapabilityPlanner:
             for tile_x, tile_y in sorted(_site_water_tiles(context))
         ]
         resource_blockers = _resource_patch_blockers(context)
+        fixed_blockers = list(context.get("blockers", []))
+        if "gathering" in self.mission.envelope.allowed_actions:
+            fixed_blockers = [
+                value
+                for value in fixed_blockers
+                if not _is_clearable_natural_blocker(value)
+            ]
         goal = GoalSpec(
             id=f"{self.mission.spec.id}-{self.stage.id}-goal",
             text=self.stage.objective,
@@ -2954,7 +3054,7 @@ class SolidAssemblyCapabilityPlanner:
                 "require_input_endpoints": True,
                 "site_blockers": list(
                     (
-                        *context.get("blockers", []),
+                        *fixed_blockers,
                         *context.get("power_poles", []),
                         *water_blockers,
                         *resource_blockers,
@@ -3202,16 +3302,40 @@ class SolidAssemblyCapabilityPlanner:
         contracts: list[dict[str, Any]] = []
         action_by_id = {action.id: action for action in actions}
         reserved_egress: set[tuple[int, int]] = set()
-        blocked_egress = {
-            _position_tile(
-                Position.from_dict(action.payload.get("position"))
+        blocked_egress: set[tuple[int, int]] = set()
+        for action in actions:
+            if action.type != "build" or not action.payload.get("position"):
+                continue
+            position = Position.from_dict(action.payload.get("position"))
+            entity = self.catalog.entities.get(
+                str(action.payload.get("entity", ""))
             )
-            for action in actions
-            if action.type == "build" and action.payload.get("position")
-        }
-        blocked_egress.update(
-            _site_blocked_tiles(self.snapshot.site_context or {})
-        )
+            width = entity.width if entity is not None else 1
+            height = entity.height if entity is not None else 1
+            if int(action.payload.get("direction", Direction.NORTH)) in {
+                Direction.EAST,
+                Direction.WEST,
+            }:
+                width, height = height, width
+            center_x, center_y = _position_tile(position)
+            left = center_x - width // 2
+            top = center_y - height // 2
+            blocked_egress.update(
+                (x, y)
+                for x in range(left, left + width)
+                for y in range(top, top + height)
+            )
+        output_context = self.snapshot.site_context or {}
+        if "gathering" in self.mission.envelope.allowed_actions:
+            output_context = {
+                **output_context,
+                "blockers": [
+                    value
+                    for value in output_context.get("blockers", [])
+                    if not _is_clearable_natural_blocker(value)
+                ],
+            }
+        blocked_egress.update(_site_blocked_tiles(output_context))
         blocked_egress.update(
             _site_water_tiles(self.snapshot.site_context or {})
         )
@@ -4136,6 +4260,7 @@ class GenericProductionCapabilityPlanner(SolidAssemblyCapabilityPlanner):
                         str(value.get("item", ""))
                         for value in self.snapshot.input_endpoints
                         if value.get("item")
+                        and str(value.get("item", "")) != target
                     },
                     fluid_terminals={
                         str(value.get("fluid", ""))
@@ -4750,10 +4875,7 @@ class MiningCapabilityPlanner:
             reasons.append("no currently placeable output chest is available")
         if not self._pole_name(capabilities):
             reasons.append("no currently placeable electric pole is available")
-        samples = (self.snapshot.site_context or {}).get(
-            "resource_samples_by_name",
-            {},
-        )
+        samples = self._resource_samples(sketch)
         for item, rate in sorted(self._build_rates().items()):
             if not samples.get(item, []):
                 reasons.append(
@@ -4783,6 +4905,80 @@ class MiningCapabilityPlanner:
         if not (self.snapshot.site_context or {}).get("power_poles"):
             reasons.append("mining stage has no existing power anchor")
         return not reasons, tuple(reasons)
+
+    def _resource_samples(
+        self,
+        sketch: PlanSketch,
+    ) -> dict[str, list[dict[str, Any]]]:
+        context = self.snapshot.site_context or {}
+        raw_samples = {
+            str(name): [dict(value) for value in values]
+            for name, values in (
+                context.get("resource_samples_by_name") or {}
+            ).items()
+        }
+        preferred_ids = {
+            str(value)
+            for value in sketch.strategy_preferences.get(
+                "preferred_resource_patch_ids",
+                (),
+            )
+            if str(value)
+        }
+        if not preferred_ids:
+            return raw_samples
+        bounds_by_resource: dict[
+            str,
+            list[tuple[float, float, float, float]],
+        ] = {}
+        for resource, patches in (
+            context.get("resource_patches_by_name") or {}
+        ).items():
+            for patch in patches:
+                if str(patch.get("id", "")) not in preferred_ids:
+                    continue
+                bounds = dict(patch.get("bounding_box") or {})
+                left = bounds.get("left_top_x", bounds.get("left"))
+                top = bounds.get("left_top_y", bounds.get("top"))
+                right = bounds.get(
+                    "right_bottom_x",
+                    bounds.get("right"),
+                )
+                bottom = bounds.get(
+                    "right_bottom_y",
+                    bounds.get("bottom"),
+                )
+                if None in {left, top, right, bottom}:
+                    continue
+                bounds_by_resource.setdefault(
+                    str(resource),
+                    [],
+                ).append(
+                    (
+                        float(left),
+                        float(top),
+                        float(right),
+                        float(bottom),
+                    )
+                )
+        return {
+            resource: [
+                sample
+                for sample in samples
+                for position in (
+                    Position.from_dict(sample.get("position")),
+                )
+                if any(
+                    left <= position.x <= right
+                    and top <= position.y <= bottom
+                    for left, top, right, bottom in bounds_by_resource.get(
+                        resource,
+                        (),
+                    )
+                )
+            ]
+            for resource, samples in raw_samples.items()
+        }
 
     def quote(
         self,
@@ -4847,7 +5043,7 @@ class MiningCapabilityPlanner:
                 "mining requires a currently placeable chest and electric pole"
             )
         context = self.snapshot.site_context or {}
-        samples_by_name = context.get("resource_samples_by_name", {})
+        samples_by_name = self._resource_samples(sketch)
         pole_records = tuple(context.get("power_poles", []))
         producer_network_ids = {
             int(value.get("electric_network_id", 0) or 0)
@@ -6480,6 +6676,14 @@ class MiningCapabilityPlanner:
             "power_kw": required["electric-mining-drill"] * 90.0,
             "area_tiles": _area_for_previews(previews),
             "fluid_inputs": dict(fluid_requirements),
+            "preferred_resource_patch_ids": sorted(
+                str(value)
+                for value in sketch.strategy_preferences.get(
+                    "preferred_resource_patch_ids",
+                    (),
+                )
+                if str(value)
+            ),
         }
         plan = PlanRevision(
             plan_id=f"fc-plan-{self.mission.spec.id}-{self.stage.id}",
@@ -6825,7 +7029,7 @@ class MiningCapabilityPlanner:
 
 
 class SmeltingCapabilityPlanner:
-    id = "nauvis-smelting-v3"
+    id = "nauvis-smelting-v4"
 
     def __init__(
         self,
@@ -7382,6 +7586,13 @@ class SmeltingCapabilityPlanner:
                         chest = collector.offset(0, 2)
                         fixed.add(_position_tile(collector.offset(0, 1)))
                     fixed.add(_position_tile(chest))
+                    fixed.update(
+                        _position_tile(chest.offset(0, distance))
+                        for distance in range(
+                            1,
+                            SMELTING_OUTPUT_EGRESS_RUNWAY + 1,
+                        )
+                    )
             candidate_coal_ys = [
                 math.floor(candidate_y + row_offsets[output_item] - 4)
                 for output_item in ordered_outputs
@@ -7890,6 +8101,35 @@ class SmeltingCapabilityPlanner:
                     block_id,
                     depends_on=(collector_inserter,),
                 )
+                egress_direction = Direction.SOUTH
+                egress_inserter_position = output_chest_position.offset(
+                    0,
+                    1,
+                )
+                egress_belt_position = output_chest_position.offset(0, 2)
+                output_egress_tiles = {
+                    _position_tile(
+                        output_chest_position.offset(0, distance)
+                    )
+                    for distance in range(
+                        1,
+                        SMELTING_OUTPUT_EGRESS_RUNWAY + 1,
+                    )
+                }
+                unavailable_egress = output_egress_tiles & (
+                    blocked_world
+                    | occupied
+                    | belt_tiles
+                    | egress_tiles
+                    | set(input_runway_items)
+                )
+                if unavailable_egress:
+                    blocked_tile = min(unavailable_egress)
+                    raise MissionStrategyRequired(
+                        "smelting output has no reserved egress runway at "
+                        f"{blocked_tile[0]},{blocked_tile[1]}"
+                    )
+                egress_tiles.update(output_egress_tiles)
                 endpoint_id = (
                     f"fc-mission-input-{self.mission.spec.id}-"
                     f"{self.stage.id}-{output_item}-"
@@ -7914,6 +8154,13 @@ class SmeltingCapabilityPlanner:
                                 "source_entity": source_entity,
                                 "source_position": source_position.to_dict(),
                                 "source_direction": source_direction,
+                                "egress_direction": egress_direction,
+                                "egress_inserter_position": (
+                                    egress_inserter_position.to_dict()
+                                ),
+                                "egress_belt_position": (
+                                    egress_belt_position.to_dict()
+                                ),
                             },
                             depends_on=(output_chest,),
                             idempotency_key=(
@@ -7932,6 +8179,13 @@ class SmeltingCapabilityPlanner:
                             "source_entity": source_entity,
                             "source_position": source_position.to_dict(),
                             "source_direction": source_direction,
+                            "egress_direction": egress_direction,
+                            "egress_inserter_position": (
+                                egress_inserter_position.to_dict()
+                            ),
+                            "egress_belt_position": (
+                                egress_belt_position.to_dict()
+                            ),
                         }
                     )
 
@@ -16695,6 +16949,10 @@ class ScienceLabCapabilityPlanner:
             reasons.append("the lab stage has no science-pack contract")
         if len(science_items) > 5:
             reasons.append("the current lab cell supports at most five science packs")
+        try:
+            self._lab_count()
+        except MissionStrategyRequired as exc:
+            reasons.append(str(exc))
         for entity in ("lab", "transport-belt", "inserter"):
             if entity not in capabilities.entities:
                 reasons.append(f"{entity} is not currently placeable")
@@ -16832,7 +17090,7 @@ class ScienceLabCapabilityPlanner:
         blocked_world.update((left - 1, y) for y in range(top - 1, bottom + 2))
         blocked_world.update((right + 1, y) for y in range(top - 1, bottom + 2))
 
-        lab_count = 8
+        lab_count = self._lab_count()
         spacing = 4
         row_width = (lab_count - 1) * spacing
         preferred_x = max(endpoint.position.x for endpoint in endpoints) + 40
@@ -17582,6 +17840,19 @@ class ScienceLabCapabilityPlanner:
             for value in self.stage.verification.get("science_items", ())
             if str(value)
         )
+
+    def _lab_count(self) -> int:
+        try:
+            value = int(self.stage.verification.get("lab_count", 8))
+        except (TypeError, ValueError) as exc:
+            raise MissionStrategyRequired(
+                "the lab count must be an integer between one and eight"
+            ) from exc
+        if value < 1 or value > 8:
+            raise MissionStrategyRequired(
+                "the current lab cell supports between one and eight labs"
+            )
+        return value
 
     def _endpoints(self) -> tuple[InputEndpoint, ...]:
         return tuple(
@@ -18517,6 +18788,16 @@ class MissionEngine:
             "strategy_id": selected.id,
             "capability_fingerprint": capabilities.fingerprint,
         }
+        if "gathering" in mission.envelope.allowed_actions:
+            natural_clearances = _planned_natural_clearances(
+                plan,
+                snapshot.site_context or {},
+                catalog,
+            )
+            if natural_clearances:
+                mission_quote["natural_clearances"] = list(
+                    natural_clearances
+                )
         if mission.envelope.envelope_schema >= 2:
             zone = next(
                 (
@@ -19102,6 +19383,7 @@ class MissionEngine:
                 str(value.get("item", ""))
                 for value in endpoints
                 if value.get("item")
+                and str(value.get("item", "")) != target
             }
             requirements_builder = getattr(
                 self.planner,
@@ -19829,6 +20111,13 @@ def _bind_explicit_power_connections(
     if not pole_actions:
         return plan
 
+    pole_actions_by_position = {
+        (
+            round(Position.from_dict(action.payload.get("position")).x, 3),
+            round(Position.from_dict(action.payload.get("position")).y, 3),
+        ): action
+        for action in pole_actions.values()
+    }
     producer_network_ids = {
         int(value.get("electric_network_id", 0) or 0)
         for value in site_context.get("power_producers", [])
@@ -19863,7 +20152,32 @@ def _bind_explicit_power_connections(
         parent_position: Position | None = None
         parent_entity = ""
         parent_action_id = ""
+        explicit_parent = payload.get("power_parent_position")
+        payload.pop("power_parent_position", None)
+        payload.pop("power_parent_entity", None)
+        payload.pop("power_parent_action_id", None)
+        if explicit_parent:
+            candidate_position = Position.from_dict(explicit_parent)
+            candidate_action = pole_actions_by_position.get(
+                (
+                    round(candidate_position.x, 3),
+                    round(candidate_position.y, 3),
+                )
+            )
+            if (
+                candidate_action is not None
+                and candidate_action.id != action.id
+                and _distance_squared(candidate_position, position)
+                <= wire_distance**2 + 1e-6
+            ):
+                parent_position = candidate_position
+                parent_entity = str(
+                    candidate_action.payload.get("entity", "")
+                )
+                parent_action_id = candidate_action.id
         for dependency_id in action.depends_on:
+            if parent_position is not None:
+                break
             dependency = enriched_by_id.get(dependency_id)
             if dependency is None or dependency.id not in pole_actions:
                 continue
@@ -19901,10 +20215,392 @@ def _bind_explicit_power_connections(
             )
             if parent_action_id:
                 payload["power_parent_action_id"] = parent_action_id
-        updated = replace(action, payload=payload)
+        dependencies = action.depends_on
+        if parent_action_id and parent_action_id not in dependencies:
+            dependencies = (*dependencies, parent_action_id)
+        updated = replace(
+            action,
+            payload=payload,
+            depends_on=dependencies,
+        )
         enriched.append(updated)
         enriched_by_id[action.id] = updated
-    return replace(plan, actions=tuple(enriched))
+
+    connected = {
+        action.id
+        for action in enriched
+        if action.id in pole_actions
+        and action.payload.get("power_parent_position")
+        and not action.payload.get("power_parent_action_id")
+    }
+    changed = True
+    while changed:
+        changed = False
+        for action in enriched:
+            parent_id = str(
+                action.payload.get("power_parent_action_id", "")
+            )
+            if (
+                action.id in pole_actions
+                and action.id not in connected
+                and parent_id in connected
+            ):
+                connected.add(action.id)
+                changed = True
+
+    unconnected = {
+        action.id
+        for action in enriched
+        if action.id in pole_actions and action.id not in connected
+    }
+    while connected and unconnected:
+        options: list[
+            tuple[
+                float,
+                float,
+                float,
+                str,
+                float,
+                float,
+                str,
+            ]
+        ] = []
+        for child_id in sorted(unconnected):
+            child = enriched_by_id[child_id]
+            child_position = Position.from_dict(
+                child.payload.get("position")
+            )
+            child_spec = catalog.entities.get(
+                str(child.payload.get("entity", ""))
+            )
+            child_wire_distance = max(
+                1.0,
+                float(
+                    child_spec.max_wire_distance
+                    if child_spec is not None
+                    else 0
+                ),
+            )
+            for parent_id in sorted(connected):
+                parent = enriched_by_id[parent_id]
+                parent_position = Position.from_dict(
+                    parent.payload.get("position")
+                )
+                parent_spec = catalog.entities.get(
+                    str(parent.payload.get("entity", ""))
+                )
+                parent_wire_distance = max(
+                    1.0,
+                    float(
+                        parent_spec.max_wire_distance
+                        if parent_spec is not None
+                        else 0
+                    ),
+                )
+                distance = _distance_squared(
+                    child_position,
+                    parent_position,
+                )
+                if distance > min(
+                    child_wire_distance,
+                    parent_wire_distance,
+                ) ** 2 + 1e-6:
+                    continue
+                options.append(
+                    (
+                        distance,
+                        child_position.y,
+                        child_position.x,
+                        child_id,
+                        parent_position.y,
+                        parent_position.x,
+                        parent_id,
+                    )
+                )
+        if not options:
+            break
+        *_, child_id, _parent_y, _parent_x, parent_id = min(
+            options
+        )
+        child = enriched_by_id[child_id]
+        parent = enriched_by_id[parent_id]
+        payload = {
+            **child.payload,
+            "power_parent_position": dict(
+                parent.payload.get("position") or {}
+            ),
+            "power_parent_entity": str(
+                parent.payload.get("entity", "")
+            ),
+            "power_parent_action_id": parent_id,
+        }
+        dependencies = child.depends_on
+        if parent_id not in dependencies:
+            dependencies = (*dependencies, parent_id)
+        updated = replace(
+            child,
+            payload=payload,
+            depends_on=dependencies,
+        )
+        enriched_by_id[child_id] = updated
+        enriched = [
+            updated if action.id == child_id else action
+            for action in enriched
+        ]
+        connected.add(child_id)
+        unconnected.remove(child_id)
+    return replace(
+        plan,
+        actions=tuple(enriched),
+        work_packages=_dependency_ordered_packages(
+            plan.work_packages,
+            enriched,
+            catalog,
+        ),
+    )
+
+
+def _dependency_ordered_packages(
+    packages: Iterable[Any],
+    actions: Iterable[PlanAction],
+    catalog: PrototypeCatalog,
+) -> tuple[Any, ...]:
+    package_list = tuple(packages)
+    action_list = tuple(actions)
+    action_by_id = {action.id: action for action in action_list}
+    action_ids_by_package = {
+        package.id: list(package.action_ids)
+        for package in package_list
+    }
+    package_by_action = {
+        action_id: package.id
+        for package in package_list
+        for action_id in package.action_ids
+    }
+    pole_ids = {
+        action.id
+        for action in action_list
+        if action.type == "build"
+        and (
+            entity := catalog.entities.get(
+                str(action.payload.get("entity", ""))
+            )
+        )
+        is not None
+        and entity.type == "electric-pole"
+        and action.id in package_by_action
+    }
+    pole_neighbors: dict[str, set[str]] = {
+        action_id: set() for action_id in pole_ids
+    }
+    for action_id in pole_ids:
+        parent_id = str(
+            action_by_id[action_id].payload.get(
+                "power_parent_action_id",
+                "",
+            )
+        )
+        if parent_id in pole_ids:
+            pole_neighbors[action_id].add(parent_id)
+            pole_neighbors[parent_id].add(action_id)
+    unseen = set(pole_ids)
+    while unseen:
+        pending = [min(unseen)]
+        component: set[str] = set()
+        while pending:
+            action_id = pending.pop()
+            if action_id in component:
+                continue
+            component.add(action_id)
+            unseen.discard(action_id)
+            pending.extend(
+                sorted(
+                    pole_neighbors[action_id] - component,
+                    reverse=True,
+                )
+            )
+        owners = {
+            package_by_action[action_id]
+            for action_id in component
+        }
+        if len(owners) <= 1:
+            continue
+        owner = min(
+            owners,
+            key=lambda package_id: (
+                -sum(
+                    package_by_action[action_id] == package_id
+                    for action_id in component
+                ),
+                package_id,
+            ),
+        )
+        for package_id, action_ids in action_ids_by_package.items():
+            action_ids_by_package[package_id] = [
+                action_id
+                for action_id in action_ids
+                if action_id not in component
+            ]
+        action_ids_by_package[owner].extend(
+            action.id
+            for action in action_list
+            if action.id in component
+        )
+        for action_id in component:
+            package_by_action[action_id] = owner
+
+    result = []
+    for package in package_list:
+        package_action_ids = action_ids_by_package[package.id]
+        package_ids = set(package_action_ids)
+        emitted: set[str] = set()
+        remaining = [
+            action_by_id[action_id]
+            for action_id in package_action_ids
+            if action_id in action_by_id
+        ]
+        if len(remaining) != len(package_action_ids):
+            raise ValueError(
+                f"{package.id} references a missing plan action"
+            )
+        ordered: list[PlanAction] = []
+        while remaining:
+            ready = next(
+                (
+                    action
+                    for action in remaining
+                    if all(
+                        dependency not in package_ids
+                        or dependency in emitted
+                        for dependency in action.depends_on
+                    )
+                ),
+                None,
+            )
+            if ready is None:
+                raise ValueError(
+                    f"{package.id} contains an unsatisfied dependency cycle"
+                )
+            remaining.remove(ready)
+            ordered.append(ready)
+            emitted.add(ready.id)
+
+        batches: list[tuple[str, ...]] = []
+        current: list[str] = []
+        current_counts: Counter[str] = Counter()
+        current_has_external_dependencies = False
+        for action in ordered:
+            has_external_dependencies = any(
+                dependency not in package_ids
+                for dependency in action.depends_on
+            )
+            if (
+                current
+                and has_external_dependencies
+                != current_has_external_dependencies
+            ):
+                batches.append(tuple(current))
+                current = []
+                current_counts.clear()
+            if not current:
+                current_has_external_dependencies = (
+                    has_external_dependencies
+                )
+            candidate_counts = current_counts.copy()
+            item = str(
+                action.payload.get("item")
+                or action.payload.get("entity")
+                or ""
+            )
+            if action.type == "build" and item:
+                candidate_counts[item] += 1
+            elif action.type == "fuel_train":
+                item = str(action.payload.get("item") or "coal")
+                candidate_counts[item] += max(
+                    1,
+                    int(action.payload.get("count") or 100),
+                )
+            slots = sum(
+                math.ceil(amount / catalog.stack_size(name))
+                for name, amount in candidate_counts.items()
+            )
+            if current and slots > 40:
+                batches.append(tuple(current))
+                current = []
+                current_counts.clear()
+                current_has_external_dependencies = (
+                    has_external_dependencies
+                )
+            current.append(action.id)
+            current_counts = candidate_counts
+        if current:
+            batches.append(tuple(current))
+        required: Counter[str] = Counter()
+        for action in ordered:
+            item = str(
+                action.payload.get("item")
+                or action.payload.get("entity")
+                or ""
+            )
+            if action.type == "build" and item:
+                required[item] += 1
+            elif action.type == "fuel_train":
+                required[str(action.payload.get("item") or "coal")] += max(
+                    1,
+                    int(action.payload.get("count") or 100),
+                )
+        result.append(
+            replace(
+                package,
+                action_ids=tuple(action.id for action in ordered),
+                required_items=dict(required),
+                supply_batches=tuple(batches),
+            )
+        )
+
+    package_id_by_action = {
+        action_id: package.id
+        for package in result
+        for action_id in package.action_ids
+    }
+    package_dependencies = {
+        package.id: set() for package in result
+    }
+    for action in action_list:
+        action_package = package_id_by_action.get(action.id)
+        if action_package is None:
+            continue
+        for dependency in action.depends_on:
+            dependency_package = package_id_by_action.get(dependency)
+            if (
+                dependency_package is not None
+                and dependency_package != action_package
+            ):
+                package_dependencies[action_package].add(
+                    dependency_package
+                )
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(package_id: str) -> None:
+        if package_id in visited:
+            return
+        if package_id in visiting:
+            raise ValueError(
+                "work-package dependency cycle includes "
+                f"{package_id}"
+            )
+        visiting.add(package_id)
+        for dependency in sorted(
+            package_dependencies[package_id]
+        ):
+            visit(dependency)
+        visiting.remove(package_id)
+        visited.add(package_id)
+
+    for package_id in sorted(package_dependencies):
+        visit(package_id)
+    return tuple(result)
 
 
 def _distance_squared(left: Position, right: Position) -> float:
