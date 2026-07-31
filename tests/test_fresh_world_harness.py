@@ -391,6 +391,40 @@ class FreshWorldHarnessTests(unittest.TestCase):
             ["worker-1", "worker-2"],
         )
 
+        class RegressedBridge(Bridge):
+            @staticmethod
+            def bootstrap_status(*_args):
+                return SimpleNamespace(
+                    id="bootstrap-1",
+                    status="working",
+                    initial_inventory={"wood": 1},
+                    depot={"unit_number": 9},
+                    worker_ids=("worker-1", "worker-2"),
+                )
+
+        regressed = final_result(
+            RegressedBridge(),
+            {
+                "run_id": "run-1",
+                "seed": 424242,
+                "speed": 64,
+                "power_gate": {
+                    "power": {"reserve_ratio": 0.5},
+                },
+            },
+            SimpleNamespace(
+                status="complete",
+                spec=SimpleNamespace(id="mission-1"),
+                envelope=SimpleNamespace(envelope_hash="grant-hash"),
+            ),
+            {"bounds": {}},
+            {"service_restart": True, "save_reload": True},
+            "plates",
+        )
+
+        self.assertFalse(regressed["ok"])
+        self.assertEqual(regressed["bootstrap_status"], "working")
+
 
 if __name__ == "__main__":
     unittest.main()

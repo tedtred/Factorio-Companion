@@ -1499,6 +1499,7 @@ def final_result(
         "red-science",
     } or (
         bootstrap is not None
+        and bootstrap.status == "complete"
         and bootstrap_mission is not None
         and bootstrap_mission.status == MissionStatus.COMPLETE
         and mission.status == "complete"

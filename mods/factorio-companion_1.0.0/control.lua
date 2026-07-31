@@ -14136,6 +14136,11 @@ local function bridge_work_package_step(payload)
     action_payload
   )
   local bootstrap_phase = trim(action_payload.bootstrap_phase)
+  local is_bootstrap_phase =
+    bootstrap_phase == "survey" or
+    bootstrap_phase == "starter" or
+    bootstrap_phase == "power" or
+    bootstrap_phase == "plates"
   if bootstrap ~= nil then
     bootstrap.worker_ids = bootstrap.worker_ids or {}
     if not mission_api.value_in_list(bootstrap.worker_ids, record.id) then
@@ -14167,7 +14172,7 @@ local function bridge_work_package_step(payload)
     if type(action_payload.bootstrap_patch_ids) == "table" then
       bootstrap.selected_patch_ids = action_payload.bootstrap_patch_ids
     end
-    if bootstrap_phase ~= "" then
+    if is_bootstrap_phase and bootstrap.status ~= "complete" then
       bootstrap.stage = bootstrap_phase
       bootstrap.status = (
         bootstrap_phase == "plates" and
@@ -14177,14 +14182,16 @@ local function bridge_work_package_step(payload)
         bootstrap.phase_checkpoints or {}
       bootstrap.phase_checkpoints[bootstrap_phase] = game.tick
     end
-    bootstrap.checkpoint = {
-      phase = tostring(bootstrap.stage or ""),
-      tick = game.tick,
-      completed_action_id = action_id,
-      task_id = task.id,
-      package_id = package.id
-    }
-    bootstrap.active_plan_id = plan.id
+    if bootstrap.status ~= "complete" then
+      bootstrap.checkpoint = {
+        phase = tostring(bootstrap.stage or ""),
+        tick = game.tick,
+        completed_action_id = action_id,
+        task_id = task.id,
+        package_id = package.id
+      }
+      bootstrap.active_plan_id = plan.id
+    end
     bootstrap.updated_tick = game.tick
     mission_api.update_bootstrap_inventory(bootstrap, worker)
   end

@@ -72,27 +72,43 @@ Evidence:
 
 ### Test State
 
-The complete suite at this checkpoint reports `338 passed, 3 skipped,
-1 failed`, with 9 passing subtests. The only failure is:
+The preserved red-science checkpoint commit is `810afb2`. At that point the
+suite reported `338 passed, 3 skipped, 1 failed`, with logistic-science routing
+as the only failure.
 
-`ProceduralPlannerTests.test_logistic_science_compiler_builds_exact_graph_and_allocations`
+The restored offline gate now reports `343 passed, 3 skipped`, with 9 passing
+subtests. Focused Ruff checks also pass. Compact red science remains inside one
+32x32 cell, and the full logistic-science graph compiles deterministically
+inside one 64x64 district in less than ten seconds per compilation.
 
-Compact red science compiles into one 31x27 production core and passes live
-throughput verification. The logistic graph still fits a 64x64 packing bound,
-but all 64 generated candidates currently use the same zero-gap strategy.
-Exact port routing then rejects them after packing.
+### Closed State Issue
 
-### Known State Issue
+Bootstrap phases are now restricted to survey, starter, power, and plates.
+Once complete, later foreman stock and production actions cannot downgrade the
+bootstrap phase, status, or completion checkpoint. Fresh-world acceptance now
+requires both the authoritative bootstrap state and foreman mission to report
+completion.
 
-The red-science result records the completed foreman mission while the older
-bootstrap record has regressed from `complete` to `working`. Later stock and
-production actions are updating bootstrap phase metadata after powered plates.
-Bootstrap completion must become monotonic before the next live acceptance.
+### Restored Logistic Compiler
+
+- Packing candidates are distributed across block orders, gaps, biases, and
+  rotations instead of exhausting the budget on one zero-gap strategy.
+- Normalized typed ports drive placement distance and local reachability.
+- Two-tile service clearance is ranked before footprint area for connected
+  machine graphs.
+- Internal candidate failures are cached across alternate world anchors, while
+  endpoint, site, and power failures remain eligible for relocation.
+- Shared material buses validate each bounded inter-port route independently
+  instead of misclassifying cumulative downstream references as one detour.
+- Inserter assertions follow Factorio's physically verified pickup-side
+  direction convention.
 
 ### Next Gate
 
-Preserve this state as a checkpoint, make bootstrap completion monotonic, then
-diversify and score compact candidates using typed port reachability. The next
-acceptance target is deterministic offline compilation of the complete 60 SPM
-logistic-science graph inside one 64x64 production district and under the
-ten-second planner deadline.
+The next weekly window should run exactly one live logistic-science acceptance:
+
+`python scripts/run_headless_60spm.py --science logistic --timeout 600`
+
+If it fails, preserve its selected layout, save, logs, and first structured
+blocker rather than performing speculative reruns. Mixed solid/fluid production
+remains the following gate after live logistic science passes.

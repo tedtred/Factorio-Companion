@@ -12,6 +12,7 @@ from .compact_layout import (
     CompactLayoutSearch,
     PackBlock,
     PackFlow,
+    PackPort,
     PackedCandidate,
 )
 from .copilot_models import (
@@ -192,20 +193,28 @@ class CompactSolidProductionCompiler:
             for value in prepared
             if value.local_ir.bounds is not None
         )
-        source_by_item = {
-            value.product: value.id for value in prepared
-        }
+        source_by_item = {value.product: value for value in prepared}
         pack_flows = tuple(
             PackFlow(
-                f"pack:{ingredient.name}:{source_by_item[ingredient.name]}:"
+                f"pack:{ingredient.name}:"
+                f"{source.id if source is not None else 'endpoint'}:"
                 f"{target.id}",
-                source_by_item[ingredient.name],
+                source.id if source is not None else "",
                 target.id,
                 target.input_rates[ingredient.name],
+                (
+                    _source_port(
+                        source.local_ir,
+                        ingredient.name,
+                    ).id
+                    if source is not None
+                    else ""
+                ),
+                _input_port(target.local_ir, ingredient.name).id,
             )
             for target in prepared
             for ingredient in target.node.recipe.ingredients
-            if ingredient.name in source_by_item
+            for source in (source_by_item.get(ingredient.name),)
         )
         district_size = int(
             goal.constraints.get(
@@ -277,9 +286,13 @@ class CompactSolidProductionCompiler:
             endpoints,
             allocations,
         )
+        endpoint_items = {value.item for value in endpoints}
+        internally_invalid: set[str] = set()
         errors: list[str] = []
-        for candidate, evaluation in search.ranked_candidates:
-            for offset_x, offset_y in anchor_offsets:
+        for offset_x, offset_y in anchor_offsets:
+            for candidate, evaluation in search.ranked_candidates:
+                if candidate.id in internally_invalid:
+                    continue
                 core_origin = Position(
                     round(anchor.x)
                     + offset_x
@@ -319,7 +332,13 @@ class CompactSolidProductionCompiler:
                     GeometryTemplateError,
                     ValueError,
                 ) as exc:
-                    errors.append(str(exc))
+                    scope = _compact_failure_scope(
+                        str(exc),
+                        endpoint_items,
+                    )
+                    errors.append(f"[{scope}] {exc}")
+                    if scope == "internal":
+                        internally_invalid.add(candidate.id)
                     if time.monotonic() - started >= 10:
                         break
             if time.monotonic() - started >= 10:
@@ -1998,6 +2017,39 @@ def _compact_anchor_offsets(
     return tuple(dict.fromkeys(offsets))
 
 
+def _compact_failure_scope(
+    message: str,
+    endpoint_items: set[str],
+) -> str:
+    normalized = message.lower()
+    if any(
+        marker in normalized
+        for marker in (
+            "power anchor",
+            "power coverage",
+            "electric pole",
+            "pole chain",
+        )
+    ):
+        return "power"
+    if any(
+        marker in normalized
+        for marker in (
+            "live blocker",
+            "site blocker",
+            "construction bounds",
+            "footprint",
+        )
+    ):
+        return "site"
+    if "endpoint" in normalized or any(
+        f"bus-{_safe_id(item)}-" in normalized
+        for item in endpoint_items
+    ):
+        return "endpoint"
+    return "internal"
+
+
 def _core_origin_within_bounds(
     origin: Position,
     district_size: int,
@@ -2562,6 +2614,19 @@ def _pack_block(value: _PreparedBlock) -> PackBlock:
         ),
         occupied_tiles=tuple(
             sorted((x - left, y - top) for x, y in occupied)
+        ),
+        ports=tuple(
+            PackPort(
+                port.id,
+                _tile(port.position)[0] - left,
+                _tile(port.position)[1] - top,
+                int(port.facing),
+                port.material_kind,
+                port.material_name,
+                port.direction,
+            )
+            for port in sorted(value.local_ir.ports, key=lambda item: item.id)
+            if port.material_kind in {"item", "fluid"}
         ),
     )
 

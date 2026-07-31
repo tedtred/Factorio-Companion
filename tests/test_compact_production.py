@@ -5,6 +5,7 @@ from dataclasses import replace
 from factorio_companion.compact_production import (
     CompactSolidProductionCompiler,
     _endpoint_egress_direction,
+    _compact_failure_scope,
     _reserved_endpoint_egress_tiles,
 )
 from factorio_companion.copilot_models import GoalSpec, InputEndpoint
@@ -57,6 +58,38 @@ CATALOG = {
 
 
 class CompactProductionTests(unittest.TestCase):
+    def test_compact_failures_distinguish_anchor_dependent_work(self):
+        endpoints = {"iron-plate", "copper-plate"}
+
+        self.assertEqual(
+            _compact_failure_scope(
+                "route bus-iron-plate-to-gears has no path",
+                endpoints,
+            ),
+            "endpoint",
+        )
+        self.assertEqual(
+            _compact_failure_scope(
+                "compact core intersects live blockers",
+                endpoints,
+            ),
+            "site",
+        )
+        self.assertEqual(
+            _compact_failure_scope(
+                "electric pole chain cannot reach power anchor",
+                endpoints,
+            ),
+            "power",
+        )
+        self.assertEqual(
+            _compact_failure_scope(
+                "route bus-gears-to-inserters has no path",
+                endpoints,
+            ),
+            "internal",
+        )
+
     def test_managed_buffer_egress_continues_away_from_source(self):
         endpoint = InputEndpoint(
             "managed-iron",

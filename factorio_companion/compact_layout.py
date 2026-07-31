@@ -19,6 +19,17 @@ class CompactLayoutError(ValueError):
 
 
 @dataclass(frozen=True)
+class PackPort:
+    id: str
+    x: int
+    y: int
+    facing: int
+    material_kind: str = "item"
+    material_name: str = ""
+    direction: str = "input"
+
+
+@dataclass(frozen=True)
 class PackBlock:
     id: str
     depth: int
@@ -28,6 +39,7 @@ class PackBlock:
     material_count: int = 0
     pole_count: int = 0
     occupied_tiles: tuple[tuple[int, int], ...] = ()
+    ports: tuple[PackPort, ...] = ()
 
     def dimensions(self, rotation: int) -> tuple[int, int]:
         return (
@@ -68,6 +80,8 @@ class PackFlow:
     source_id: str
     target_id: str
     rate_per_minute: float
+    source_port_id: str = ""
+    target_port_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -145,12 +159,14 @@ class CandidateEvaluation:
     material_count: int
     fingerprint: str
     reason: str = ""
+    clearance_penalty: int = 0
 
     @property
     def ordering_key(
         self,
-    ) -> tuple[int, int, int, int, int, str]:
+    ) -> tuple[int, int, int, int, int, int, str]:
         return (
+            self.clearance_penalty,
             self.area,
             self.route_tiles,
             self.underground_pairs,
@@ -370,49 +386,59 @@ def _generate_candidates(
         tuple(orientation_options),
         maximum_candidates,
     )
+    families = tuple(
+        (order_name, order, gap, bias)
+        for order_name, order in orders
+        for gap in (0, 1, 2, 3)
+        for bias in ("area-yx", "area-xy", "flow-yx", "flow-xy")
+    )
     candidates: dict[str, PackedCandidate] = {}
-    for order_name, order in orders:
-        for gap in (0, 1, 2, 3):
-            for bias in ("area-yx", "area-xy", "flow-yx", "flow-xy"):
-                for rotations in orientation_products:
-                    rotation_by_id = {
-                        block.id: int(rotation) % 4
-                        for block, rotation in zip(blocks, rotations)
-                    }
-                    placements = _corner_pack(
-                        order,
-                        rotation_by_id,
-                        flows,
-                        width,
-                        height,
-                        gap,
-                        bias,
+    for round_index in range(len(orientation_products)):
+        for family_index, (
+            order_name,
+            order,
+            gap,
+            bias,
+        ) in enumerate(families):
+            rotations = orientation_products[
+                (family_index * 17 + round_index) % len(orientation_products)
+            ]
+            rotation_by_id = {
+                block.id: int(rotation) % 4
+                for block, rotation in zip(blocks, rotations)
+            }
+            placements = _corner_pack(
+                order,
+                rotation_by_id,
+                flows,
+                width,
+                height,
+                gap,
+                bias,
+            )
+            if placements is None:
+                continue
+            candidate = PackedCandidate(
+                id="",
+                placements=placements,
+                strategy=f"{order_name}:{bias}",
+                gap=gap,
+            )
+            candidate_id = f"candidate-{candidate.fingerprint[:16]}"
+            candidate = PackedCandidate(
+                candidate_id,
+                candidate.placements,
+                candidate.strategy,
+                candidate.gap,
+            )
+            candidates.setdefault(candidate.fingerprint, candidate)
+            if len(candidates) >= maximum_candidates:
+                return tuple(
+                    sorted(
+                        candidates.values(),
+                        key=lambda value: value.fingerprint,
                     )
-                    if placements is None:
-                        continue
-                    candidate = PackedCandidate(
-                        id="",
-                        placements=placements,
-                        strategy=f"{order_name}:{bias}",
-                        gap=gap,
-                    )
-                    candidate_id = (
-                        f"candidate-{candidate.fingerprint[:16]}"
-                    )
-                    candidate = PackedCandidate(
-                        candidate_id,
-                        candidate.placements,
-                        candidate.strategy,
-                        candidate.gap,
-                    )
-                    candidates.setdefault(candidate.fingerprint, candidate)
-                    if len(candidates) >= maximum_candidates:
-                        return tuple(
-                            sorted(
-                                candidates.values(),
-                                key=lambda value: value.fingerprint,
-                            )
-                        )
+                )
     return tuple(
         sorted(
             candidates.values(),
@@ -599,6 +625,7 @@ def _corner_pack(
                     candidate,
                     placements,
                     flows,
+                    block_by_id,
                 )
                 if bias == "area-yx":
                     key = (
@@ -730,15 +757,81 @@ def _evaluate_candidate(
             candidate.fingerprint,
             "candidate exceeds district bounds",
         )
+    occupied = {
+        (placement.x + tile_x, placement.y + tile_y)
+        for placement in values
+        for tile_x, tile_y in block_by_id[
+            placement.block_id
+        ].shape(placement.rotation)
+    }
     route_tiles = 0
     for flow in flows:
         source = placements.get(flow.source_id)
         target = placements.get(flow.target_id)
-        if source is None or target is None:
+        if target is None:
             continue
+        target_position = _placed_port_position(
+            target,
+            block_by_id[target.block_id],
+            flow.target_port_id,
+        )
+        if flow.target_port_id and target_position is None:
+            return _invalid_candidate(
+                candidate,
+                width,
+                height,
+                f"flow {flow.id} has no target port",
+            )
+        if target_position is not None and not _port_can_escape(
+            target_position,
+            occupied,
+            maximum_width,
+            maximum_height,
+        ):
+            return _invalid_candidate(
+                candidate,
+                width,
+                height,
+                f"flow {flow.id} target port cannot escape",
+            )
+        if source is None:
+            if target_position is not None:
+                route_tiles += min(
+                    target_position[0],
+                    target_position[1],
+                    maximum_width - 1 - target_position[0],
+                    maximum_height - 1 - target_position[1],
+                )
+            continue
+        source_position = _placed_port_position(
+            source,
+            block_by_id[source.block_id],
+            flow.source_port_id,
+        )
+        if flow.source_port_id and source_position is None:
+            return _invalid_candidate(
+                candidate,
+                width,
+                height,
+                f"flow {flow.id} has no source port",
+            )
+        if source_position is not None and not _port_can_escape(
+            source_position,
+            occupied,
+            maximum_width,
+            maximum_height,
+        ):
+            return _invalid_candidate(
+                candidate,
+                width,
+                height,
+                f"flow {flow.id} source port cannot escape",
+            )
+        source_point = source_position or source.center
+        target_point = target_position or target.center
         route_tiles += math.ceil(
-            abs(source.center[0] - target.center[0])
-            + abs(source.center[1] - target.center[1])
+            abs(source_point[0] - target_point[0])
+            + abs(source_point[1] - target_point[1])
         )
     return CandidateEvaluation(
         candidate.id,
@@ -754,6 +847,11 @@ def _evaluate_candidate(
             for value in values
         ),
         candidate.fingerprint,
+        clearance_penalty=(
+            abs(candidate.gap - 2)
+            if any(value.ports for value in blocks) and flows
+            else 0
+        ),
     )
 
 
@@ -806,6 +904,7 @@ def _placed_flow_distance(
     candidate: PackedPlacement,
     placements: dict[str, PackedPlacement],
     flows: tuple[PackFlow, ...],
+    blocks: dict[str, PackBlock],
 ) -> float:
     total = 0.0
     matched = False
@@ -819,11 +918,96 @@ def _placed_flow_distance(
         if other is None:
             continue
         matched = True
+        candidate_port_id = (
+            flow.source_port_id
+            if flow.source_id == candidate.block_id
+            else flow.target_port_id
+        )
+        other_port_id = (
+            flow.target_port_id
+            if flow.source_id == candidate.block_id
+            else flow.source_port_id
+        )
+        candidate_point = _placed_port_position(
+            candidate,
+            blocks[candidate.block_id],
+            candidate_port_id,
+        ) or candidate.center
+        other_point = _placed_port_position(
+            other,
+            blocks[other.block_id],
+            other_port_id,
+        ) or other.center
         total += (
-            abs(candidate.center[0] - other.center[0])
-            + abs(candidate.center[1] - other.center[1])
+            abs(candidate_point[0] - other_point[0])
+            + abs(candidate_point[1] - other_point[1])
         ) * max(1.0, flow.rate_per_minute)
     return total if matched else 0.0
+
+
+def _placed_port_position(
+    placement: PackedPlacement,
+    block: PackBlock,
+    port_id: str,
+) -> tuple[int, int] | None:
+    if not port_id:
+        return None
+    port = next((value for value in block.ports if value.id == port_id), None)
+    if port is None:
+        return None
+    turns = int(placement.rotation) % 4
+    if turns == 0:
+        x, y = port.x, port.y
+    elif turns == 1:
+        x, y = block.height - 1 - port.y, port.x
+    elif turns == 2:
+        x, y = block.width - 1 - port.x, block.height - 1 - port.y
+    else:
+        x, y = port.y, block.width - 1 - port.x
+    return placement.x + x, placement.y + y
+
+
+def _port_can_escape(
+    position: tuple[int, int],
+    occupied: set[tuple[int, int]],
+    width: int,
+    height: int,
+) -> bool:
+    x, y = position
+    return any(
+        next_position not in occupied
+        or not (
+            0 <= next_position[0] < width
+            and 0 <= next_position[1] < height
+        )
+        for next_position in (
+            (x, y - 1),
+            (x + 1, y),
+            (x, y + 1),
+            (x - 1, y),
+        )
+    )
+
+
+def _invalid_candidate(
+    candidate: PackedCandidate,
+    width: int,
+    height: int,
+    reason: str,
+) -> CandidateEvaluation:
+    return CandidateEvaluation(
+        candidate.id,
+        False,
+        width * height,
+        width,
+        height,
+        0,
+        0,
+        0,
+        0,
+        candidate.fingerprint,
+        reason,
+    )
 
 
 def _stable_seed_key(seed: int, value: str) -> str:

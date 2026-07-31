@@ -1,4 +1,5 @@
 import math
+import time
 import unittest
 from unittest.mock import patch
 
@@ -1670,8 +1671,14 @@ class ProceduralPlannerTests(unittest.TestCase):
             constraints={"require_input_endpoints": True},
         )
         planner = ProceduralPlanner(PrototypeCatalog.from_dict(LOGISTIC_CATALOG))
+        first_started = time.monotonic()
         first = planner.plan(goal, snapshot)
+        first_elapsed = time.monotonic() - first_started
+        second_started = time.monotonic()
         second = planner.plan(goal, snapshot)
+        second_elapsed = time.monotonic() - second_started
+        self.assertLess(first_elapsed, 10)
+        self.assertLess(second_elapsed, 10)
         self.assertEqual(first.to_dict(), second.to_dict())
         self.assertEqual(first.planner_version, "blueprint-modular-v1")
         self.assertEqual(first.revision_schema, 5)
@@ -1736,19 +1743,25 @@ class ProceduralPlannerTests(unittest.TestCase):
                 and ":internal:"
                 not in str(action.payload.get("flow_id", ""))
             ]
-            detour_belts = route_belts or belts
-            self.assertLessEqual(
-                len(detour_belts),
-                _maximum_route_tiles(
-                    Position.from_dict(
-                        detour_belts[0].payload["position"]
+            route_groups: dict[str, list] = {}
+            for action in route_belts:
+                route_groups.setdefault(
+                    str(action.payload.get("flow_id", "")),
+                    [],
+                ).append(action)
+            for detour_belts in tuple(route_groups.values()) or (belts,):
+                self.assertLessEqual(
+                    len(detour_belts),
+                    _maximum_route_tiles(
+                        Position.from_dict(
+                            detour_belts[0].payload["position"]
+                        ),
+                        Position.from_dict(
+                            detour_belts[-1].payload["position"]
+                        ),
                     ),
-                    Position.from_dict(
-                        detour_belts[-1].payload["position"]
-                    ),
-                ),
-                flow.id,
-            )
+                    flow.id,
+                )
             source_inserter = flow_actions[0]
             if source_inserter.payload.get("entity") not in {
                 "fast-inserter",
@@ -1767,18 +1780,17 @@ class ProceduralPlannerTests(unittest.TestCase):
                     action_by_id[source_inserter.depends_on[0]].payload["position"]
                 )
             )
+            expected_source_direction = _direction_toward(
+                Position.from_dict(source_inserter.payload["position"]),
+                source_position,
+            )
+            if not flow.source_endpoint_id:
+                expected_source_direction = (
+                    expected_source_direction + 8
+                ) % 16
             self.assertEqual(
                 source_inserter.payload["direction"],
-                (
-                    _direction_toward(
-                        Position.from_dict(
-                            source_inserter.payload["position"]
-                        ),
-                        source_position,
-                    )
-                    + 8
-                )
-                % 16,
+                expected_source_direction,
                 flow.id,
             )
 
@@ -1800,19 +1812,15 @@ class ProceduralPlannerTests(unittest.TestCase):
             )
             if machine is None:
                 continue
-            drop_target = machine
-            if action.payload.get("template_role") == "output-inserter":
-                drop_target = next(
-                    dependency
-                    for dependency in dependencies
-                    if dependency.payload.get("entity") == "transport-belt"
-                )
+            expected_direction = _direction_toward(
+                Position.from_dict(action.payload["position"]),
+                Position.from_dict(machine.payload["position"]),
+            )
+            if action.payload.get("template_role") != "output-inserter":
+                expected_direction = (expected_direction + 8) % 16
             self.assertEqual(
                 action.payload["direction"],
-                _direction_toward(
-                    Position.from_dict(action.payload["position"]),
-                    Position.from_dict(drop_target.payload["position"]),
-                ),
+                expected_direction,
                 action.id,
             )
         pole_actions = [

@@ -7,6 +7,7 @@ from factorio_companion.compact_layout import (
     CompactLayoutSearch,
     PackBlock,
     PackFlow,
+    PackPort,
 )
 
 
@@ -73,6 +74,81 @@ class CompactLayoutSearchTests(unittest.TestCase):
         self.assertLessEqual(result.evaluation.width, 64)
         self.assertLessEqual(result.evaluation.height, 64)
         self.assertLess(result.elapsed_seconds, 10)
+
+    def test_shape_candidate_budget_covers_strategy_families(self):
+        shaped = tuple(
+            PackBlock(
+                block.id,
+                block.depth,
+                block.width,
+                block.height,
+                rotations=(0, 1, 2, 3),
+                occupied_tiles=tuple(
+                    (x, y)
+                    for x in range(block.width)
+                    for y in range(block.height)
+                ),
+            )
+            for block in logistic_blocks()
+        )
+        result = CompactLayoutSearch().search(
+            shaped,
+            logistic_flows(),
+            width=64,
+            height=64,
+            seed=424242,
+            planner_workers=1,
+        )
+
+        candidates = [value for value, _ in result.ranked_candidates]
+        self.assertEqual({value.gap for value in candidates}, {0, 1, 2, 3})
+        self.assertGreater(len({value.strategy for value in candidates}), 4)
+        self.assertGreater(
+            len(
+                {
+                    tuple(item.rotation for item in value.placements)
+                    for value in candidates
+                }
+            ),
+            4,
+        )
+
+    def test_port_geometry_rejects_a_boxed_connection(self):
+        source = PackBlock(
+            "source",
+            0,
+            3,
+            3,
+            rotations=(0,),
+            occupied_tiles=tuple(
+                (x, y) for x in range(3) for y in range(3)
+            ),
+            ports=(PackPort("out", 1, 1, 4, material_name="gear"),),
+        )
+        target = PackBlock(
+            "target",
+            1,
+            3,
+            3,
+            rotations=(0,),
+            occupied_tiles=tuple(
+                (x, y) for x in range(3) for y in range(3)
+            ),
+            ports=(PackPort("in", 1, 1, 12, material_name="gear"),),
+        )
+
+        with self.assertRaisesRegex(
+            CompactLayoutError,
+            "port cannot escape",
+        ):
+            CompactLayoutSearch(maximum_candidates=8).search(
+                (source, target),
+                (PackFlow("flow", "source", "target", 60, "out", "in"),),
+                width=12,
+                height=12,
+                seed=1,
+                planner_workers=1,
+            )
 
     def test_serial_and_four_process_search_are_byte_identical(self):
         serial = CompactLayoutSearch().search(

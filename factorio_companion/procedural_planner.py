@@ -6371,19 +6371,30 @@ def _validate_material_flows(
                 action.payload.get("flow_id", "")
             )
         ]
-        detour_belts = inter_port_belts or ordered_belts
-        route_start = Position.from_dict(
-            detour_belts[0].payload.get("position")
-        )
-        route_end = Position.from_dict(
-            detour_belts[-1].payload.get("position")
-        )
-        if len(detour_belts) > _maximum_route_tiles(route_start, route_end):
-            raise ValueError(
-                f"material flow {flow.id} uses {len(detour_belts)} route "
-                "belts for a "
-                "disproportionately long detour"
+        route_groups: dict[str, list[PlanAction]] = {}
+        for action in inter_port_belts:
+            route_groups.setdefault(
+                str(action.payload.get("flow_id", "")),
+                [],
+            ).append(action)
+        bounded_routes = tuple(route_groups.values()) or (ordered_belts,)
+        for detour_belts in bounded_routes:
+            route_start = Position.from_dict(
+                detour_belts[0].payload.get("position")
             )
+            route_end = Position.from_dict(
+                detour_belts[-1].payload.get("position")
+            )
+            if len(detour_belts) > _maximum_route_tiles(
+                route_start,
+                route_end,
+            ):
+                raise ValueError(
+                    f"material flow {flow.id} route "
+                    f"{detour_belts[0].payload.get('flow_id', '')} uses "
+                    f"{len(detour_belts)} belts for a disproportionately "
+                    "long detour"
+                )
         for belt in ordered_belts:
             tile = _tile(Position.from_dict(belt.payload.get("position")))
             existing_item = material_by_belt_tile.get(tile)

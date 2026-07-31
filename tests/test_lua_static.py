@@ -75,6 +75,23 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("record.crafting", CONTROL)
         self.assertIn("finish_tick", CONTROL)
 
+    def test_completed_bootstrap_state_is_monotonic(self):
+        start = CONTROL.index(
+            "local bootstrap_phase = trim(action_payload.bootstrap_phase)"
+        )
+        end = CONTROL.index("state.executed_actions[action_key]", start)
+        update = CONTROL[start:end]
+        for phase in ("survey", "starter", "power", "plates"):
+            self.assertIn(f'bootstrap_phase == "{phase}"', update)
+        self.assertIn(
+            'if is_bootstrap_phase and bootstrap.status ~= "complete" then',
+            update,
+        )
+        self.assertIn(
+            'if bootstrap.status ~= "complete" then',
+            update,
+        )
+
     def test_supply_chest_registration_requires_selection(self):
         self.assertIn("Select a chest first", CONTROL)
         self.assertIn("defines.inventory.chest", CONTROL)
