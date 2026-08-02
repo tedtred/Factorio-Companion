@@ -82,7 +82,7 @@ The unlocked-technology north-deposit rail workflow was certified on
 2026-08-02. It committed all `2,853` actions through two physical workers
 (`1,577` and `1,276` actions), retained exact material accounting and matching
 hashes, and produced zero duplicate entities. Dedicated services completed two
-deliveries each at `864.88` copper ore/min and `789.76` iron ore/min against a
-`720` ore/min minimum. Its machine-readable result is
-`artifacts/headless-rail-outpost-unlocked/result.json`. The restart/reload rail
-gate remains pending.
+deliveries each at `896.39` copper ore/min and `789.76` iron ore/min against a
+`720` ore/min minimum. The execution survived both a Python service restart and
+a Factorio save reload. Its machine-readable result is
+`artifacts/headless-rail-outpost-unlocked/result.json`.
