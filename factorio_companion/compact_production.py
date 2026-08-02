@@ -4676,6 +4676,8 @@ def _recipe_depths(
 
 def _pack_block(value: _PreparedBlock) -> PackBlock:
     occupied = _packing_tiles(value.local_ir)
+    entity_tiles = _occupied_tiles(value.local_ir.entities)
+    route_tiles = _material_port_service_tiles(value.local_ir.ports) - entity_tiles
     if not occupied:
         raise CompactLayoutError(
             f"block {value.id} has no packing footprint"
@@ -4711,6 +4713,9 @@ def _pack_block(value: _PreparedBlock) -> PackBlock:
             for port in sorted(value.local_ir.ports, key=lambda item: item.id)
             if port.material_kind in {"item", "fluid"}
         ),
+        route_tiles=tuple(
+            sorted((x - left, y - top) for x, y in route_tiles)
+        ),
     )
 
 
@@ -4723,7 +4728,7 @@ def _packing_tiles(ir: BlueprintIR) -> set[tuple[int, int]]:
     )
     if not external_output_margin:
         occupied.update(_output_service_tiles(ir))
-    occupied.update(_fluid_port_service_tiles(ir.ports))
+    occupied.update(_material_port_service_tiles(ir.ports))
     material_port_tiles = {
         _tile(port.position)
         for port in ir.ports
@@ -4776,12 +4781,21 @@ def _prototype_footprint_tiles(
 def _fluid_port_service_tiles(
     ports: Iterable[BlueprintPort],
 ) -> set[tuple[int, int]]:
+    return _material_port_service_tiles(
+        port for port in ports if port.material_kind == "fluid"
+    )
+
+
+def _material_port_service_tiles(
+    ports: Iterable[BlueprintPort],
+) -> set[tuple[int, int]]:
     result: set[tuple[int, int]] = set()
     for port in ports:
-        if port.material_kind != "fluid":
+        if port.material_kind not in {"item", "fluid"}:
             continue
         vector = _direction_vector(port.facing)
-        for distance in range(0, 3):
+        clearance = 2 if port.material_kind == "fluid" else 1
+        for distance in range(1, clearance + 1):
             result.add(
                 _tile(
                     _offset(

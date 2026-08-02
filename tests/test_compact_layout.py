@@ -174,6 +174,29 @@ class CompactLayoutSearchTests(unittest.TestCase):
                 planner_workers=1,
             )
 
+    def test_reserved_route_tile_is_not_treated_as_a_port_obstruction(self):
+        target = PackBlock(
+            "target",
+            1,
+            3,
+            3,
+            rotations=(0,),
+            occupied_tiles=((0, 1), (1, 1), (2, 1), (1, 0)),
+            ports=(PackPort("in", 1, 1, 0, material_name="gear"),),
+            route_tiles=((1, 0),),
+        )
+
+        result = CompactLayoutSearch(maximum_candidates=8).search(
+            (target,),
+            (PackFlow("flow", "", "target", 60, "", "in"),),
+            width=8,
+            height=8,
+            seed=1,
+            planner_workers=1,
+        )
+
+        self.assertTrue(result.evaluation.valid)
+
     def test_serial_and_four_process_search_are_byte_identical(self):
         serial = CompactLayoutSearch().search(
             logistic_blocks(),

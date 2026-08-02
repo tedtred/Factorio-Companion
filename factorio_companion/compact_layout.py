@@ -40,6 +40,7 @@ class PackBlock:
     pole_count: int = 0
     occupied_tiles: tuple[tuple[int, int], ...] = ()
     ports: tuple[PackPort, ...] = ()
+    route_tiles: tuple[tuple[int, int], ...] = ()
 
     def dimensions(self, rotation: int) -> tuple[int, int]:
         return (
@@ -49,14 +50,25 @@ class PackBlock:
         )
 
     def shape(self, rotation: int) -> frozenset[tuple[int, int]]:
-        if self.occupied_tiles:
-            source = self.occupied_tiles
-        else:
-            source = tuple(
+        source = (
+            self.occupied_tiles
+            if self.occupied_tiles
+            else tuple(
                 (x, y)
                 for x in range(self.width)
                 for y in range(self.height)
             )
+        )
+        return self.rotated_tiles(source, rotation)
+
+    def routing_shape(self, rotation: int) -> frozenset[tuple[int, int]]:
+        return self.rotated_tiles(self.route_tiles, rotation)
+
+    def rotated_tiles(
+        self,
+        source: tuple[tuple[int, int], ...],
+        rotation: int,
+    ) -> frozenset[tuple[int, int]]:
         turns = int(rotation) % 4
         if turns == 0:
             return frozenset(source)
@@ -766,6 +778,14 @@ def _evaluate_candidate(
             placement.block_id
         ].shape(placement.rotation)
     }
+    routable = {
+        (placement.x + tile_x, placement.y + tile_y)
+        for placement in values
+        for tile_x, tile_y in block_by_id[
+            placement.block_id
+        ].routing_shape(placement.rotation)
+    }
+    blocked = occupied - routable
     route_tiles = 0
     for flow in flows:
         source = placements.get(flow.source_id)
@@ -790,7 +810,7 @@ def _evaluate_candidate(
         if target_position is not None and not _port_can_escape(
             target_position,
             target_geometry[1],
-            occupied,
+            blocked,
             maximum_width,
             maximum_height,
         ):
@@ -827,7 +847,7 @@ def _evaluate_candidate(
         if source_position is not None and not _port_can_escape(
             source_position,
             source_geometry[1],
-            occupied,
+            blocked,
             maximum_width,
             maximum_height,
         ):
