@@ -222,6 +222,10 @@ class FreshWorldHarnessTests(unittest.TestCase):
             "power.layout_contract.template_manifest_hash",
             runner,
         )
+        self.assertIn(
+            '"required_items": dict(power.required_items)',
+            runner,
+        )
 
     def test_resume_refreshes_mod_code_without_replacing_save_state(self):
         args = parse_args(["--seed", "424242"])

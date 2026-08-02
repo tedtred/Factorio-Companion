@@ -1892,7 +1892,7 @@ def main(argv: list[str] | None = None) -> int:
                 artifact_dir / "selected-blueprint.json",
                 {
                     "layout_contract": power.layout_contract.to_dict(),
-                    "required_items": power.required_items,
+                    "required_items": dict(power.required_items),
                 },
             )
 
