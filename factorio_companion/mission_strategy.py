@@ -2,22 +2,23 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
-from .contracts.errors import MissionStrategyRequired
+from factorio_companion.contracts.models.mission import (
+    MissionStage,
+    MissionState,
+)
 from factorio_companion.contracts.models.technology import (
     CapabilitySnapshot,
     ResearchPlan,
     TechnologySpec,
 )
-from factorio_companion.contracts.models.mission import (
-    MissionStage,
-    MissionState,
-)
 from factorio_companion.contracts.models.topology import (
     PlanSketch,
 )
+
+from .contracts.errors import MissionStrategyRequired
 from .generic_production import GenericProductionCompiler
 from .mission_planner import TechnologyGraph
-from .rail_planner import RailOutpostCapabilityPlanner
+from .rail.planner import RailOutpostCapabilityPlanner
 
 
 class MissionStrategist(Protocol):

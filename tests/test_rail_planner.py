@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import unittest
 from dataclasses import replace
@@ -18,14 +20,18 @@ from factorio_companion.procedural_planner import (
     BeltRouteStep,
     PrototypeCatalog,
 )
+from factorio_companion.rail.routing import (
+    bounded_path_to_belt_network,
+    existing_underground_interference,
+    foreign_belt_egress_tiles,
+    rail_underground_occupancy,
+)
+from factorio_companion.rail.validation import (
+    validate_underground_endpoint_clearance,
+)
 from factorio_companion.rail_planner import (
-    RailPlanningError,
     RailOutpostCapabilityPlanner,
-    _bounded_path_to_belt_network,
-    _existing_underground_interference,
-    _foreign_belt_egress_tiles,
-    _rail_underground_occupancy,
-    _validate_underground_endpoint_clearance,
+    RailPlanningError,
 )
 
 
@@ -257,7 +263,7 @@ def _sketch(
 def test_belt_network_routing_never_enters_against_output_direction():
     network = {(0, 0): int(Direction.EAST)}
 
-    route = _bounded_path_to_belt_network(
+    route = bounded_path_to_belt_network(
         Position(2, 0),
         network,
         set(network),
@@ -296,7 +302,7 @@ def test_underground_clearance_rejects_opposing_auto_pair_ranges():
         RailPlanningError,
         "auto-pairing clearance conflict",
     ):
-        _validate_underground_endpoint_clearance(actions, max_span=5)
+        validate_underground_endpoint_clearance(actions, max_span=5)
 
 
 def test_rail_outpost_compiles_two_dedicated_services_deterministically():
@@ -317,6 +323,20 @@ def test_rail_outpost_compiles_two_dedicated_services_deterministically():
         catalog,
     ).compile(sketch, capabilities)
 
+    canonical = json.dumps(
+        left.to_dict(),
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    assert len(left.actions) == 2585
+    assert (
+        left.revision_hash
+        == "6bbbe79b855695120bb5fc26af26352a236d2917768e42f6ac611699ae73fbb2"
+    )
+    assert (
+        hashlib.sha256(canonical).hexdigest()
+        == "f3d41d40b544b8816050b8062bfaca78dbec957a7f0587b4b152caed3c371a92"
+    )
     assert left.revision_hash == right.revision_hash
     assert left.verification is not None
     assert left.verification.domain == "rail-deliveries"
@@ -734,7 +754,7 @@ def test_rail_outpost_selects_a_sufficient_remote_patch():
         ),
         catalog,
     )
-    selected = planner._select_resource_patches(
+    selected = planner.resources.select_patches(
         {"copper-ore": 900.0, "iron-ore": 900.0},
         Position(0, 0),
     )
@@ -779,7 +799,7 @@ def test_rail_corridor_search_expands_beyond_preferred_offsets():
     }
     blocked = {(value, -80) for value in preferred}
 
-    services = planner._service_geometries(
+    services = planner.geometry.service_geometries(
         {"copper-ore": 900.0, "iron-ore": 900.0},
         patches,
         Position(0, 0),
@@ -806,7 +826,7 @@ def test_rail_corridor_prefers_source_side_before_earlier_station_row():
     }
     copper_patch = patches["copper-ore"]
     preferred_x = float(copper_patch["maximum_x"]) + 26
-    preferred_line = planner._line_candidates(
+    preferred_line = planner.geometry.line_candidates(
         float(copper_patch["center"]["x"]),
         mission.envelope.expansion_zones[0],
         preferred_x=preferred_x,
@@ -818,7 +838,7 @@ def test_rail_corridor_prefers_source_side_before_earlier_station_row():
     if first_loading_row % 2 == 0:
         first_loading_row += 1
 
-    services = planner._service_geometries(
+    services = planner.geometry.service_geometries(
         {"copper-ore": 900.0, "iron-ore": 900.0},
         patches,
         Position(0, 0),
@@ -845,7 +865,7 @@ def test_rail_rates_above_one_unload_bank_compile_parallel_services():
         for value in _snapshot().site_context["resource_patches"]
     }
 
-    services = planner._service_geometries(
+    services = planner.geometry.service_geometries(
         {"copper-ore": 900.0, "iron-ore": 5000.0},
         patches,
         Position(0, 0),
@@ -871,7 +891,7 @@ def test_rail_rates_above_one_unload_bank_compile_parallel_services():
         <= planner.maximum_endpoint_rate
         for service in services
     )
-    routed = planner._services_for_routing(services, patches)
+    routed = planner.geometry.services_for_routing(services, patches)
     routed_iron = [
         service for service in routed if service.item == "iron-ore"
     ]
@@ -1010,8 +1030,8 @@ def test_foreign_belt_outputs_and_underground_pair_ranges_are_reserved():
         ]
     }
 
-    assert (3, 5) in _foreign_belt_egress_tiles(context)
-    interference = _existing_underground_interference(
+    assert (3, 5) in foreign_belt_egress_tiles(context)
+    interference = existing_underground_interference(
         context,
         max_span=5,
     )
@@ -1049,7 +1069,7 @@ def test_planned_underground_endpoints_reserve_auto_pair_clearance():
         ),
     )
 
-    assert _rail_underground_occupancy(first) & _rail_underground_occupancy(
+    assert rail_underground_occupancy(first) & rail_underground_occupancy(
         second
     )
 

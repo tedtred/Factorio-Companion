@@ -1,10 +1,7 @@
 {
-  "large_modules": {
-    "factorio_companion/rail_planner.py": "1.x rail capability awaiting extraction"
-  },
+  "large_modules": {},
   "large_functions": {
-    "factorio_companion/adapters/mission_coordinator.py": "behavior-preserving mission coordination transactions",
-    "factorio_companion/rail_planner.py": "1.x rail compiler decomposition debt"
+    "factorio_companion/adapters/mission_coordinator.py": "behavior-preserving mission coordination transactions"
   },
   "large_lua_modules": {}
 }

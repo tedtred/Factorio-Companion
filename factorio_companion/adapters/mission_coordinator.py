@@ -5,6 +5,39 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
+from factorio_companion.contracts.models.enums import (
+    FactoryArchitecture,
+    MissionStatus,
+)
+from factorio_companion.contracts.models.factory import (
+    ArchitectureQuote,
+    CatalogProfile,
+    ModuleTemplate,
+)
+from factorio_companion.contracts.models.mission import (
+    MissionStage,
+    MissionState,
+)
+from factorio_companion.contracts.models.planning import (
+    PlanRevision,
+)
+from factorio_companion.contracts.models.technology import (
+    CapabilitySnapshot,
+    ResearchPlan,
+    TechnologySpec,
+)
+from factorio_companion.contracts.models.topology import (
+    PlanSketch,
+    StrategyCandidate,
+    TopologyBlock,
+    ValidationIssue,
+)
+from factorio_companion.contracts.models.world import (
+    FluidEndpoint,
+    InputEndpoint,
+    Observation,
+)
+
 from ..blueprint_ir import BlueprintIRError, PlanBlueprintCompiler
 from ..capabilities.advanced_oil import AdvancedOilComponentsCapabilityPlanner
 from ..capabilities.fish import FishGatheringCapabilityPlanner
@@ -35,38 +68,6 @@ from ..contracts.errors import (
     MissionStrategyRequired,
     TopologyValidationError,
 )
-from factorio_companion.contracts.models.enums import (
-    FactoryArchitecture,
-    MissionStatus,
-)
-from factorio_companion.contracts.models.world import (
-    FluidEndpoint,
-    InputEndpoint,
-    Observation,
-)
-from factorio_companion.contracts.models.technology import (
-    CapabilitySnapshot,
-    ResearchPlan,
-    TechnologySpec,
-)
-from factorio_companion.contracts.models.factory import (
-    ArchitectureQuote,
-    CatalogProfile,
-    ModuleTemplate,
-)
-from factorio_companion.contracts.models.mission import (
-    MissionStage,
-    MissionState,
-)
-from factorio_companion.contracts.models.topology import (
-    PlanSketch,
-    StrategyCandidate,
-    TopologyBlock,
-    ValidationIssue,
-)
-from factorio_companion.contracts.models.planning import (
-    PlanRevision,
-)
 from ..factory_architecture import FactoryArchitecturePlanner, default_module_templates
 from ..generic_production import GenericProductionCompiler
 from ..legacy_catalog import LegacyCatalog
@@ -78,8 +79,8 @@ from ..models import BridgeEvent, Position, WorldSnapshot
 from ..planning.catalog import PrototypeCatalog
 from ..planning.kernel import ProceduralPlanner
 from ..planning.types import MissingInputError
+from ..rail.planner import RailOutpostCapabilityPlanner
 from ..rail_network import RailNetworkPlanner, RailServiceRequest
-from ..rail_planner import RailOutpostCapabilityPlanner
 from ..reasoners import ReasonerDecision
 from ..state_store import CompanionStateStore
 
