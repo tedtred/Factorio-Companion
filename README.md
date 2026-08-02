@@ -172,6 +172,7 @@ Run the pinned, deterministic 60 SPM acceptance workflow:
 python scripts/run_headless_60spm.py --science red --timeout 600
 python scripts/run_headless_60spm.py --science logistic --timeout 600
 python scripts/run_headless_generic_production.py --timeout 1200
+python scripts/run_headless_advanced_oil.py --timeout 900
 python scripts/run_headless_rail_outpost.py --technology unlocked --skip-restarts --timeout 900
 python scripts/run_headless_legacy_campaign.py --stage-only --architecture hybrid-rail --speed 64
 python scripts/run_headless_fresh_campaign.py --seed 424242 --speed 64

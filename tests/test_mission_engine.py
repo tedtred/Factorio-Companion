@@ -37,6 +37,7 @@ from factorio_companion.capabilities.water_assembly import WaterFedAssemblyCapab
 from factorio_companion.capabilities.site_support import (
     bind_explicit_power_connections,
     bounded_outside_corridor_path,
+    mission_zone_boundary_tiles,
     planned_natural_clearances,
     resource_patch_blockers,
     site_transport_discharge_tiles,
@@ -568,6 +569,27 @@ class MissionEngineTests(unittest.TestCase):
         self.assertTrue(path)
         self.assertEqual(path[1], Position(1, 0))
         self.assertEqual(path[-1], Position(10, 10))
+
+    def test_mission_zone_boundary_is_closed_outside_the_grant(self):
+        boundary = mission_zone_boundary_tiles(
+            {
+                "left_top_x": -2,
+                "left_top_y": -1,
+                "right_bottom_x": 3,
+                "right_bottom_y": 2,
+            }
+        )
+
+        self.assertEqual(
+            boundary,
+            {
+                *((x, -2) for x in range(-3, 4)),
+                *((x, 2) for x in range(-3, 4)),
+                *((-3, y) for y in range(-1, 2)),
+                *((3, y) for y in range(-1, 2)),
+            },
+        )
+        self.assertNotIn((0, 0), boundary)
 
     def test_power_actions_bind_sparse_approved_copper_parents(self):
         catalog = PrototypeCatalog.from_dict(

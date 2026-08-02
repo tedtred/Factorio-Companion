@@ -20,7 +20,13 @@ from factorio_companion.capabilities.site_support import (
     fanout_clearance as _fanout_clearance,
 )
 from factorio_companion.capabilities.site_support import (
+    mission_zone_boundary_tiles as _mission_zone_boundary_tiles,
+)
+from factorio_companion.capabilities.site_support import (
     position_tile as _position_tile,
+)
+from factorio_companion.capabilities.site_support import (
+    position_in_zone as _position_in_zone,
 )
 from factorio_companion.capabilities.site_support import (
     preview_area as _preview_area,
@@ -125,6 +131,7 @@ class AdvancedOilComponentsCapabilityPlanner:
             "pipe",
             "pipe-to-ground",
             "transport-belt",
+            "underground-belt",
             assembler.name if assembler is not None else "",
         ):
             if entity and entity not in capabilities.entities:
@@ -142,16 +149,33 @@ class AdvancedOilComponentsCapabilityPlanner:
         if not select_pole_name(capabilities):
             reasons.append("no currently placeable electric pole is available")
         context = self.snapshot.site_context or {}
-        if not context.get("power_poles"):
-            reasons.append("advanced oil has no existing power anchor")
-        if not context.get("offshore_pump_placements"):
-            reasons.append("bounded survey has no offshore-pump placement")
-        crude_samples = context.get("resource_samples_by_name", {}).get(
-            "crude-oil",
-            [],
-        )
+        zone = self._approved_zone()
+        power_poles = [
+            value
+            for value in context.get("power_poles", [])
+            if _position_in_zone(Position.from_dict(value.get("position")), zone)
+        ]
+        if not power_poles:
+            reasons.append("advanced oil has no in-zone power anchor")
+        offshore_placements = [
+            value
+            for value in context.get("offshore_pump_placements", [])
+            if _position_in_zone(Position.from_dict(value.get("position")), zone)
+        ]
+        if not offshore_placements:
+            reasons.append("bounded mission zone has no offshore-pump placement")
+        crude_samples = [
+            value
+            for value in context.get("resource_samples_by_name", {}).get(
+                "crude-oil",
+                [],
+            )
+            if _position_in_zone(Position.from_dict(value.get("position")), zone)
+        ]
         if len(crude_samples) < 2:
-            reasons.append("advanced oil requires two surveyed crude-oil wells")
+            reasons.append(
+                "advanced oil requires two surveyed in-zone crude-oil wells"
+            )
         engine_rate = self._requested_outputs().get(
             "electric-engine-unit",
             12.0,
@@ -263,6 +287,7 @@ class AdvancedOilComponentsCapabilityPlanner:
             item_requirements,
         )
         context = self.snapshot.site_context or {}
+        zone = self._approved_zone()
         chest_name = select_chest_name(capabilities)
         pole_name = select_pole_name(capabilities)
         inserter_name = (
@@ -307,6 +332,7 @@ class AdvancedOilComponentsCapabilityPlanner:
                 "crude-oil",
                 [],
             )
+            if _position_in_zone(Position.from_dict(value.get("position")), zone)
         ]
         resource_tiles = {_position_tile(position) for position in crude_points}
         water_tiles = _site_water_tiles(context)
@@ -325,6 +351,10 @@ class AdvancedOilComponentsCapabilityPlanner:
             *(
                 Position.from_dict(value.get("position"))
                 for value in context.get("offshore_pump_placements", [])
+                if _position_in_zone(
+                    Position.from_dict(value.get("position")),
+                    zone,
+                )
             ),
         ]
         preferred = Position(
@@ -343,6 +373,7 @@ class AdvancedOilComponentsCapabilityPlanner:
         occupied: set[tuple[int, int]] = set()
         belt_tiles: set[tuple[int, int]] = set()
         entity_at: dict[tuple[int, int], tuple[str, str]] = {}
+        underground_types: dict[tuple[int, int], str] = {}
         output_contracts: list[dict[str, Any]] = []
 
         def add_build(
@@ -354,6 +385,7 @@ class AdvancedOilComponentsCapabilityPlanner:
             *,
             recipe: str = "",
             depends_on: tuple[str, ...] = (),
+            belt_to_ground_type: str = "",
         ) -> str:
             normalized = Position(
                 math.floor(position.x) + 0.5,
@@ -365,6 +397,15 @@ class AdvancedOilComponentsCapabilityPlanner:
                 if existing[0] != entity:
                     raise MissionStrategyRequired(
                         f"advanced-oil collision at {tile[0]},{tile[1]}"
+                    )
+                if (
+                    entity == "underground-belt"
+                    and underground_types.get(tile, belt_to_ground_type)
+                    != belt_to_ground_type
+                ):
+                    raise MissionStrategyRequired(
+                        "advanced-oil layout tried to reuse an underground "
+                        f"belt with another endpoint type at {tile[0]},{tile[1]}"
                     )
                 return existing[1]
             if tile in blocked_world or tile in occupied:
@@ -385,6 +426,8 @@ class AdvancedOilComponentsCapabilityPlanner:
             }
             if recipe:
                 payload["recipe"] = recipe
+            if belt_to_ground_type:
+                payload["belt_to_ground_type"] = belt_to_ground_type
             actions.append(
                 PlanAction(
                     action_id,
@@ -409,12 +452,19 @@ class AdvancedOilComponentsCapabilityPlanner:
                     "direction": int(direction),
                     "role": role,
                     "block_id": block_id,
+                    **(
+                        {"belt_to_ground_type": belt_to_ground_type}
+                        if belt_to_ground_type
+                        else {}
+                    ),
                 }
             )
             required[item] += 1
             entity_at[tile] = (entity, action_id)
-            if entity == "transport-belt":
+            if entity in {"transport-belt", "underground-belt"}:
                 belt_tiles.add(tile)
+                if belt_to_ground_type:
+                    underground_types[tile] = belt_to_ground_type
             else:
                 occupied.add(tile)
             return action_id
@@ -614,6 +664,27 @@ class AdvancedOilComponentsCapabilityPlanner:
                 }
             )
 
+        engine_fluid_ports: list[
+            tuple[Position, int, tuple[Position, ...]]
+        ] = []
+        for position, _ in engine_positions:
+            port, port_direction = self.infrastructure.recipe_fluid_connection(
+                engine_machine,
+                engine_recipe,
+                "lubricant",
+                position,
+                production_type="input",
+                prefer="east",
+                direction=Direction.EAST,
+            )
+            engine_fluid_ports.append(
+                (
+                    port,
+                    port_direction,
+                    _fanout_clearance(port, port_direction, -3),
+                )
+            )
+
         for index, (block_id, position, chest_action) in enumerate(
             solid_output_actions,
             start=1,
@@ -664,16 +735,37 @@ class AdvancedOilComponentsCapabilityPlanner:
             belt_y = math.floor(engine_positions[0][0].y) - (3 + item_index)
             local_actions: dict[int, str] = {}
             solid_targets[item] = []
+            crossing_x = {
+                tile_x
+                for port, _, clearance in engine_fluid_ports
+                for fluid_position in (port, *clearance)
+                for tile_x, tile_y in (_position_tile(fluid_position),)
+                if tile_y == belt_y
+                and first_x - 11 <= tile_x <= last_x + 2
+            }
+            tunnel_type_by_x = {
+                **{tile_x - 1: "input" for tile_x in crossing_x},
+                **{tile_x + 1: "output" for tile_x in crossing_x},
+            }
             for x in range(first_x - 12, last_x + 4):
+                if x in crossing_x:
+                    continue
                 belt_position = Position(x + 0.5, belt_y + 0.5)
+                belt_to_ground_type = tunnel_type_by_x.get(x, "")
                 local_actions[x] = add_build(
-                    "transport-belt",
+                    (
+                        "underground-belt"
+                        if belt_to_ground_type
+                        else "transport-belt"
+                    ),
                     belt_position,
                     Direction.EAST,
                     f"input:{item}",
                     f"electric-engine-input-{item}",
+                    belt_to_ground_type=belt_to_ground_type,
                 )
-                solid_targets[item].append(belt_position)
+                if not belt_to_ground_type:
+                    solid_targets[item].append(belt_position)
             for position, machine_action in engine_positions:
                 offset = -1 if item_index == 0 else 1
                 x = math.floor(position.x) + offset
@@ -736,7 +828,14 @@ class AdvancedOilComponentsCapabilityPlanner:
             )
 
         offshore_placement = min(
-            context.get("offshore_pump_placements", []),
+            (
+                value
+                for value in context.get("offshore_pump_placements", [])
+                if _position_in_zone(
+                    Position.from_dict(value.get("position")),
+                    zone,
+                )
+            ),
             key=offshore_score,
         )
         offshore_position = Position.from_dict(offshore_placement.get("position"))
@@ -830,21 +929,13 @@ class AdvancedOilComponentsCapabilityPlanner:
         lubricant_source, lubricant_direction = process_ports[
             ("lubricant", "lubricant")
         ]
-        engine_fluid_ports: list[tuple[Position, int]] = []
-        for index, (position, machine_action) in enumerate(
-            engine_positions,
+        for index, (
+            (_, machine_action),
+            (target, target_direction, target_clearance),
+        ) in enumerate(
+            zip(engine_positions, engine_fluid_ports, strict=True),
             start=1,
         ):
-            target, target_direction = self.infrastructure.recipe_fluid_connection(
-                engine_machine,
-                engine_recipe,
-                "lubricant",
-                position,
-                production_type="input",
-                prefer="east",
-                direction=Direction.EAST,
-            )
-            engine_fluid_ports.append((target, target_direction))
             fluid_requests.append(
                 FluidRouteRequest(
                     id=f"lubricant-engine-{index:02d}",
@@ -858,11 +949,7 @@ class AdvancedOilComponentsCapabilityPlanner:
                         lubricant_source,
                         lubricant_direction,
                     ),
-                    target_clearance=_fanout_clearance(
-                        target,
-                        target_direction,
-                        -3,
-                    ),
+                    target_clearance=target_clearance,
                 )
             )
 
@@ -930,6 +1017,7 @@ class AdvancedOilComponentsCapabilityPlanner:
             tuple[int, tuple[str, ...], list[PlanAction], dict[str, tuple[str, ...]]]
         ] = []
         pipe_errors: list[str] = []
+        zone_boundary = _mission_zone_boundary_tiles(zone)
         for priority in priorities:
             try:
                 pipe_actions, route_action_ids = compile_fluid_pipe_routes(
@@ -939,12 +1027,14 @@ class AdvancedOilComponentsCapabilityPlanner:
                         | occupied
                         | belt_tiles
                         | (water_tiles - water_escape)
+                        | zone_boundary
                     ),
                     underground_crossing_tiles=belt_tiles,
                     owner_player=self.mission.spec.owner_player,
                     idempotency_prefix=(f"{self.mission.spec.id}:{self.stage.id}"),
                     action_id_prefix="advanced-pipe",
                     fluid_priority=priority,
+                    compact_straight_runs=True,
                 )
                 pipe_candidates.append(
                     (
@@ -1030,6 +1120,10 @@ class AdvancedOilComponentsCapabilityPlanner:
             (
                 Position.from_dict(value.get("position"))
                 for value in context.get("power_poles", [])
+                if _position_in_zone(
+                    Position.from_dict(value.get("position")),
+                    zone,
+                )
             ),
             key=lambda value: (
                 min(_distance_squared(value, target) for target, _ in power_targets),
@@ -1046,6 +1140,22 @@ class AdvancedOilComponentsCapabilityPlanner:
             belt_tiles,
             add_build,
         )
+
+        outside = [
+            action
+            for action in actions
+            if action.payload.get("position")
+            and not _position_in_zone(
+                Position.from_dict(action.payload["position"]),
+                zone,
+            )
+        ]
+        if outside:
+            position = Position.from_dict(outside[0].payload["position"])
+            raise MissionStrategyRequired(
+                "advanced-oil geometry leaves the approved zone at "
+                f"{position.x:g},{position.y:g} ({outside[0].id})"
+            )
 
         outputs = requested_outputs
         targets = tuple(
@@ -1138,6 +1248,14 @@ class AdvancedOilComponentsCapabilityPlanner:
         )
         self._compiled[sketch.id] = plan
         return plan
+
+    def _approved_zone(self) -> dict[str, Any]:
+        for zone in self.mission.envelope.expansion_zones:
+            if str(zone.get("surface", "")) == "nauvis":
+                return dict(zone.get("area") or zone)
+        raise MissionStrategyRequired(
+            "advanced oil requires an approved Nauvis expansion zone"
+        )
 
     def _requested_outputs(self) -> dict[str, float]:
         configured = self.stage.verification.get("output_rates") or {

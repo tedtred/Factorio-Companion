@@ -1047,6 +1047,28 @@ def position_in_zone(position: Position, zone: dict[str, Any]) -> bool:
         return False
 
 
+def mission_zone_boundary_tiles(
+    zone: dict[str, Any],
+) -> set[tuple[int, int]]:
+    """Return a closed routing barrier immediately outside an approved zone."""
+    bounds = dict(zone.get("area") or zone)
+    try:
+        left = math.floor(float(bounds["left_top_x"])) - 1
+        top = math.floor(float(bounds["left_top_y"])) - 1
+        right = math.ceil(float(bounds["right_bottom_x"]))
+        bottom = math.ceil(float(bounds["right_bottom_y"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("mission zone has invalid bounds") from exc
+    if right <= left + 1 or bottom <= top + 1:
+        raise ValueError("mission zone has non-positive area")
+    return {
+        *((x, top) for x in range(left, right + 1)),
+        *((x, bottom) for x in range(left, right + 1)),
+        *((left, y) for y in range(top + 1, bottom)),
+        *((right, y) for y in range(top + 1, bottom)),
+    }
+
+
 def wire_chain_points(
     source: Position,
     destination: Position,

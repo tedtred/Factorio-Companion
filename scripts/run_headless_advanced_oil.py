@@ -28,6 +28,7 @@ from scripts.run_headless_fluid import mutate
 
 RESEARCH = (
     "steam-power",
+    "logistics",
     "automation-2",
     "fluid-handling",
     "oil-gathering",
@@ -150,6 +151,7 @@ def make_plan(bridge: FactorioBridge):
             "pipe-to-ground": 800,
             "assembling-machine-2": 100,
             "transport-belt": 3_000,
+            "underground-belt": 500,
             "inserter": 500,
             "fast-inserter": 500,
             "long-handed-inserter": 300,
@@ -204,6 +206,7 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=900)
     parser.add_argument("--keep-container", action="store_true")
     parser.add_argument("--skip-restarts", action="store_true")
+    parser.add_argument("--validate-only", action="store_true")
     args = parser.parse_args()
 
     scenario = HeadlessScenario(
@@ -212,11 +215,14 @@ def main() -> int:
         ROOT / "artifacts" / "headless-advanced-oil",
         args.keep_container,
     )
+    stage = "startup"
     try:
+        stage = "prepare"
         scenario.prepare()
         scenario.start(scenario.create_save())
         prepare_world(scenario)
         bridge = scenario.bridge()
+        stage = "compile"
         plan, mission = make_plan(bridge)
         (scenario.artifact_dir / "plan.json").write_text(
             json.dumps(plan.to_dict(), indent=2, sort_keys=True),
@@ -236,6 +242,10 @@ def main() -> int:
             f"{dict(sorted(counts.items()))}",
             flush=True,
         )
+        if args.validate_only:
+            scenario.assert_clean_logs()
+            return 0
+        stage = "stage"
         bridge.stage_mission(mission)
         approval = scenario.remote(
             "factorio_companion_test_helper",
@@ -246,12 +256,14 @@ def main() -> int:
             raise AssertionError(f"synthetic mission approval failed: {approval}")
         bridge.stage_plan(plan)
         task_id = execution_id_for_plan(plan.to_dict())
+        stage = "execute"
         bridge, restarts = drive(
             scenario,
             task_id,
             args.timeout,
             exercise_restarts=not args.skip_restarts,
         )
+        stage = "verify"
         result = assert_acceptance(
             scenario,
             bridge,
@@ -269,6 +281,16 @@ def main() -> int:
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     except (AssertionError, BridgeError, RuntimeError, TimeoutError) as exc:
+        scenario.capture_failure(
+            exc,
+            stage=stage,
+            command=(
+                "python scripts/run_headless_advanced_oil.py "
+                f"--timeout {args.timeout:g}"
+                + (" --skip-restarts" if args.skip_restarts else "")
+                + (" --validate-only" if args.validate_only else "")
+            ),
+        )
         print(f"headless advanced-oil scenario failed: {exc}", file=sys.stderr)
         return 1
     finally:

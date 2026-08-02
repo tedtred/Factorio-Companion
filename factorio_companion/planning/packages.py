@@ -170,6 +170,25 @@ def make_work_packages(
         group_ids = {action.id for action in group}
         completed_ids: set[str] = set()
         cursor = origin
+        preferred_external_dependencies: tuple[str, ...] = ()
+        preferred_cohesion_key = ""
+
+        def external_dependencies(action: PlanAction) -> tuple[str, ...]:
+            return tuple(
+                sorted(
+                    dependency
+                    for dependency in action.depends_on
+                    if dependency not in group_ids
+                )
+            )
+
+        def cohesion_key(action: PlanAction) -> str:
+            return str(
+                action.payload.get("flow_id")
+                or action.payload.get("block_id")
+                or ""
+            )
+
         while remaining:
             ready = [
                 action
@@ -185,6 +204,10 @@ def make_work_packages(
                 )
             ready.sort(
                 key=lambda action: (
+                    external_dependencies(action)
+                    != preferred_external_dependencies,
+                    bool(preferred_cohesion_key)
+                    and cohesion_key(action) != preferred_cohesion_key,
                     dependency_depths[action.id],
                     sum(
                         dependency not in group_ids for dependency in action.depends_on
@@ -202,6 +225,8 @@ def make_work_packages(
             ordered.append(action)
             completed_ids.add(action.id)
             cursor = Position.from_dict(action.payload["position"])
+            preferred_external_dependencies = external_dependencies(action)
+            preferred_cohesion_key = cohesion_key(action)
         manifest: Counter[str] = Counter()
         for action in ordered:
             if action.type == "build":

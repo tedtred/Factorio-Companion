@@ -103,3 +103,13 @@ save reload recovery passed, accounting was exact, and no duplicates were
 created. The measured outputs were `179.88` plastic bars/min and `59.96`
 sulfur/min. Evidence is in
 `artifacts/headless-fluid-chemistry/result.json`.
+
+Advanced oil components were certified with `1,054` typed actions and two
+physical workers contributing `526` and `528` commits. The execution survived
+both service restart and save reload, retained exact material accounting and
+matching hashes, and created zero duplicates. It measured `13.49` electric
+engine units/min and `86.94` solid fuel/min. Port-aware belt tunnels and compact
+underground pipe runs reduced the fluid package from `533` surface pipes and
+`314` supply batches in the diagnosed failure to `362` surface pipes, `44`
+pipe-to-ground entities, and `5` supply batches. Evidence is in
+`artifacts/headless-advanced-oil/result.json`.

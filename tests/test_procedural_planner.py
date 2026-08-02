@@ -1444,6 +1444,102 @@ class ProceduralPlannerTests(unittest.TestCase):
             (("downstream-0",), ("downstream-1",)),
         )
 
+    def test_ready_flow_cohorts_do_not_thrash_between_external_gates(self):
+        actions = [
+            *(
+                PlanAction(
+                    f"upstream-{index}",
+                    "build",
+                    "Build upstream entity.",
+                    {
+                        "entity": "steel-chest",
+                        "item": "steel-chest",
+                        "position": {"x": index, "y": 0},
+                        "block_id": "upstream",
+                    },
+                )
+                for index in range(2)
+            ),
+            PlanAction(
+                "flow-a-0",
+                "build",
+                "Build first A segment.",
+                {
+                    "entity": "pipe",
+                    "item": "pipe",
+                    "position": {"x": 20, "y": 0},
+                    "block_id": "downstream",
+                    "flow_id": "flow-a",
+                },
+                depends_on=("upstream-0",),
+            ),
+            PlanAction(
+                "flow-a-1",
+                "build",
+                "Build second A segment.",
+                {
+                    "entity": "pipe",
+                    "item": "pipe",
+                    "position": {"x": 21, "y": 0},
+                    "block_id": "downstream",
+                    "flow_id": "flow-a",
+                },
+                depends_on=("flow-a-0", "upstream-0"),
+            ),
+            PlanAction(
+                "flow-b-0",
+                "build",
+                "Build first B segment.",
+                {
+                    "entity": "pipe",
+                    "item": "pipe",
+                    "position": {"x": 20, "y": 2},
+                    "block_id": "downstream",
+                    "flow_id": "flow-b",
+                },
+                depends_on=("upstream-1",),
+            ),
+            PlanAction(
+                "flow-b-1",
+                "build",
+                "Build second B segment.",
+                {
+                    "entity": "pipe",
+                    "item": "pipe",
+                    "position": {"x": 21, "y": 2},
+                    "block_id": "downstream",
+                    "flow_id": "flow-b",
+                },
+                depends_on=("flow-b-0", "upstream-1"),
+            ),
+        ]
+        packages = _make_work_packages(
+            actions,
+            PrototypeCatalog.from_dict(
+                {
+                    "items": [
+                        {"name": "steel-chest", "stack_size": 50},
+                        {"name": "pipe", "stack_size": 100},
+                    ]
+                }
+            ),
+            Position(0, 0),
+            2,
+        )
+        downstream = next(
+            package
+            for package in packages
+            if "flow-a-0" in package.action_ids
+        )
+
+        self.assertEqual(
+            downstream.supply_batches,
+            (
+                ("flow-a-0", "flow-a-1"),
+                ("flow-b-0", "flow-b-1"),
+            ),
+        )
+
     def test_cross_package_dependency_chain_has_deadlock_free_order(self):
         def build(
             action_id: str,
