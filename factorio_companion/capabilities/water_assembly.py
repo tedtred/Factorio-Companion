@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from dataclasses import dataclass, field
 from typing import Any
 
 from factorio_companion.capabilities.production_infrastructure import (
@@ -38,26 +39,26 @@ from factorio_companion.contracts.errors import MissionStrategyRequired
 from factorio_companion.contracts.models.enums import (
     RiskLevel,
 )
-from factorio_companion.contracts.models.world import (
-    GoalSpec,
-    RiskAssessment,
-)
-from factorio_companion.contracts.models.technology import (
-    CapabilitySnapshot,
-)
 from factorio_companion.contracts.models.mission import (
     MissionStage,
     MissionState,
-)
-from factorio_companion.contracts.models.topology import (
-    PlanSketch,
-    StrategyCandidate,
 )
 from factorio_companion.contracts.models.planning import (
     PlanAction,
     PlanRevision,
     VerificationSpec,
     VerificationTarget,
+)
+from factorio_companion.contracts.models.technology import (
+    CapabilitySnapshot,
+)
+from factorio_companion.contracts.models.topology import (
+    PlanSketch,
+    StrategyCandidate,
+)
+from factorio_companion.contracts.models.world import (
+    GoalSpec,
+    RiskAssessment,
 )
 from factorio_companion.geometry.fluid_routing import (
     FluidRouteRequest,
@@ -342,204 +343,26 @@ class WaterFedAssemblyCapabilityPlanner:
             height=56,
             preferred=preferred,
         )
-        actions: list[PlanAction] = []
-        previews: list[dict[str, Any]] = []
-        required: Counter[str] = Counter()
-        occupied: set[tuple[int, int]] = set()
-        belt_tiles: set[tuple[int, int]] = set()
-        entity_at: dict[tuple[int, int], tuple[str, str]] = {}
-        output_contracts: list[dict[str, Any]] = []
-
-        def add_build(
-            entity: str,
-            position: Position,
-            direction: int,
-            role: str,
-            block_id: str,
-            *,
-            recipe: str = "",
-            depends_on: tuple[str, ...] = (),
-        ) -> str:
-            normalized = Position(
-                math.floor(position.x) + 0.5,
-                math.floor(position.y) + 0.5,
-            )
-            tile = _position_tile(normalized)
-            existing = entity_at.get(tile)
-            if existing is not None:
-                if existing[0] != entity:
-                    raise MissionStrategyRequired(
-                        f"water-fed assembly collision at {tile[0]},{tile[1]}"
-                    )
-                return existing[1]
-            if tile in blocked_world or tile in occupied:
-                raise MissionStrategyRequired(
-                    f"existing structure blocks water-fed assembly at "
-                    f"{tile[0]},{tile[1]}"
-                )
-            action_id = f"build-{len(actions):04d}-{entity}"
-            entity_spec = self.catalog.entities.get(entity)
-            item = entity_spec.item if entity_spec is not None else entity
-            payload: dict[str, Any] = {
-                "entity": entity,
-                "item": item,
-                "position": normalized.to_dict(),
-                "direction": int(direction),
-                "owner_player": self.mission.spec.owner_player,
-                "block_id": block_id,
-                "role": role,
-            }
-            if recipe:
-                payload["recipe"] = recipe
-            actions.append(
-                PlanAction(
-                    action_id,
-                    "build",
-                    f"Build {entity} for {role}.",
-                    payload,
-                    preconditions=(
-                        "approved_revision",
-                        "reserved_area",
-                        "reserved_item",
-                    ),
-                    depends_on=depends_on,
-                    idempotency_key=(
-                        f"{self.mission.spec.id}:{self.stage.id}:{action_id}"
-                    ),
-                )
-            )
-            previews.append(
-                {
-                    "name": entity,
-                    "position": normalized.to_dict(),
-                    "direction": int(direction),
-                    "role": role,
-                    "block_id": block_id,
-                }
-            )
-            required[item] += 1
-            entity_at[tile] = (entity, action_id)
-            if entity == "transport-belt":
-                belt_tiles.add(tile)
-            else:
-                occupied.add(tile)
-            return action_id
-
-        def reserve_machine(position: Position) -> None:
-            tile_x, tile_y = _position_tile(position)
-            occupied.update(
-                (x, y)
-                for x in range(tile_x - 1, tile_x + 2)
-                for y in range(tile_y - 1, tile_y + 2)
-            )
-
-        machine_positions: list[tuple[str, Position, str]] = []
-        output_index = 0
-        for output_item, recipe in sizing["recipes"].items():
-            per_machine_rate = (
-                sizing["outputs"][output_item] / sizing["machine_counts"][output_item]
-            )
-            for index in range(sizing["machine_counts"][output_item]):
-                position = anchor.offset(16 + output_index * 8, 0)
-                output_index += 1
-                block_id = f"water-{output_item}-{index + 1:02d}"
-                machine_action = add_build(
-                    sizing["machine"].name,
-                    position,
-                    Direction.EAST,
-                    f"recipe:{recipe.name}",
-                    block_id,
-                    recipe=recipe.name,
-                )
-                reserve_machine(position)
-                machine_positions.append((output_item, position, machine_action))
-                output_inserter = add_build(
-                    inserter_name,
-                    position.offset(0, 2),
-                    Direction.NORTH,
-                    f"output:{output_item}",
-                    block_id,
-                    depends_on=(machine_action,),
-                )
-                chest_position = position.offset(0, 3)
-                chest_action = add_build(
-                    chest_name,
-                    chest_position,
-                    Direction.NORTH,
-                    f"buffer:{output_item}",
-                    block_id,
-                    depends_on=(output_inserter,),
-                )
-                endpoint_id = (
-                    f"fc-mission-input-{self.mission.spec.id}-"
-                    f"{self.stage.id}-{output_item}-{index + 1:02d}"
-                )
-                register_id = f"register-{output_item}-{index + 1:02d}"
-                actions.append(
-                    PlanAction(
-                        register_id,
-                        "register_input",
-                        f"Register {output_item} production output.",
-                        {
-                            "endpoint_id": endpoint_id,
-                            "entity": chest_name,
-                            "item": output_item,
-                            "rate_per_minute": per_machine_rate,
-                            "position": chest_position.to_dict(),
-                            "owner_player": self.mission.spec.owner_player,
-                            "block_id": block_id,
-                        },
-                        depends_on=(chest_action,),
-                        idempotency_key=(
-                            f"{self.mission.spec.id}:{self.stage.id}:{register_id}"
-                        ),
-                    )
-                )
-                output_contracts.append(
-                    {
-                        "endpoint_id": endpoint_id,
-                        "item": output_item,
-                        "rate_per_minute": per_machine_rate,
-                        "position": chest_position.to_dict(),
-                    }
-                )
-
-        solid_targets: dict[str, list[Position]] = {
-            item: [] for item in sizing["item_inputs"]
-        }
-        for item_index, item in enumerate(sorted(sizing["item_inputs"])):
-            centers = [position for _, position, _ in machine_positions]
-            belt_y = math.floor(centers[0].y) - (3 + item_index)
-            minimum_x = min(math.floor(value.x) for value in centers) - 12
-            maximum_x = max(math.floor(value.x) for value in centers) + 3
-            local_actions: dict[int, str] = {}
-            for x in range(minimum_x, maximum_x + 1):
-                belt_position = Position(x + 0.5, belt_y + 0.5)
-                local_actions[x] = add_build(
-                    "transport-belt",
-                    belt_position,
-                    Direction.EAST,
-                    f"input:{item}",
-                    f"water-input-{item}",
-                )
-                solid_targets[item].append(belt_position)
-            for output_item, position, machine_action in machine_positions:
-                recipe = sizing["recipes"][output_item]
-                if not any(
-                    ingredient.type == "item" and ingredient.name == item
-                    for ingredient in recipe.ingredients
-                ):
-                    continue
-                x = math.floor(position.x) + (-1 if item_index == 0 else 1)
-                add_build(
-                    (inserter_name if item_index == 0 else "long-handed-inserter"),
-                    Position(x + 0.5, math.floor(position.y) - 1.5),
-                    Direction.NORTH,
-                    f"feed:{item}",
-                    f"water-input-{item}",
-                    depends_on=(machine_action, local_actions[x]),
-                )
-
+        workspace = WaterBuildWorkspace(
+            self.catalog,
+            self.mission.spec.owner_player,
+            self.mission.spec.id,
+            self.stage.id,
+            blocked_world,
+        )
+        actions = workspace.actions
+        previews = workspace.previews
+        required = workspace.required
+        occupied = workspace.occupied
+        belt_tiles = workspace.belt_tiles
+        add_build = workspace.add_build
+        machine_positions, output_contracts, solid_targets = emit_water_assembly_cells(
+            workspace,
+            sizing,
+            anchor,
+            chest_name,
+            inserter_name,
+        )
         machine_water_ports: dict[
             str,
             tuple[Position, int, tuple[Position, ...]],
@@ -580,187 +403,27 @@ class WaterFedAssemblyCapabilityPlanner:
             inserter_name,
         )
 
-        offshore_spec = min(
-            (
-                value
-                for value in context.get("offshore_pump_placements", [])
-                if _position_in_zone(
-                    Position.from_dict(value.get("position")),
-                    zone,
-                )
-            ),
-            key=lambda value: (
-                _distance_squared(
-                    Position.from_dict(value.get("position")),
-                    anchor,
-                ),
-                float(value.get("position", {}).get("y", 0)),
-                float(value.get("position", {}).get("x", 0)),
-                int(value.get("direction", 0)),
-            ),
-        )
-        offshore_position = Position.from_dict(offshore_spec.get("position"))
-        offshore_direction = int(offshore_spec.get("direction", Direction.NORTH))
-        offshore_action = add_build(
-            "offshore-pump",
-            offshore_position,
-            offshore_direction,
-            "water-source",
-            "water-source",
-        )
-        offshore_entity = self.catalog.entities.get("offshore-pump")
-        if offshore_entity is None:
-            raise MissionStrategyRequired(
-                "the live catalog has no offshore-pump metadata"
-            )
-        water_source, water_source_direction = (
-            self.infrastructure.entity_fluid_connection(
-                offshore_entity,
-                offshore_position,
-                offshore_direction,
-                "output",
-                "nearest",
-            )
-        )
-        fluid_requests: list[FluidRouteRequest] = []
-        for index, (output_item, _position, machine_action) in enumerate(
+        offshore_position, fluid_requests, route_action_ids = route_water_pipes(
+            workspace,
+            sizing,
             machine_positions,
-            start=1,
-        ):
-            port, _port_direction, target_clearance = machine_water_ports[
-                machine_action
-            ]
-            fluid_requests.append(
-                FluidRouteRequest(
-                    id=f"water-{output_item}-{index:02d}",
-                    fluid="water",
-                    source=water_source,
-                    target=port,
-                    source_dependency=offshore_action,
-                    target_dependency=machine_action,
-                    block_id=f"water-{output_item}-{index:02d}",
-                    source_clearance=self.infrastructure.port_clearance(
-                        water_source,
-                        water_source_direction,
-                    ),
-                    target_clearance=target_clearance,
-                )
-            )
-        water_escape = {
-            _position_tile(position)
-            for position in (
-                water_source,
-                *self.infrastructure.port_clearance(
-                    water_source,
-                    water_source_direction,
-                ),
-            )
-        }
-        try:
-            pipe_actions, route_action_ids = compile_fluid_pipe_routes(
-                fluid_requests,
-                blocked_tiles=(
-                    blocked_world
-                    | occupied
-                    | belt_tiles
-                    | (water_tiles - water_escape)
-                    | _mission_zone_boundary_tiles(zone)
-                ),
-                underground_crossing_tiles=belt_tiles,
-                owner_player=self.mission.spec.owner_player,
-                idempotency_prefix=f"{self.mission.spec.id}:{self.stage.id}",
-                action_id_prefix="water-pipe",
-                fluid_priority=("water",),
-                compact_straight_runs=True,
-            )
-        except ValueError as exc:
-            raise MissionStrategyRequired(str(exc)) from exc
-        for action in pipe_actions:
-            position = Position.from_dict(action.payload.get("position"))
-            tile = _position_tile(position)
-            if tile in entity_at:
-                existing_entity, existing_action = entity_at[tile]
-                raise MissionStrategyRequired(
-                    f"water pipe {action.id} "
-                    f"({action.payload.get('entity')}) collides with "
-                    f"{existing_entity} {existing_action} at "
-                    f"{tile[0]},{tile[1]}; ports="
-                    + ",".join(
-                        f"{request.id}:{_position_tile(request.source)}"
-                        f"->{_position_tile(request.target)}"
-                        for request in fluid_requests
-                    )
-                )
-            actions.append(action)
-            entity = str(action.payload.get("entity", "pipe"))
-            required[
-                self.catalog.entities.get(entity).item
-                if self.catalog.entities.get(entity) is not None
-                else entity
-            ] += 1
-            previews.append(
-                {
-                    "name": entity,
-                    "position": position.to_dict(),
-                    "direction": int(action.payload.get("direction", Direction.NORTH)),
-                    "role": "water-route",
-                    "block_id": str(action.payload.get("block_id", "")),
-                }
-            )
-            entity_at[tile] = (entity, action.id)
-            occupied.add(tile)
-
-        power_targets = [
-            *((position, 1.0) for _, position, _ in machine_positions),
-            (offshore_position, 0.5),
-            *(
-                (Position.from_dict(action.payload["position"]), 0.0)
-                for action in actions
-                if action.type == "build"
-                and str(action.payload.get("entity", "")).endswith("inserter")
-            ),
-        ]
-        power_anchor = min(
-            (
-                Position.from_dict(value.get("position"))
-                for value in context.get("power_poles", [])
-                if _position_in_zone(
-                    Position.from_dict(value.get("position")),
-                    zone,
-                )
-            ),
-            key=lambda value: (
-                min(_distance_squared(value, target) for target, _ in power_targets),
-                value.y,
-                value.x,
-            ),
+            machine_water_ports,
+            context,
+            zone,
+            anchor,
+            self.infrastructure,
+            water_tiles,
         )
-        self.infrastructure.add_power_network(
-            power_targets,
-            power_anchor,
+        power_anchor = connect_water_assembly_power(
+            workspace,
+            machine_positions,
+            offshore_position,
+            context,
+            zone,
             pole_name,
-            blocked_world | water_tiles,
-            occupied,
-            belt_tiles,
-            add_build,
+            self.infrastructure,
+            water_tiles,
         )
-
-        outside = [
-            action
-            for action in actions
-            if action.payload.get("position")
-            and not _position_in_zone(
-                Position.from_dict(action.payload["position"]),
-                zone,
-            )
-        ]
-        if outside:
-            position = Position.from_dict(outside[0].payload["position"])
-            raise MissionStrategyRequired(
-                "water-fed assembly geometry leaves the approved zone at "
-                f"{position.x:g},{position.y:g} ({outside[0].id})"
-            )
-
         targets = tuple(
             VerificationTarget(item, rate, rate * 0.9, "final")
             for item, rate in sorted(sizing["outputs"].items())
@@ -841,3 +504,443 @@ class WaterFedAssemblyCapabilityPlanner:
         )
         self._compiled[sketch.id] = plan
         return plan
+
+
+@dataclass
+class WaterBuildWorkspace:
+    catalog: PrototypeCatalog
+    owner_player: int
+    mission_id: str
+    stage_id: str
+    blocked_world: set[tuple[int, int]]
+    actions: list[PlanAction] = field(default_factory=list)
+    previews: list[dict[str, Any]] = field(default_factory=list)
+    required: Counter[str] = field(default_factory=Counter)
+    occupied: set[tuple[int, int]] = field(default_factory=set)
+    belt_tiles: set[tuple[int, int]] = field(default_factory=set)
+    entity_at: dict[tuple[int, int], tuple[str, str]] = field(default_factory=dict)
+
+    def add_build(
+        self,
+        entity: str,
+        position: Position,
+        direction: int,
+        role: str,
+        block_id: str,
+        *,
+        recipe: str = "",
+        depends_on: tuple[str, ...] = (),
+    ) -> str:
+        normalized = Position(
+            math.floor(position.x) + 0.5,
+            math.floor(position.y) + 0.5,
+        )
+        tile = _position_tile(normalized)
+        existing = self.entity_at.get(tile)
+        if existing is not None:
+            if existing[0] != entity:
+                raise MissionStrategyRequired(
+                    f"water-fed assembly collision at {tile[0]},{tile[1]}"
+                )
+            return existing[1]
+        if tile in self.blocked_world or tile in self.occupied:
+            raise MissionStrategyRequired(
+                f"existing structure blocks water-fed assembly at {tile[0]},{tile[1]}"
+            )
+        action_id = f"build-{len(self.actions):04d}-{entity}"
+        entity_spec = self.catalog.entities.get(entity)
+        item = entity_spec.item if entity_spec is not None else entity
+        payload: dict[str, Any] = {
+            "entity": entity,
+            "item": item,
+            "position": normalized.to_dict(),
+            "direction": int(direction),
+            "owner_player": self.owner_player,
+            "block_id": block_id,
+            "role": role,
+        }
+        if recipe:
+            payload["recipe"] = recipe
+        self.actions.append(
+            PlanAction(
+                action_id,
+                "build",
+                f"Build {entity} for {role}.",
+                payload,
+                preconditions=(
+                    "approved_revision",
+                    "reserved_area",
+                    "reserved_item",
+                ),
+                depends_on=depends_on,
+                idempotency_key=f"{self.mission_id}:{self.stage_id}:{action_id}",
+            )
+        )
+        self.previews.append(
+            {
+                "name": entity,
+                "position": normalized.to_dict(),
+                "direction": int(direction),
+                "role": role,
+                "block_id": block_id,
+            }
+        )
+        self.required[item] += 1
+        self.entity_at[tile] = (entity, action_id)
+        if entity == "transport-belt":
+            self.belt_tiles.add(tile)
+        else:
+            self.occupied.add(tile)
+        return action_id
+
+    def reserve_machine(self, position: Position) -> None:
+        tile_x, tile_y = _position_tile(position)
+        self.occupied.update(
+            (x, y)
+            for x in range(tile_x - 1, tile_x + 2)
+            for y in range(tile_y - 1, tile_y + 2)
+        )
+
+
+def emit_water_assembly_cells(
+    workspace: WaterBuildWorkspace,
+    sizing: dict[str, Any],
+    anchor: Position,
+    chest_name: str,
+    inserter_name: str,
+) -> tuple[
+    list[tuple[str, Position, str]],
+    list[dict[str, Any]],
+    dict[str, list[Position]],
+]:
+    machine_positions: list[tuple[str, Position, str]] = []
+    output_contracts: list[dict[str, Any]] = []
+    output_index = 0
+    for output_item, recipe in sizing["recipes"].items():
+        per_machine_rate = (
+            sizing["outputs"][output_item] / sizing["machine_counts"][output_item]
+        )
+        for index in range(sizing["machine_counts"][output_item]):
+            position = anchor.offset(16 + output_index * 8, 0)
+            output_index += 1
+            block_id = f"water-{output_item}-{index + 1:02d}"
+            machine_action = workspace.add_build(
+                sizing["machine"].name,
+                position,
+                Direction.EAST,
+                f"recipe:{recipe.name}",
+                block_id,
+                recipe=recipe.name,
+            )
+            workspace.reserve_machine(position)
+            machine_positions.append((output_item, position, machine_action))
+            output_inserter = workspace.add_build(
+                inserter_name,
+                position.offset(0, 2),
+                Direction.NORTH,
+                f"output:{output_item}",
+                block_id,
+                depends_on=(machine_action,),
+            )
+            chest_position = position.offset(0, 3)
+            chest_action = workspace.add_build(
+                chest_name,
+                chest_position,
+                Direction.NORTH,
+                f"buffer:{output_item}",
+                block_id,
+                depends_on=(output_inserter,),
+            )
+            endpoint_id = (
+                f"fc-mission-input-{workspace.mission_id}-"
+                f"{workspace.stage_id}-{output_item}-{index + 1:02d}"
+            )
+            register_id = f"register-{output_item}-{index + 1:02d}"
+            workspace.actions.append(
+                PlanAction(
+                    register_id,
+                    "register_input",
+                    f"Register {output_item} production output.",
+                    {
+                        "endpoint_id": endpoint_id,
+                        "entity": chest_name,
+                        "item": output_item,
+                        "rate_per_minute": per_machine_rate,
+                        "position": chest_position.to_dict(),
+                        "owner_player": workspace.owner_player,
+                        "block_id": block_id,
+                    },
+                    depends_on=(chest_action,),
+                    idempotency_key=(
+                        f"{workspace.mission_id}:{workspace.stage_id}:{register_id}"
+                    ),
+                )
+            )
+            output_contracts.append(
+                {
+                    "endpoint_id": endpoint_id,
+                    "item": output_item,
+                    "rate_per_minute": per_machine_rate,
+                    "position": chest_position.to_dict(),
+                }
+            )
+    solid_targets = emit_water_solid_lanes(
+        workspace,
+        sizing,
+        machine_positions,
+        inserter_name,
+    )
+    return machine_positions, output_contracts, solid_targets
+
+
+def emit_water_solid_lanes(
+    workspace: WaterBuildWorkspace,
+    sizing: dict[str, Any],
+    machine_positions: list[tuple[str, Position, str]],
+    inserter_name: str,
+) -> dict[str, list[Position]]:
+    targets: dict[str, list[Position]] = {item: [] for item in sizing["item_inputs"]}
+    for item_index, item in enumerate(sorted(sizing["item_inputs"])):
+        centers = [position for _, position, _ in machine_positions]
+        belt_y = math.floor(centers[0].y) - (3 + item_index)
+        minimum_x = min(math.floor(value.x) for value in centers) - 12
+        maximum_x = max(math.floor(value.x) for value in centers) + 3
+        local_actions: dict[int, str] = {}
+        for x in range(minimum_x, maximum_x + 1):
+            belt_position = Position(x + 0.5, belt_y + 0.5)
+            local_actions[x] = workspace.add_build(
+                "transport-belt",
+                belt_position,
+                Direction.EAST,
+                f"input:{item}",
+                f"water-input-{item}",
+            )
+            targets[item].append(belt_position)
+        for output_item, position, machine_action in machine_positions:
+            recipe = sizing["recipes"][output_item]
+            if not any(
+                ingredient.type == "item" and ingredient.name == item
+                for ingredient in recipe.ingredients
+            ):
+                continue
+            x = math.floor(position.x) + (-1 if item_index == 0 else 1)
+            workspace.add_build(
+                inserter_name if item_index == 0 else "long-handed-inserter",
+                Position(x + 0.5, math.floor(position.y) - 1.5),
+                Direction.NORTH,
+                f"feed:{item}",
+                f"water-input-{item}",
+                depends_on=(machine_action, local_actions[x]),
+            )
+    return targets
+
+
+def route_water_pipes(
+    workspace: WaterBuildWorkspace,
+    sizing: dict[str, Any],
+    machine_positions: list[tuple[str, Position, str]],
+    machine_water_ports: dict[
+        str,
+        tuple[Position, int, tuple[Position, ...]],
+    ],
+    context: dict[str, Any],
+    zone: dict[str, Any],
+    anchor: Position,
+    infrastructure: ProductionInfrastructure,
+    water_tiles: set[tuple[int, int]],
+) -> tuple[
+    Position,
+    list[FluidRouteRequest],
+    dict[str, tuple[str, ...]],
+]:
+    offshore_spec = min(
+        (
+            value
+            for value in context.get("offshore_pump_placements", [])
+            if _position_in_zone(
+                Position.from_dict(value.get("position")),
+                zone,
+            )
+        ),
+        key=lambda value: (
+            _distance_squared(
+                Position.from_dict(value.get("position")),
+                anchor,
+            ),
+            float(value.get("position", {}).get("y", 0)),
+            float(value.get("position", {}).get("x", 0)),
+            int(value.get("direction", 0)),
+        ),
+    )
+    offshore_position = Position.from_dict(offshore_spec.get("position"))
+    offshore_direction = int(offshore_spec.get("direction", Direction.NORTH))
+    offshore_action = workspace.add_build(
+        "offshore-pump",
+        offshore_position,
+        offshore_direction,
+        "water-source",
+        "water-source",
+    )
+    offshore_entity = workspace.catalog.entities.get("offshore-pump")
+    if offshore_entity is None:
+        raise MissionStrategyRequired("the live catalog has no offshore-pump metadata")
+    water_source, water_source_direction = infrastructure.entity_fluid_connection(
+        offshore_entity,
+        offshore_position,
+        offshore_direction,
+        "output",
+        "nearest",
+    )
+    requests: list[FluidRouteRequest] = []
+    for index, (output_item, _position, machine_action) in enumerate(
+        machine_positions,
+        start=1,
+    ):
+        port, _port_direction, target_clearance = machine_water_ports[machine_action]
+        requests.append(
+            FluidRouteRequest(
+                id=f"water-{output_item}-{index:02d}",
+                fluid="water",
+                source=water_source,
+                target=port,
+                source_dependency=offshore_action,
+                target_dependency=machine_action,
+                block_id=f"water-{output_item}-{index:02d}",
+                source_clearance=infrastructure.port_clearance(
+                    water_source,
+                    water_source_direction,
+                ),
+                target_clearance=target_clearance,
+            )
+        )
+    water_escape = {
+        _position_tile(position)
+        for position in (
+            water_source,
+            *infrastructure.port_clearance(
+                water_source,
+                water_source_direction,
+            ),
+        )
+    }
+    try:
+        pipe_actions, route_action_ids = compile_fluid_pipe_routes(
+            requests,
+            blocked_tiles=(
+                workspace.blocked_world
+                | workspace.occupied
+                | workspace.belt_tiles
+                | (water_tiles - water_escape)
+                | _mission_zone_boundary_tiles(zone)
+            ),
+            underground_crossing_tiles=workspace.belt_tiles,
+            owner_player=workspace.owner_player,
+            idempotency_prefix=(f"{workspace.mission_id}:{workspace.stage_id}"),
+            action_id_prefix="water-pipe",
+            fluid_priority=("water",),
+            compact_straight_runs=True,
+        )
+    except ValueError as exc:
+        raise MissionStrategyRequired(str(exc)) from exc
+    append_water_pipe_actions(workspace, pipe_actions, requests)
+    return offshore_position, requests, route_action_ids
+
+
+def append_water_pipe_actions(
+    workspace: WaterBuildWorkspace,
+    pipe_actions: tuple[PlanAction, ...],
+    requests: list[FluidRouteRequest],
+) -> None:
+    for action in pipe_actions:
+        position = Position.from_dict(action.payload.get("position"))
+        tile = _position_tile(position)
+        if tile in workspace.entity_at:
+            existing_entity, existing_action = workspace.entity_at[tile]
+            raise MissionStrategyRequired(
+                f"water pipe {action.id} "
+                f"({action.payload.get('entity')}) collides with "
+                f"{existing_entity} {existing_action} at "
+                f"{tile[0]},{tile[1]}; ports="
+                + ",".join(
+                    f"{request.id}:{_position_tile(request.source)}"
+                    f"->{_position_tile(request.target)}"
+                    for request in requests
+                )
+            )
+        workspace.actions.append(action)
+        entity = str(action.payload.get("entity", "pipe"))
+        entity_spec = workspace.catalog.entities.get(entity)
+        workspace.required[entity_spec.item if entity_spec is not None else entity] += 1
+        workspace.previews.append(
+            {
+                "name": entity,
+                "position": position.to_dict(),
+                "direction": int(action.payload.get("direction", Direction.NORTH)),
+                "role": "water-route",
+                "block_id": str(action.payload.get("block_id", "")),
+            }
+        )
+        workspace.entity_at[tile] = (entity, action.id)
+        workspace.occupied.add(tile)
+
+
+def connect_water_assembly_power(
+    workspace: WaterBuildWorkspace,
+    machine_positions: list[tuple[str, Position, str]],
+    offshore_position: Position,
+    context: dict[str, Any],
+    zone: dict[str, Any],
+    pole_name: str,
+    infrastructure: ProductionInfrastructure,
+    water_tiles: set[tuple[int, int]],
+) -> Position:
+    power_targets = [
+        *((position, 1.0) for _, position, _ in machine_positions),
+        (offshore_position, 0.5),
+        *(
+            (Position.from_dict(action.payload["position"]), 0.0)
+            for action in workspace.actions
+            if action.type == "build"
+            and str(action.payload.get("entity", "")).endswith("inserter")
+        ),
+    ]
+    power_anchor = min(
+        (
+            Position.from_dict(value.get("position"))
+            for value in context.get("power_poles", [])
+            if _position_in_zone(
+                Position.from_dict(value.get("position")),
+                zone,
+            )
+        ),
+        key=lambda value: (
+            min(_distance_squared(value, target) for target, _ in power_targets),
+            value.y,
+            value.x,
+        ),
+    )
+    infrastructure.add_power_network(
+        power_targets,
+        power_anchor,
+        pole_name,
+        workspace.blocked_world | water_tiles,
+        workspace.occupied,
+        workspace.belt_tiles,
+        workspace.add_build,
+    )
+    outside = [
+        action
+        for action in workspace.actions
+        if action.payload.get("position")
+        and not _position_in_zone(
+            Position.from_dict(action.payload["position"]),
+            zone,
+        )
+    ]
+    if outside:
+        position = Position.from_dict(outside[0].payload["position"])
+        raise MissionStrategyRequired(
+            "water-fed assembly geometry leaves the approved zone at "
+            f"{position.x:g},{position.y:g} ({outside[0].id})"
+        )
+    return power_anchor

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from functools import partial
 from typing import Any
 
 from factorio_companion.capabilities.site_support import (
@@ -29,25 +30,25 @@ from factorio_companion.contracts.errors import MissionStrategyRequired
 from factorio_companion.contracts.models.enums import (
     RiskLevel,
 )
-from factorio_companion.contracts.models.world import (
-    GoalSpec,
-    RiskAssessment,
-)
-from factorio_companion.contracts.models.technology import (
-    CapabilitySnapshot,
-)
 from factorio_companion.contracts.models.mission import (
     MissionStage,
     MissionState,
-)
-from factorio_companion.contracts.models.topology import (
-    PlanSketch,
-    StrategyCandidate,
 )
 from factorio_companion.contracts.models.planning import (
     PlanAction,
     PlanRevision,
     VerificationSpec,
+)
+from factorio_companion.contracts.models.technology import (
+    CapabilitySnapshot,
+)
+from factorio_companion.contracts.models.topology import (
+    PlanSketch,
+    StrategyCandidate,
+)
+from factorio_companion.contracts.models.world import (
+    GoalSpec,
+    RiskAssessment,
 )
 from factorio_companion.geometry.routing import (
     bounded_wire_path as _bounded_wire_path,
@@ -270,53 +271,16 @@ class ResearchTriggerCapabilityPlanner:
         previews: list[dict[str, Any]] = []
         required: Counter[str] = Counter()
 
-        def add_build(
-            entity: str,
-            position: Position,
-            role: str,
-            *,
-            depends_on: tuple[str, ...] = (),
-        ) -> str:
-            action_id = f"build-{len(actions):04d}-{entity}"
-            entity_spec = self.catalog.entities.get(entity)
-            item = entity_spec.item if entity_spec is not None else entity
-            payload = {
-                "entity": entity,
-                "item": item,
-                "position": position.to_dict(),
-                "direction": Direction.NORTH,
-                "owner_player": self.mission.spec.owner_player,
-                "block_id": "oil-processing-trigger",
-                "role": role,
-            }
-            actions.append(
-                PlanAction(
-                    action_id,
-                    "build",
-                    f"Build {entity} for {role}.",
-                    payload,
-                    depends_on=depends_on,
-                    preconditions=(
-                        "approved_revision",
-                        "reserved_area",
-                        "reserved_item",
-                    ),
-                    idempotency_key=(
-                        f"{self.mission.spec.id}:{self.stage.id}:{action_id}"
-                    ),
-                )
-            )
-            previews.append(
-                {
-                    "name": entity,
-                    "position": position.to_dict(),
-                    "direction": Direction.NORTH,
-                    "role": role,
-                    "block_id": "oil-processing-trigger",
-                }
-            )
-            required[item] += 1
-            return action_id
+        add_build = partial(
+            append_research_trigger_build,
+            actions,
+            previews,
+            required,
+            self.catalog,
+            self.mission.spec.owner_player,
+            self.mission.spec.id,
+            self.stage.id,
+        )
 
         previous_action = ""
         for position in pole_path[1:]:
@@ -405,3 +369,57 @@ class ResearchTriggerCapabilityPlanner:
         )
         self._compiled[sketch.id] = plan
         return plan
+
+
+def append_research_trigger_build(
+    actions: list[PlanAction],
+    previews: list[dict[str, Any]],
+    required: Counter[str],
+    catalog: PrototypeCatalog,
+    owner_player: int,
+    mission_id: str,
+    stage_id: str,
+    entity: str,
+    position: Position,
+    role: str,
+    *,
+    depends_on: tuple[str, ...] = (),
+) -> str:
+    action_id = f"build-{len(actions):04d}-{entity}"
+    entity_spec = catalog.entities.get(entity)
+    item = entity_spec.item if entity_spec is not None else entity
+    payload = {
+        "entity": entity,
+        "item": item,
+        "position": position.to_dict(),
+        "direction": Direction.NORTH,
+        "owner_player": owner_player,
+        "block_id": "oil-processing-trigger",
+        "role": role,
+    }
+    actions.append(
+        PlanAction(
+            action_id,
+            "build",
+            f"Build {entity} for {role}.",
+            payload,
+            depends_on=depends_on,
+            preconditions=(
+                "approved_revision",
+                "reserved_area",
+                "reserved_item",
+            ),
+            idempotency_key=f"{mission_id}:{stage_id}:{action_id}",
+        )
+    )
+    previews.append(
+        {
+            "name": entity,
+            "position": position.to_dict(),
+            "direction": Direction.NORTH,
+            "role": role,
+            "block_id": "oil-processing-trigger",
+        }
+    )
+    required[item] += 1
+    return action_id

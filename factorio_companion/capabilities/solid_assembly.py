@@ -25,25 +25,25 @@ from factorio_companion.capabilities.site_support import (
     site_water_tiles as _site_water_tiles,
 )
 from factorio_companion.contracts.errors import MissionStrategyRequired
-from factorio_companion.contracts.models.world import (
-    GoalSpec,
-    InputEndpoint,
-)
-from factorio_companion.contracts.models.technology import (
-    CapabilitySnapshot,
-)
 from factorio_companion.contracts.models.mission import (
     MissionStage,
     MissionState,
-)
-from factorio_companion.contracts.models.topology import (
-    PlanSketch,
-    StrategyCandidate,
 )
 from factorio_companion.contracts.models.planning import (
     PlanAction,
     PlanRevision,
     VerificationSpec,
+)
+from factorio_companion.contracts.models.technology import (
+    CapabilitySnapshot,
+)
+from factorio_companion.contracts.models.topology import (
+    PlanSketch,
+    StrategyCandidate,
+)
+from factorio_companion.contracts.models.world import (
+    GoalSpec,
+    InputEndpoint,
 )
 from factorio_companion.models import Direction, Position, WorldSnapshot
 from factorio_companion.planning.catalog import PrototypeCatalog
@@ -64,9 +64,7 @@ class SolidAssemblyCapabilityPlanner:
         catalog: PrototypeCatalog,
         planner: ProceduralPlanner,
         goal_compiler: Callable[[GoalSpec], PlanRevision] | None = None,
-        item_source_requirements: Callable[
-            [str, float, set[str]], dict[str, float]
-        ]
+        item_source_requirements: Callable[[str, float, set[str]], dict[str, float]]
         | None = None,
     ):
         self.mission = mission
@@ -574,147 +572,21 @@ class SolidAssemblyCapabilityPlanner:
         blocked_egress.update(_site_blocked_tiles(output_context))
         blocked_egress.update(_site_water_tiles(self.snapshot.site_context or {}))
         batch_production = bool(self.stage.verification.get("batch_production", False))
-        for index, chest_action in enumerate(ordered_chests, start=1):
-            endpoint_id = (
-                f"fc-mission-input-{self.mission.spec.id}-"
-                f"{self.stage.id}-{target_item}-{index:02d}"
-            )
-            action_id = f"register-{target_item}-{index:02d}"
-            position = dict(chest_action.payload["position"])
-            chest_position = Position.from_dict(position)
-            preferred_vectors: list[tuple[int, int, int]] = []
-            for dependency_id in chest_action.depends_on:
-                dependency = action_by_id.get(dependency_id)
-                if dependency is None or not dependency.payload.get("position"):
-                    continue
-                dependency_entity = self.catalog.entities.get(
-                    str(dependency.payload.get("entity", ""))
-                )
-                if dependency_entity is None or dependency_entity.type != "inserter":
-                    continue
-                dependency_position = Position.from_dict(dependency.payload["position"])
-                delta_x = round(chest_position.x - dependency_position.x)
-                delta_y = round(chest_position.y - dependency_position.y)
-                if abs(delta_x) + abs(delta_y) != 1:
-                    continue
-                preferred_vectors.append(
-                    (
-                        delta_x,
-                        delta_y,
-                        (
-                            Direction.EAST
-                            if delta_x > 0
-                            else Direction.WEST
-                            if delta_x < 0
-                            else Direction.SOUTH
-                            if delta_y > 0
-                            else Direction.NORTH
-                        ),
-                    )
-                )
-            preferred_vectors.extend(
-                (
-                    (1, 0, Direction.EAST),
-                    (0, 1, Direction.SOUTH),
-                    (-1, 0, Direction.WEST),
-                    (0, -1, Direction.NORTH),
-                )
-            )
-            egress_contract: dict[str, Any] | None = None
-            seen_vectors: set[tuple[int, int]] = set()
-            for delta_x, delta_y, direction in preferred_vectors:
-                vector = (delta_x, delta_y)
-                if vector in seen_vectors:
-                    continue
-                seen_vectors.add(vector)
-                inserter_position = chest_position.offset(delta_x, delta_y)
-                belt_position = chest_position.offset(
-                    delta_x * 2,
-                    delta_y * 2,
-                )
-                egress_tiles = {
-                    _position_tile(
-                        chest_position.offset(
-                            delta_x * distance,
-                            delta_y * distance,
-                        )
-                    )
-                    for distance in range(1, 7)
-                }
-                if egress_tiles & (blocked_egress | reserved_egress):
-                    continue
-                reserved_egress.update(egress_tiles)
-                egress_contract = {
-                    "egress_direction": direction,
-                    "egress_inserter_position": inserter_position.to_dict(),
-                    "egress_belt_position": belt_position.to_dict(),
-                }
-                break
-            if egress_contract is None and not batch_production:
-                raise MissionStrategyRequired(
-                    f"the {target_item} output buffer at "
-                    f"{chest_position.x},{chest_position.y} has no reserved "
-                    "extraction corridor"
-                )
-            supply_dependency = chest_action.id
-            if not batch_production:
-                actions.append(
-                    PlanAction(
-                        action_id,
-                        "register_input",
-                        f"Register {target_item} production output.",
-                        {
-                            "endpoint_id": endpoint_id,
-                            "entity": str(chest_action.payload["entity"]),
-                            "item": target_item,
-                            "rate_per_minute": per_chest_rate,
-                            "position": position,
-                            "owner_player": self.mission.spec.owner_player,
-                            "block_id": str(chest_action.payload.get("block_id", "")),
-                            **egress_contract,
-                        },
-                        depends_on=(chest_action.id,),
-                        idempotency_key=(
-                            f"{self.mission.spec.id}:{self.stage.id}:{action_id}"
-                        ),
-                    )
-                )
-                supply_dependency = action_id
-            if target_item == "rocket-silo" or bool(
-                self.stage.verification.get(
-                    "register_supply",
-                    False,
-                )
-            ):
-                supply_action_id = f"register-supply-{target_item}-{index:02d}"
-                actions.append(
-                    PlanAction(
-                        supply_action_id,
-                        "register_supply",
-                        f"Register the manufactured {target_item} buffer as "
-                        "construction supply.",
-                        {
-                            "entity": str(chest_action.payload["entity"]),
-                            "position": position,
-                            "owner_player": self.mission.spec.owner_player,
-                            "block_id": str(chest_action.payload.get("block_id", "")),
-                        },
-                        depends_on=(supply_dependency,),
-                        idempotency_key=(
-                            f"{self.mission.spec.id}:{self.stage.id}:{supply_action_id}"
-                        ),
-                    )
-                )
-            if not batch_production:
-                contracts.append(
-                    {
-                        "endpoint_id": endpoint_id,
-                        "item": target_item,
-                        "rate_per_minute": per_chest_rate,
-                        "position": position,
-                        **egress_contract,
-                    }
-                )
+        contracts = append_output_registration_actions(
+            actions,
+            ordered_chests,
+            action_by_id,
+            blocked_egress,
+            reserved_egress,
+            self.catalog,
+            target_item=target_item,
+            per_chest_rate=per_chest_rate,
+            batch_production=batch_production,
+            register_supply=bool(self.stage.verification.get("register_supply", False)),
+            owner_player=self.mission.spec.owner_player,
+            mission_id=self.mission.spec.id,
+            stage_id=self.stage.id,
+        )
         verification = plan.verification or VerificationSpec(
             target_item,
             target_rate,
@@ -769,3 +641,162 @@ class SolidAssemblyCapabilityPlanner:
             ),
             verification=verification,
         )
+
+
+def append_output_registration_actions(
+    actions: list[PlanAction],
+    ordered_chests: list[PlanAction],
+    action_by_id: dict[str, PlanAction],
+    blocked_egress: set[tuple[int, int]],
+    reserved_egress: set[tuple[int, int]],
+    catalog: PrototypeCatalog,
+    *,
+    target_item: str,
+    per_chest_rate: float,
+    batch_production: bool,
+    register_supply: bool,
+    owner_player: int,
+    mission_id: str,
+    stage_id: str,
+) -> list[dict[str, Any]]:
+    contracts: list[dict[str, Any]] = []
+    for index, chest_action in enumerate(ordered_chests, start=1):
+        endpoint_id = (
+            f"fc-mission-input-{mission_id}-{stage_id}-{target_item}-{index:02d}"
+        )
+        action_id = f"register-{target_item}-{index:02d}"
+        position = dict(chest_action.payload["position"])
+        chest_position = Position.from_dict(position)
+        preferred_vectors: list[tuple[int, int, int]] = []
+        for dependency_id in chest_action.depends_on:
+            dependency = action_by_id.get(dependency_id)
+            if dependency is None or not dependency.payload.get("position"):
+                continue
+            dependency_entity = catalog.entities.get(
+                str(dependency.payload.get("entity", ""))
+            )
+            if dependency_entity is None or dependency_entity.type != "inserter":
+                continue
+            dependency_position = Position.from_dict(dependency.payload["position"])
+            delta_x = round(chest_position.x - dependency_position.x)
+            delta_y = round(chest_position.y - dependency_position.y)
+            if abs(delta_x) + abs(delta_y) != 1:
+                continue
+            preferred_vectors.append(
+                (
+                    delta_x,
+                    delta_y,
+                    Direction.EAST
+                    if delta_x > 0
+                    else Direction.WEST
+                    if delta_x < 0
+                    else Direction.SOUTH
+                    if delta_y > 0
+                    else Direction.NORTH,
+                )
+            )
+        preferred_vectors.extend(
+            (
+                (1, 0, Direction.EAST),
+                (0, 1, Direction.SOUTH),
+                (-1, 0, Direction.WEST),
+                (0, -1, Direction.NORTH),
+            )
+        )
+        egress_contract = select_output_egress_contract(
+            chest_position,
+            preferred_vectors,
+            blocked_egress,
+            reserved_egress,
+        )
+        if egress_contract is None and not batch_production:
+            raise MissionStrategyRequired(
+                f"the {target_item} output buffer at "
+                f"{chest_position.x},{chest_position.y} has no reserved "
+                "extraction corridor"
+            )
+        supply_dependency = chest_action.id
+        if not batch_production:
+            actions.append(
+                PlanAction(
+                    action_id,
+                    "register_input",
+                    f"Register {target_item} production output.",
+                    {
+                        "endpoint_id": endpoint_id,
+                        "entity": str(chest_action.payload["entity"]),
+                        "item": target_item,
+                        "rate_per_minute": per_chest_rate,
+                        "position": position,
+                        "owner_player": owner_player,
+                        "block_id": str(chest_action.payload.get("block_id", "")),
+                        **egress_contract,
+                    },
+                    depends_on=(chest_action.id,),
+                    idempotency_key=f"{mission_id}:{stage_id}:{action_id}",
+                )
+            )
+            supply_dependency = action_id
+        if target_item == "rocket-silo" or register_supply:
+            supply_action_id = f"register-supply-{target_item}-{index:02d}"
+            actions.append(
+                PlanAction(
+                    supply_action_id,
+                    "register_supply",
+                    f"Register the manufactured {target_item} buffer as "
+                    "construction supply.",
+                    {
+                        "entity": str(chest_action.payload["entity"]),
+                        "position": position,
+                        "owner_player": owner_player,
+                        "block_id": str(chest_action.payload.get("block_id", "")),
+                    },
+                    depends_on=(supply_dependency,),
+                    idempotency_key=(f"{mission_id}:{stage_id}:{supply_action_id}"),
+                )
+            )
+        if not batch_production:
+            contracts.append(
+                {
+                    "endpoint_id": endpoint_id,
+                    "item": target_item,
+                    "rate_per_minute": per_chest_rate,
+                    "position": position,
+                    **egress_contract,
+                }
+            )
+    return contracts
+
+
+def select_output_egress_contract(
+    chest_position: Position,
+    preferred_vectors: list[tuple[int, int, int]],
+    blocked_egress: set[tuple[int, int]],
+    reserved_egress: set[tuple[int, int]],
+) -> dict[str, Any] | None:
+    seen_vectors: set[tuple[int, int]] = set()
+    for delta_x, delta_y, direction in preferred_vectors:
+        vector = (delta_x, delta_y)
+        if vector in seen_vectors:
+            continue
+        seen_vectors.add(vector)
+        inserter_position = chest_position.offset(delta_x, delta_y)
+        belt_position = chest_position.offset(delta_x * 2, delta_y * 2)
+        egress_tiles = {
+            _position_tile(
+                chest_position.offset(
+                    delta_x * distance,
+                    delta_y * distance,
+                )
+            )
+            for distance in range(1, 7)
+        }
+        if egress_tiles & (blocked_egress | reserved_egress):
+            continue
+        reserved_egress.update(egress_tiles)
+        return {
+            "egress_direction": direction,
+            "egress_inserter_position": inserter_position.to_dict(),
+            "egress_belt_position": belt_position.to_dict(),
+        }
+    return None
