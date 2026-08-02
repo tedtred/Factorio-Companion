@@ -24,6 +24,7 @@ from factorio_companion.models import (
     Position,
     WorldSnapshot,
 )
+from factorio_companion.planning.fluid_allocations import allocate_fluid_endpoints
 from factorio_companion.procedural_planner import (
     ProductionNode,
     ProceduralPlanner,
@@ -310,7 +311,7 @@ class GenericProductionTests(unittest.TestCase):
             item_endpoints,
             graph.item_requirements,
         )
-        fluid_allocations = compiler._allocate_fluids(
+        fluid_allocations = allocate_fluid_endpoints(
             fluid_endpoints,
             graph.fluid_requirements,
         )

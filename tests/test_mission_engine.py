@@ -3764,6 +3764,11 @@ class MissionEngineTests(unittest.TestCase):
             snapshot,
             catalog,
         ).compile(sketch, capability)
+        self.assertEqual(len(plan.actions), 822)
+        self.assertEqual(
+            plan.revision_hash,
+            "25e99836ae1e60be315b3a4460c66b21ac36c4dd5fcd83847d184074523fddfc",
+        )
         registered = [
             action
             for action in plan.actions

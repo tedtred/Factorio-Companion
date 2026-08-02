@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
-from factorio_companion.capabilities.mining import MiningCapabilityPlanner
+from factorio_companion.capabilities.mining_policy import select_mining_chest
 from factorio_companion.headless import FRESH_TEST_MARKER_MOD, HeadlessScenario
 from factorio_companion.models import Position
 from scripts.run_headless_fresh_campaign import (
@@ -395,18 +395,18 @@ class FreshWorldHarnessTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            MiningCapabilityPlanner._chest_name(capabilities),
+            select_mining_chest(capabilities),
             "iron-chest",
         )
         self.assertEqual(
-            MiningCapabilityPlanner._chest_name(
+            select_mining_chest(
                 capabilities,
                 "wooden-chest",
             ),
             "wooden-chest",
         )
         self.assertEqual(
-            MiningCapabilityPlanner._chest_name(
+            select_mining_chest(
                 capabilities,
                 "steel-chest",
             ),

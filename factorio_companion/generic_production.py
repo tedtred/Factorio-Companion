@@ -44,7 +44,8 @@ from .geometry.routing import (
     site_blocker_tiles as _site_blocker_tiles,
 )
 from .planning.catalog import PrototypeCatalog, RecipeSpec
-from .planning.kernel import ProceduralPlanner, select_anchor as _select_anchor
+from .planning.fluid_allocations import allocate_fluid_endpoints
+from .planning.kernel import select_anchor as _select_anchor
 from .planning.packages import make_work_packages as _make_work_packages
 from .planning.types import ProductionNode
 
@@ -457,7 +458,7 @@ class GenericProductionCompiler:
                 endpoint.fluid for endpoint in fluid_endpoints
             },
         )
-        allocations = self._allocate_fluids(
+        allocations = allocate_fluid_endpoints(
             fluid_endpoints,
             graph.fluid_requirements,
         )
@@ -531,49 +532,6 @@ class GenericProductionCompiler:
                 raise ValueError(
                     f"{recipe.name} has catalyst mechanics"
                 )
-
-    @staticmethod
-    def _allocate_fluids(
-        endpoints: tuple[FluidEndpoint, ...],
-        requirements: dict[str, float],
-    ) -> tuple[FluidAllocation, ...]:
-        allocations: list[FluidAllocation] = []
-        missing: list[str] = []
-        for fluid, required in sorted(requirements.items()):
-            remaining = required
-            matching = [
-                endpoint for endpoint in endpoints if endpoint.fluid == fluid
-            ]
-            for endpoint in matching:
-                usable = endpoint.available_rate
-                allocated = min(usable, max(0.0, remaining))
-                allocations.append(
-                    FluidAllocation(
-                        endpoint.id,
-                        fluid,
-                        endpoint.rate_per_minute,
-                        usable,
-                        allocated,
-                        endpoint.minimum_temperature,
-                        endpoint.maximum_temperature,
-                    )
-                )
-                remaining -= allocated
-            if remaining > 1e-6:
-                declared = sum(
-                    endpoint.rate_per_minute for endpoint in matching
-                )
-                usable = sum(endpoint.available_rate for endpoint in matching)
-                missing.append(
-                    f"{fluid}: required {required:g}, declared {declared:g}, "
-                    f"usable {usable:g}, missing {remaining:g}/min"
-                )
-        if missing:
-            raise ValueError(
-                "registered fluid endpoints are insufficient for "
-                + "; ".join(missing)
-            )
-        return tuple(allocations)
 
     def _attach_fluid_routes(
         self,
