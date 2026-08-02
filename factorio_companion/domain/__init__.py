@@ -2,12 +2,14 @@
 
 from .actions import Action, ActionKind, MaterialAmount, Point
 from .capability import CapabilityQuote, CapabilityRequest, VerificationResult
+from .events import DurableEvent, EventPage
 from .execution import ExecutionPhase, ExecutionState
 from .mission import (
     Mission,
     MissionGrant,
     MissionStage,
     MissionStatus,
+    MissionZone,
     StageStatus,
 )
 from .planning import (
@@ -27,12 +29,15 @@ __all__ = [
     "CatalogSnapshot",
     "ExecutionPhase",
     "ExecutionState",
+    "DurableEvent",
+    "EventPage",
     "MaterialAmount",
     "Metric",
     "Mission",
     "MissionGrant",
     "MissionStage",
     "MissionStatus",
+    "MissionZone",
     "PlanRevision",
     "Point",
     "StageStatus",

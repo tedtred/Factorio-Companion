@@ -4,10 +4,13 @@ from pathlib import Path
 
 from factorio_companion.adapters import (
     RconCatalogSource,
+    RconEventAdapter,
     RconExecutionAdapter,
+    RconMessageAdapter,
     RconPlanAdapter,
     RconWorldAdapter,
     SQLiteCatalogAdapter,
+    SQLiteEventJournalAdapter,
 )
 from factorio_companion.application import StagePlan
 from factorio_companion.capabilities import (
@@ -59,6 +62,23 @@ class FakeBridge:
                     "data": {"power": {"reserve": 0.25}},
                 },
             }
+        if operation == "poll":
+            return {
+                "ok": True,
+                "queued": 1,
+                "events": [
+                    {
+                        "id": 7,
+                        "type": "plan_approved",
+                        "tick": 123,
+                        "task_id": "execution-7",
+                        "plan_id": "plan-7",
+                        "position": {"x": 4.5, "y": -2},
+                    }
+                ],
+            }
+        if operation in {"ack", "say"}:
+            return {"ok": True}
         if operation == "validate_plan":
             return {"ok": True, "status": "valid", "errors": []}
         if operation == "stage_plan":
@@ -109,6 +129,42 @@ class FakeCapability:
 
 
 class HexagonalAdapterTests(unittest.TestCase):
+    def test_event_and_message_adapters_use_protocol_v2_contracts(self):
+        bridge = FakeBridge()
+        events = RconEventAdapter(bridge)
+        messages = RconMessageAdapter(bridge)
+
+        page = events.poll(after=3, limit=500)
+        events.acknowledge((7, 7))
+        messages.send(1, "Ready", idempotency_key="reply:7")
+
+        self.assertEqual(page.events[0].execution_id, "execution-7")
+        self.assertEqual(page.events[0].position_x, 4.5)
+        self.assertEqual(
+            bridge.calls[-1],
+            (
+                "say",
+                {"player_index": 1, "message": "Ready", "severity": "info"},
+                "reply:7",
+            ),
+        )
+        self.assertIn(
+            ("ack", {"event_ids": [7]}, "ack:7"),
+            bridge.calls,
+        )
+
+    def test_sqlite_event_journal_survives_adapter_recreation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = CompanionStateStore(str(Path(directory) / "state.db"))
+            journal = SQLiteEventJournalAdapter(store)
+            journal.mark_processed((91,))
+
+            recreated = SQLiteEventJournalAdapter(store)
+
+            self.assertTrue(recreated.processed(91))
+            self.assertFalse(recreated.processed(92))
+            store.close()
+
     def test_catalog_cache_avoids_a_second_catalog_rcon_read(self):
         bridge = FakeBridge()
         world = RconWorldAdapter(bridge)

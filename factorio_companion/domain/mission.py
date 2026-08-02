@@ -25,6 +25,24 @@ class StageStatus(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class MissionZone:
+    id: str
+    surface: str
+    left_top_x: float
+    left_top_y: float
+    right_bottom_x: float
+    right_bottom_y: float
+
+    def __post_init__(self) -> None:
+        if not self.id or not self.surface:
+            raise ValueError("mission zone identity and surface are required")
+        if self.right_bottom_x <= self.left_top_x:
+            raise ValueError("mission zone width must be positive")
+        if self.right_bottom_y <= self.left_top_y:
+            raise ValueError("mission zone height must be positive")
+
+
+@dataclass(frozen=True, slots=True)
 class MissionGrant:
     envelope_hash: str
     approved_by: int
@@ -76,6 +94,12 @@ class Mission:
     consumed_power_kw: float = 0
     consumed_area_tiles: int = 0
     queued_research: tuple[str, ...] = ()
+    zones: tuple[MissionZone, ...] = ()
+    envelope_schema: int = 1
+    kind: str = "factory_campaign"
+    architecture: str = "auto"
+    completion_target: str = ""
+    completion_amount: float = 0
 
     def __post_init__(self) -> None:
         if not self.id or not self.objective or not self.envelope_hash:
@@ -107,6 +131,17 @@ class Mission:
             raise ValueError("mission area consumption exceeds its budget")
         if len(self.queued_research) != len(set(self.queued_research)):
             raise ValueError("queued mission research must be unique")
+        if self.envelope_schema not in {1, 2}:
+            raise ValueError("unsupported mission envelope schema")
+        if not self.kind or not self.architecture:
+            raise ValueError("mission kind and architecture are required")
+        if self.completion_amount < 0:
+            raise ValueError("mission completion amount cannot be negative")
+        zone_ids = tuple(zone.id for zone in self.zones)
+        if len(zone_ids) != len(set(zone_ids)):
+            raise ValueError("mission zone IDs must be unique")
+        if any(zone.surface not in self.approved_surfaces for zone in self.zones):
+            raise ValueError("mission zones must use approved surfaces")
 
     def approve(self, grant: MissionGrant) -> Mission:
         if self.status != MissionStatus.AWAITING_APPROVAL:

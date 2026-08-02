@@ -1,5 +1,6 @@
 """Application use cases coordinating domain objects through ports."""
 
+from .runtime import CompanionRuntime, RuntimeCycle
 from .use_cases import (
     AdvanceExecution,
     AdvanceMission,
@@ -19,6 +20,8 @@ __all__ = [
     "CompileStage",
     "CompiledStage",
     "HandleOrder",
+    "CompanionRuntime",
+    "RuntimeCycle",
     "StageMission",
     "StagePlan",
     "StagedPlan",

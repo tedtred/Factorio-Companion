@@ -9,7 +9,7 @@ from factorio_companion.domain.execution import (
 )
 from factorio_companion.domain.mission import Mission, MissionStage
 from factorio_companion.domain.world import WorldObservation
-from factorio_companion.ports.supervisor import PlayerOrder
+from factorio_companion.ports.supervisor import PlayerOrder, SupervisionResult
 from tests.test_domain_planning import make_plan
 
 
@@ -19,8 +19,8 @@ class FakeWorld:
 
 
 class FakeSupervisor:
-    def propose(self, order, observation):
-        return Mission(
+    def interpret(self, order, observation):
+        return SupervisionResult("I drafted that mission.", Mission(
             id="mission-1",
             objective=order.text,
             owner_player=order.player_index,
@@ -28,7 +28,23 @@ class FakeSupervisor:
             envelope_hash="envelope-1",
             material_budget=(),
             stages=(MissionStage("stage-1", "construction"),),
-        )
+        ))
+
+
+class FakeConversations:
+    def __init__(self):
+        self.turns = []
+
+    def append(self, turn):
+        self.turns.append(turn)
+
+
+class FakeMessages:
+    def __init__(self):
+        self.values = []
+
+    def send(self, player_index, message, **options):
+        self.values.append((player_index, message, options))
 
 
 class FakeMissions:
@@ -75,12 +91,25 @@ class FakeExecutions:
 class ApplicationUseCaseTests(unittest.TestCase):
     def test_handle_order_stages_supervisor_mission(self):
         missions = FakeMissions()
+        conversations = FakeConversations()
+        messages = FakeMessages()
         order = PlayerOrder("Build green science", 1, "player", "nauvis")
 
-        mission = HandleOrder(FakeWorld(), FakeSupervisor(), missions).execute(order)
+        result = HandleOrder(
+            FakeWorld(),
+            FakeSupervisor(),
+            missions,
+            conversations,
+            messages,
+        ).execute(order)
 
-        self.assertIs(missions.staged, mission)
-        self.assertEqual(mission.objective, order.text)
+        self.assertIs(missions.staged, result.mission)
+        self.assertEqual(result.mission.objective, order.text)
+        self.assertEqual(
+            [turn.role for turn in conversations.turns],
+            ["user", "assistant"],
+        )
+        self.assertEqual(messages.values[0][0:2], (1, "I drafted that mission."))
 
     def test_stage_plan_creates_revision_bound_execution(self):
         plans = FakePlans()

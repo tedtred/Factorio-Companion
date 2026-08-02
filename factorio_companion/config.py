@@ -22,9 +22,11 @@ class Settings:
     observation_seconds: float = 30.0
     alert_cooldown_seconds: float = 300.0
     max_workers_per_player_surface: int = 2
+    reconciliation_seconds: float = 30.0
+    actions_per_step: int = 8
 
     @classmethod
-    def from_env(cls) -> "Settings":
+    def from_env(cls) -> Settings:
         return cls(
             rcon_host=os.getenv("FACTORIO_RCON_HOST", cls.rcon_host),
             rcon_port=int(os.getenv("FACTORIO_RCON_PORT", str(cls.rcon_port))),
@@ -48,6 +50,15 @@ class Settings:
                     "FC_MAX_WORKERS_PER_PLAYER_SURFACE",
                     str(cls.max_workers_per_player_surface),
                 )
+            ),
+            reconciliation_seconds=float(
+                os.getenv(
+                    "FC_RECONCILIATION_SECONDS",
+                    str(cls.reconciliation_seconds),
+                )
+            ),
+            actions_per_step=int(
+                os.getenv("FC_ACTIONS_PER_STEP", str(cls.actions_per_step))
             ),
         )
 

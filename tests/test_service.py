@@ -1,144 +1,210 @@
 import unittest
-from tempfile import TemporaryDirectory
 
-from factorio_companion.models import BridgeEvent, PlayerSnapshot, Position, WorldSnapshot
-from factorio_companion.reasoners import RuleBasedReasoner
+from factorio_companion.application import CompanionRuntime
+from factorio_companion.domain.events import DurableEvent, EventPage
+from factorio_companion.domain.execution import (
+    ExecutionPhase,
+    ExecutionState,
+    PackageProgress,
+    PackageStatus,
+)
 from factorio_companion.service import CompanionService
-from factorio_companion.state_store import CompanionStateStore
-from factorio_companion.tasks import CompanionTask, StepStatus, TaskStatus
 
 
-class FakeBridge:
-    def __init__(self, events):
-        self.events = events
-        self.task_store = {}
-        self.worker_steps = []
-        self.messages = []
-        self.applied = []
+def execution(execution_id="execution-1"):
+    return ExecutionState(
+        id=execution_id,
+        plan_id="plan-1",
+        revision_hash="hash-1",
+        owner_player=1,
+        force="player",
+        surface="nauvis",
+        phase=ExecutionPhase.EXECUTE_PACKAGES,
+        packages=(PackageProgress("package-1", ("action-1",)),),
+    )
 
-    def poll(self):
-        events = self.events
-        self.events = []
-        return events
+
+class FakeEvents:
+    def __init__(self, events=()):
+        self.events = tuple(events)
+        self.polls = []
+        self.acknowledged = []
+
+    def poll(self, *, after, limit):
+        self.polls.append((after, limit))
+        values = self.events
+        self.events = ()
+        return EventPage(values, len(values))
+
+    def acknowledge(self, event_ids):
+        self.acknowledged.extend(event_ids)
+
+
+class FakeJournal:
+    def __init__(self, processed=()):
+        self.values = set(processed)
+
+    def processed(self, event_id):
+        return event_id in self.values
+
+    def mark_processed(self, event_ids):
+        self.values.update(event_ids)
+
+
+class FakeOrders:
+    def __init__(self):
+        self.orders = []
+
+    def execute(self, order):
+        self.orders.append(order)
+
+
+class FakeExecutions:
+    def __init__(self, active=()):
+        self.values = {value.id: value for value in active}
+        self.active_calls = []
+        self.load_calls = []
+        self.step_calls = []
+
+    def active(self, cursor="", limit=100):
+        self.active_calls.append((cursor, limit))
+        return tuple(self.values.values())
+
+    def load(self, execution_id):
+        self.load_calls.append(execution_id)
+        return self.values.get(execution_id)
+
+    def step_package(self, execution_id, package_id, maximum_actions=1):
+        self.step_calls.append((execution_id, package_id, maximum_actions))
+        current = self.values[execution_id]
+        package = current.packages[0]
+        completed = PackageProgress(
+            package.id,
+            package.action_ids,
+            package.action_ids,
+            PackageStatus.COMPLETE,
+            "worker-1",
+        )
+        updated = current.package_updated(completed)
+        self.values[execution_id] = updated
+        return updated, completed
+
+    def cancel(self, execution_id, player_index):
+        raise AssertionError("cancel is not used by the runtime")
+
+
+class FakeTelemetry:
+    def __init__(self):
+        self.values = []
+
+    def increment(self, name, amount=1, labels=()):
+        self.values.append(("increment", name, amount, labels))
+
+    def observe(self, name, value, labels=()):
+        self.values.append(("observe", name, value, labels))
 
     def snapshot(self):
-        return WorldSnapshot(
-            tick=1,
-            players=[PlayerSnapshot(1, "tedtred", "player", "nauvis", Position(0, 0))],
-            forces={"player": {"researched_technologies": []}},
-        )
-
-    def propose(self, plan):
-        return {"ok": True, "plan": {"status": "pending_approval"}}
-
-    def apply(self, plan_id):
-        self.applied.append(plan_id)
-        return {"ok": True, "status": "applied"}
-
-    def upsert_task(self, task: CompanionTask):
-        self.task_store[task.id] = CompanionTask.from_dict(task.to_dict())
-        return {"ok": True, "task": {"id": task.id, "status": task.status.value}}
-
-    def tasks(self, status=None):
-        tasks = list(self.task_store.values())
-        if status:
-            tasks = [task for task in tasks if task.status.value == status]
-        return [CompanionTask.from_dict(task.to_dict()) for task in tasks]
-
-    def worker_step(self, task_id, step):
-        self.worker_steps.append((task_id, step.type.value))
-        return {"ok": True, "status": "complete", "message": step.description}
-
-    def say(self, message, player_index=None):
-        self.messages.append((player_index, message))
-        return {"ok": True}
+        return ()
 
 
 class ServiceTests(unittest.TestCase):
-    def test_user_order_creates_approval_gated_task(self):
-        bridge = FakeBridge(
-            [BridgeEvent.from_dict({"id": 1, "type": "user_order", "tick": 1, "player_index": 1, "text": "fix power"})]
+    def make_runtime(self, events, executions, clock):
+        orders = FakeOrders()
+        runtime = CompanionRuntime(
+            events,
+            FakeJournal(),
+            orders,
+            executions,
+            FakeTelemetry(),
+            clock=lambda: clock[0],
         )
-        service = CompanionService(bridge, RuleBasedReasoner())
-        service.run_once()
+        return runtime, orders
 
-        task = bridge.task_store["fc-task-1"]
-        self.assertEqual(task.status, TaskStatus.AWAITING_APPROVAL)
-        self.assertEqual(task.skill, "fix_power")
-        self.assertTrue(any("approve" in message for _, message in bridge.messages))
+    def test_idle_cycle_only_polls_durable_events(self):
+        clock = [0.0]
+        events = FakeEvents()
+        executions = FakeExecutions()
+        runtime, _ = self.make_runtime(events, executions, clock)
 
-    def test_approved_task_advances_on_following_ticks(self):
-        bridge = FakeBridge(
-            [BridgeEvent.from_dict({"id": 1, "type": "user_order", "tick": 1, "player_index": 1, "text": "fix power"})]
+        report = runtime.run_once()
+
+        self.assertEqual(events.polls, [(0, 50)])
+        self.assertEqual(executions.active_calls, [])
+        self.assertEqual(report.executions_reconciled, 0)
+
+    def test_user_order_is_processed_and_acknowledged(self):
+        clock = [0.0]
+        events = FakeEvents(
+            (
+                DurableEvent(
+                    1,
+                    "user_order",
+                    10,
+                    player_index=1,
+                    player_name="tedtred",
+                    text="Build green science",
+                ),
+            )
         )
-        service = CompanionService(bridge, RuleBasedReasoner())
-        service.run_once()
+        runtime, orders = self.make_runtime(events, FakeExecutions(), clock)
 
-        bridge.events = [BridgeEvent.from_dict({"id": 2, "type": "task_approved", "tick": 2, "task_id": "fc-task-1"})]
-        service.run_once()
-        service.run_once()
-        service.run_once()
+        report = runtime.run_once()
 
-        task = bridge.task_store["fc-task-1"]
-        self.assertIn(task.status, {TaskStatus.ACTIVE, TaskStatus.WORKING, TaskStatus.COMPLETE})
-        self.assertGreater(task.current_step, 0)
-        self.assertTrue(any(step.status == StepStatus.COMPLETE for step in task.steps))
+        self.assertEqual(report.events_processed, 1)
+        self.assertEqual(orders.orders[0].text, "Build green science")
+        self.assertEqual(events.acknowledged, [1])
 
-    def test_approved_plan_is_still_supported_for_ghost_preview(self):
-        bridge = FakeBridge([BridgeEvent.from_dict({"id": 2, "type": "plan_approved", "tick": 2, "plan_id": "fc-blue-1"})])
-        service = CompanionService(bridge, RuleBasedReasoner())
-        service.run_once()
-        self.assertEqual(bridge.applied, ["fc-blue-1"])
-
-    def test_v2_events_are_acknowledged_after_processing(self):
-        class AckBridge(FakeBridge):
-            def __init__(self, events):
-                super().__init__(events)
-                self.acked = []
-
-            def ack_events(self, event_ids):
-                self.acked.extend(event_ids)
-                return {"ok": True, "acked": len(event_ids)}
-
-        bridge = AckBridge(
-            [BridgeEvent.from_dict({"id": 8, "type": "paused", "tick": 2})]
+    def test_approval_event_loads_and_advances_only_named_execution(self):
+        clock = [0.0]
+        current = execution()
+        executions = FakeExecutions((current,))
+        events = FakeEvents(
+            (
+                DurableEvent(
+                    2,
+                    "plan_approved",
+                    20,
+                    execution_id=current.id,
+                    plan_id=current.plan_id,
+                ),
+            )
         )
-        CompanionService(bridge, RuleBasedReasoner()).run_once()
-        self.assertEqual(bridge.acked, [8])
+        runtime, _ = self.make_runtime(events, executions, clock)
 
-    def test_protocol_v2_plan_approval_does_not_apply_legacy_ghosts(self):
-        bridge = FakeBridge(
-            [
-                BridgeEvent.from_dict(
-                    {
-                        "id": 3,
-                        "type": "plan_approved",
-                        "tick": 2,
-                        "plan_id": "plan-v2",
-                        "protocol_version": 2,
-                    }
-                )
-            ]
+        report = runtime.run_once()
+
+        self.assertEqual(executions.load_calls, [current.id])
+        self.assertEqual(
+            executions.step_calls,
+            [(current.id, "package-1", 8)],
         )
-        CompanionService(bridge, RuleBasedReasoner()).run_once()
-        self.assertEqual(bridge.applied, [])
+        self.assertEqual(report.executions_advanced, 1)
+        self.assertEqual(executions.active_calls, [])
 
-    def test_periodic_snapshot_is_saved_as_shared_observation(self):
-        with TemporaryDirectory() as directory:
-            store = CompanionStateStore(f"{directory}/state.db")
-            try:
-                CompanionService(
-                    FakeBridge([]),
-                    RuleBasedReasoner(),
-                    state_store=store,
-                    observation_seconds=0,
-                ).run_once()
-                observations = store.latest_observations(1)
-                self.assertEqual(len(observations), 1)
-                self.assertEqual(observations[0].category, "overview")
-                self.assertEqual(observations[0].player_index, 0)
-            finally:
-                store.close()
+    def test_recovery_reconciliation_is_bounded_and_not_every_cycle(self):
+        clock = [0.0]
+        executions = FakeExecutions((execution(),))
+        runtime, _ = self.make_runtime(FakeEvents(), executions, clock)
+
+        runtime.run_once()
+        clock[0] = 29.9
+        runtime.run_once()
+        clock[0] = 30.0
+        report = runtime.run_once()
+
+        self.assertEqual(executions.active_calls, [("", 100)])
+        self.assertEqual(report.executions_reconciled, 1)
+
+    def test_service_shell_delegates_and_closes_resources(self):
+        clock = [0.0]
+        runtime, _ = self.make_runtime(FakeEvents(), FakeExecutions(), clock)
+        closed = []
+        service = CompanionService(runtime, close_callbacks=(lambda: closed.append(1),))
+
+        service.run_once()
+        service.close()
+
+        self.assertEqual(closed, [1])
 
 
 if __name__ == "__main__":

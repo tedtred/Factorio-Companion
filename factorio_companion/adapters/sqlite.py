@@ -31,6 +31,17 @@ class SQLiteConversationAdapter:
         )
 
 
+class SQLiteEventJournalAdapter:
+    def __init__(self, store: CompanionStateStore) -> None:
+        self._store = store
+
+    def processed(self, event_id: int) -> bool:
+        return self._store.event_processed(event_id)
+
+    def mark_processed(self, event_ids: tuple[int, ...]) -> None:
+        self._store.mark_events_processed(event_ids)
+
+
 class SQLiteCatalogAdapter:
     def __init__(
         self,

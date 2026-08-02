@@ -11,6 +11,7 @@ from factorio_companion.contracts import (
     encode_mission,
     encode_plan_revision,
 )
+from factorio_companion.domain.events import DurableEvent, EventPage
 from factorio_companion.domain.execution import ExecutionState, PackageProgress
 from factorio_companion.domain.mission import Mission, MissionStatus
 from factorio_companion.domain.planning import PlanRevision
@@ -81,6 +82,57 @@ class RconWorldAdapter:
             force=str(observation.get("force") or force),
             surface=str(observation.get("surface") or surface),
             metrics=tuple(metrics),
+        )
+
+
+class RconEventAdapter:
+    def __init__(self, bridge: BridgeClient) -> None:
+        self._bridge = bridge
+
+    def poll(self, *, after: int, limit: int) -> EventPage:
+        response = self._bridge.request(
+            "poll",
+            {"after": max(0, after), "limit": max(1, min(100, limit))},
+        )
+        return EventPage(
+            events=tuple(
+                _decode_event(value)
+                for value in _mapping_sequence(response.get("events"))
+            ),
+            queued=int(response.get("queued", 0)),
+        )
+
+    def acknowledge(self, event_ids: tuple[int, ...]) -> None:
+        if not event_ids:
+            return
+        unique_ids = tuple(sorted(set(event_ids)))
+        self._bridge.request(
+            "ack",
+            {"event_ids": list(unique_ids)},
+            idempotency_key="ack:" + ",".join(str(value) for value in unique_ids),
+        )
+
+
+class RconMessageAdapter:
+    def __init__(self, bridge: BridgeClient) -> None:
+        self._bridge = bridge
+
+    def send(
+        self,
+        player_index: int,
+        message: str,
+        *,
+        severity: str = "info",
+        idempotency_key: str = "",
+    ) -> None:
+        self._bridge.request(
+            "say",
+            {
+                "player_index": player_index,
+                "message": message,
+                "severity": severity,
+            },
+            idempotency_key=idempotency_key,
         )
 
 
@@ -301,3 +353,53 @@ def _collect_metrics(prefix: str, value: object, target: list[Metric]) -> None:
 
 def _canonical_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def _decode_event(value: Mapping[str, Any]) -> DurableEvent:
+    reserved = {
+        "id",
+        "type",
+        "tick",
+        "player_index",
+        "player_name",
+        "force",
+        "surface",
+        "text",
+        "mission_id",
+        "plan_id",
+        "execution_id",
+        "task_id",
+        "position",
+    }
+    attributes = tuple(
+        (str(name), _event_attribute(item))
+        for name, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+        if name not in reserved
+    )
+    position = _mapping(value.get("position"))
+    return DurableEvent(
+        id=int(value.get("id", 0)),
+        kind=str(value.get("type", "")),
+        tick=int(value.get("tick", 0)),
+        player_index=int(value.get("player_index", 0)),
+        player_name=str(value.get("player_name", "")),
+        force=str(value.get("force", "player")),
+        surface=str(value.get("surface", "nauvis")),
+        text=str(value.get("text", "")),
+        mission_id=str(value.get("mission_id", "")),
+        plan_id=str(value.get("plan_id", "")),
+        execution_id=str(
+            value.get("execution_id") or value.get("task_id") or ""
+        ),
+        position_x=float(position.get("x", 0)),
+        position_y=float(position.get("y", 0)),
+        attributes=attributes,
+    )
+
+
+def _event_attribute(value: object) -> str:
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    return _canonical_json(value)

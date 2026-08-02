@@ -9,6 +9,7 @@ from factorio_companion.domain.mission import (
     MissionGrant,
     MissionStage,
     MissionStatus,
+    MissionZone,
     StageStatus,
 )
 
@@ -27,6 +28,10 @@ def encode_mission(mission: Mission) -> dict[str, Any]:
             "owner_player": mission.owner_player,
             "force": mission.force,
             "preferred_surfaces": list(mission.approved_surfaces),
+            "mission_kind": mission.kind,
+            "architecture": mission.architecture,
+            "completion_target": mission.completion_target,
+            "completion_amount": mission.completion_amount,
         },
         "envelope": {
             "mission_id": mission.id,
@@ -34,14 +39,26 @@ def encode_mission(mission: Mission) -> dict[str, Any]:
             "owner_player": mission.owner_player,
             "force": mission.force,
             "approved_surfaces": list(mission.approved_surfaces),
-            "expansion_zones": [],
+            "expansion_zones": [
+                {
+                    "id": zone.id,
+                    "surface": zone.surface,
+                    "area": {
+                        "left_top_x": zone.left_top_x,
+                        "left_top_y": zone.left_top_y,
+                        "right_bottom_x": zone.right_bottom_x,
+                        "right_bottom_y": zone.right_bottom_y,
+                    },
+                }
+                for zone in mission.zones
+            ],
             "allowed_actions": list(mission.allowed_actions),
             "max_risk": "medium",
             "material_budget": material_budget,
             "power_budget_kw": mission.power_budget_kw,
             "area_budget_tiles": mission.area_budget_tiles,
             "tolerance": 0.15,
-            "envelope_schema": 2,
+            "envelope_schema": mission.envelope_schema,
         },
         "grant": (
             {
@@ -108,6 +125,8 @@ def decode_mission(value: Mapping[str, Any]) -> Mission:
             ),
             approved_tick=int(grant_data.get("tick", 0)),
         )
+    consumed_power = float(value.get("consumed_power_kw", 0))
+    consumed_area = int(value.get("consumed_area_tiles", 0))
     return Mission(
         id=mission_id,
         objective=str(spec.get("objective") or spec.get("title") or mission_id),
@@ -136,11 +155,24 @@ def decode_mission(value: Mapping[str, Any]) -> Mission:
                 ("construction", "configuration", "research"),
             )
         ),
-        power_budget_kw=float(envelope.get("power_budget_kw", 0)),
-        area_budget_tiles=int(envelope.get("area_budget_tiles", 0)),
-        consumed_power_kw=float(value.get("consumed_power_kw", 0)),
-        consumed_area_tiles=int(value.get("consumed_area_tiles", 0)),
+        power_budget_kw=max(
+            float(envelope.get("power_budget_kw", 0)), consumed_power
+        ),
+        area_budget_tiles=max(
+            int(envelope.get("area_budget_tiles", 0)), consumed_area
+        ),
+        consumed_power_kw=consumed_power,
+        consumed_area_tiles=consumed_area,
         queued_research=tuple(str(item) for item in value.get("queued_research", ())),
+        zones=tuple(
+            _zone(item)
+            for item in _mapping_sequence(envelope.get("expansion_zones"))
+        ),
+        envelope_schema=int(envelope.get("envelope_schema", 1)),
+        kind=str(spec.get("mission_kind", "factory_campaign")),
+        architecture=str(spec.get("architecture", "auto")),
+        completion_target=str(spec.get("completion_target", "")),
+        completion_amount=float(spec.get("completion_amount", 0)),
     )
 
 
@@ -160,6 +192,18 @@ def _materials(value: object) -> tuple[MaterialAmount, ...]:
         MaterialAmount(str(name), int(amount))
         for name, amount in sorted(mapping.items())
         if int(amount) > 0
+    )
+
+
+def _zone(value: Mapping[str, Any]) -> MissionZone:
+    area = _mapping(value.get("area"))
+    return MissionZone(
+        id=str(value.get("id", "")),
+        surface=str(value.get("surface", "nauvis")),
+        left_top_x=float(area.get("left_top_x", 0)),
+        left_top_y=float(area.get("left_top_y", 0)),
+        right_bottom_x=float(area.get("right_bottom_x", 0)),
+        right_bottom_y=float(area.get("right_bottom_y", 0)),
     )
 
 

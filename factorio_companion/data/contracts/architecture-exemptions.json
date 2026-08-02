@@ -15,7 +15,6 @@
     "factorio_companion/mission_engine.py": "1.x mission and capability monolith decomposition debt",
     "factorio_companion/procedural_planner.py": "1.x planning kernel decomposition debt",
     "factorio_companion/rail_planner.py": "1.x rail compiler decomposition debt",
-    "factorio_companion/service.py": "1.x dependency composition decomposition debt",
     "factorio_companion/state_store.py": "1.x SQLite store awaiting context repository extraction"
   },
   "large_lua_modules": {}
