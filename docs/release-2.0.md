@@ -96,3 +96,10 @@ typed plan changed the live capability fingerprint before any rail plan was
 compiled. The resulting two-service build again completed with exact accounting
 and zero duplicates. Evidence is in
 `artifacts/headless-rail-outpost-locked/result.json`.
+
+Basic fluid chemistry was certified with all `565` typed actions covered once
+by two work packages. Both physical workers contributed, service restart and
+save reload recovery passed, accounting was exact, and no duplicates were
+created. The measured outputs were `179.88` plastic bars/min and `59.96`
+sulfur/min. Evidence is in
+`artifacts/headless-fluid-chemistry/result.json`.

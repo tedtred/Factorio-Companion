@@ -40,30 +40,26 @@ def make_work_packages(
                     next_ready_ids.append(dependent_id)
         ready_ids = sorted(next_ready_ids)
 
+    positioned_actions = [
+        action for action in actions if action.payload.get("position")
+    ]
+    missing_positions = [
+        action.id for action in actions if not action.payload.get("position")
+    ]
+    if missing_positions:
+        raise ValueError(
+            "work-package actions require physical positions: "
+            + ", ".join(sorted(missing_positions))
+        )
     anchor_actions = [
         action
-        for action in actions
+        for action in positioned_actions
         if action.type in {"build", "launch_rocket"} and action.payload.get("position")
     ]
     if not anchor_actions:
+        anchor_actions = positioned_actions
+    if not anchor_actions:
         return []
-    positioned_actions = [
-        action
-        for action in actions
-        if action.type
-        in {
-            "build",
-            "set_recipe",
-            "gather_resource",
-            "register_input",
-            "register_supply",
-            "set_station_name",
-            "fuel_train",
-            "configure_train",
-            "launch_rocket",
-        }
-        and action.payload.get("position")
-    ]
     positions = [
         Position.from_dict(action.payload.get("position")) for action in anchor_actions
     ]

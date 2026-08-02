@@ -1640,6 +1640,19 @@ class ProceduralPlannerTests(unittest.TestCase):
                 },
                 depends_on=("build-buffer",),
             ),
+            PlanAction(
+                "register-fluid-buffer",
+                "register_fluid",
+                "Register water output.",
+                {
+                    "entity": "pipe",
+                    "fluid": "water",
+                    "rate_per_minute": 120,
+                    "position": {"x": 1, "y": 0},
+                    "block_id": "smelting-output",
+                },
+                depends_on=("build-buffer",),
+            ),
         ]
         packages = _make_work_packages(
             actions,
@@ -1650,8 +1663,8 @@ class ProceduralPlannerTests(unittest.TestCase):
             1,
         )
         self.assertEqual(
-            packages[0].action_ids,
-            ("build-buffer", "register-buffer"),
+            set(packages[0].action_ids),
+            {"build-buffer", "register-buffer", "register-fluid-buffer"},
         )
         self.assertEqual(packages[0].required_items, {"steel-chest": 1})
 

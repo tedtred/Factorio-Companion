@@ -159,6 +159,7 @@ def make_plan(bridge: FactorioBridge):
             "chemical-plant": 20,
             "offshore-pump": 5,
             "pipe": 3_000,
+            "pipe-to-ground": 500,
             "transport-belt": 2_000,
             "inserter": 300,
             "fast-inserter": 300,
