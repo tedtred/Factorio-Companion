@@ -36,6 +36,7 @@ from .geometry_templates import (
 from .models import Direction, Position
 from .geometry.fluid_routing import fluid_connection_points
 from .planning.catalog import PrototypeCatalog, RecipeSpec
+from .planning.packages import order_actions_by_dependencies
 from .world_state import ResourcePatch, SurveySector
 
 
@@ -74,6 +75,22 @@ BOOTSTRAP_MATERIAL_BUDGET = {
     "transport-belt": 320,
     "wooden-chest": 32,
 }
+
+
+def _bootstrap_work_package(
+    package_id: str,
+    actions: Iterable[PlanAction],
+    required_items: dict[str, int] | None = None,
+) -> WorkPackage:
+    ordered = order_actions_by_dependencies(actions)
+    action_ids = tuple(action.id for action in ordered)
+    return WorkPackage(
+        package_id,
+        action_ids,
+        dict(required_items or {}),
+        (action_ids,) if action_ids else (),
+        supply_mode="bootstrap",
+    )
 
 
 class FreshBootstrapError(ValueError):
@@ -1162,12 +1179,10 @@ def compile_power_layout(
                 idempotency_key=f"{mission.spec.id}:{stage.id}:stock-depot",
             )
         )
-    package = WorkPackage(
+    package = _bootstrap_work_package(
         "bootstrap-power-package",
-        tuple(value.id for value in actions),
+        actions,
         dict(compiled.required_items),
-        (tuple(value.id for value in actions),),
-        supply_mode="bootstrap",
     )
     return replace(
         compiled,
@@ -1633,12 +1648,10 @@ def compile_power_fuel_buffer(
             ),
         )
     )
-    package = WorkPackage(
+    package = _bootstrap_work_package(
         "bootstrap-power-fuel-buffer-package",
-        tuple(value.id for value in actions),
+        actions,
         dict(compiled.required_items),
-        (tuple(value.id for value in actions),),
-        supply_mode="bootstrap",
     )
     return replace(
         compiled,
@@ -1784,12 +1797,10 @@ def compile_power_direction_repair(
         catalog=catalog,
     )
     goal = _goal(mission, stage, "power-direction-repair")
-    package = WorkPackage(
+    package = _bootstrap_work_package(
         "bootstrap-power-direction-repair-package",
-        tuple(value.id for value in actions),
+        actions,
         {},
-        (tuple(value.id for value in actions),),
-        supply_mode="bootstrap",
     )
     return PlanRevision(
         plan_id=(
@@ -1961,12 +1972,10 @@ def compile_power_fuel_delivery(
         production_core_bounds=dict(site.bounds),
         catalog=catalog,
     )
-    package = WorkPackage(
+    package = _bootstrap_work_package(
         "bootstrap-power-fuel-delivery-package",
-        tuple(value.id for value in actions),
+        actions,
         {},
-        (tuple(value.id for value in actions),),
-        supply_mode="bootstrap",
     )
     return PlanRevision(
         plan_id=(
@@ -2832,12 +2841,10 @@ def _bootstrap_plan(
 ) -> PlanRevision:
     required = dict(required_items or {})
     goal = _goal(mission, stage, suffix)
-    package = WorkPackage(
+    package = _bootstrap_work_package(
         f"bootstrap-{suffix}-package",
-        tuple(value.id for value in actions),
+        actions,
         required,
-        (tuple(value.id for value in actions),),
-        supply_mode="bootstrap",
     )
     bounds = layout_contract.bounds
     area = (

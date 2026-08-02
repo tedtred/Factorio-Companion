@@ -306,6 +306,50 @@ class FreshWorldHarnessTests(unittest.TestCase):
         self.assertEqual(evidence["power"]["capacity_watts"], 1_800_000)
         self.assertEqual(evidence["power"]["reserve_ratio"], 0.5)
 
+    def test_power_gate_waits_for_consumers_to_stabilize_after_fueling(self):
+        class Bridge:
+            observations = 0
+
+            def site_context(self, *_args, **_kwargs):
+                return {
+                    "power_producers": [
+                        {
+                            "name": "steam-engine",
+                            "electric_network_id": 9,
+                        },
+                        {
+                            "name": "steam-engine",
+                            "electric_network_id": 9,
+                        },
+                    ]
+                }
+
+            def observe(self, *_args, **_kwargs):
+                self.observations += 1
+                return SimpleNamespace(
+                    data={
+                        "machine_status": {
+                            "no_power": 5 if self.observations == 1 else 0,
+                            "low_power": 0,
+                        },
+                        "power": {
+                            "satisfaction": 1,
+                            "generated_watts": 0,
+                        },
+                    }
+                )
+
+        bridge = Bridge()
+        evidence = assert_power_gate(
+            bridge,
+            SimpleNamespace(center=Position(0, 0)),
+            settle_timeout_seconds=1,
+            poll_interval_seconds=0,
+        )
+
+        self.assertEqual(bridge.observations, 2)
+        self.assertEqual(evidence["machine_status"]["no_power"], 0)
+
     def test_domain_supply_deficits_use_the_live_aggregate_inventory(self):
         class Bridge:
             def snapshot(self):

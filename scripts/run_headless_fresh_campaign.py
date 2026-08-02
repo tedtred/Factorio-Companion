@@ -1338,6 +1338,8 @@ def assert_power_gate(
     site: BootstrapSite,
     *,
     expected_engine_count: int = 2,
+    settle_timeout_seconds: float = 30.0,
+    poll_interval_seconds: float = 0.25,
 ) -> dict[str, Any]:
     context = bridge.site_context(
         "nauvis",
@@ -1364,41 +1366,41 @@ def assert_power_gate(
             f"{expected_engine_count} steam engines on one live "
             f"electric network; engines={engines}"
         )
-    observation = bridge.observe(
-        "power",
-        player_index=1,
-        force="player",
-        surface="nauvis",
-        radius=192,
-    )
-    status = dict(observation.data.get("machine_status") or {})
-    no_power = int(status.get("no_power", 0))
-    low_power = int(status.get("low_power", 0))
-    if no_power or low_power:
-        raise RuntimeError(
-            "compact power gate has unpowered consumers: "
-            f"no_power={no_power}, low_power={low_power}"
-        )
-    power = dict(observation.data.get("power") or {})
     capacity_watts = len(engines) * 900_000
-    generated_watts = float(power.get("generated_watts", 0))
-    reserve_ratio = max(
-        0.0,
-        (capacity_watts - generated_watts) / capacity_watts,
-    )
-    if reserve_ratio + 1e-9 < 0.20:
-        raise RuntimeError(
-            "compact power gate has less than 20% generation reserve: "
-            f"{reserve_ratio:.3f}"
+    deadline = time.monotonic() + max(0.0, settle_timeout_seconds)
+    while True:
+        observation = bridge.observe(
+            "power",
+            player_index=1,
+            force="player",
+            surface="nauvis",
+            radius=192,
         )
-    power["capacity_watts"] = capacity_watts
-    power["reserve_ratio"] = reserve_ratio
-    return {
-        "steam_engine_count": len(engines),
-        "electric_network_id": next(iter(network_ids)),
-        "machine_status": status,
-        "power": power,
-    }
+        status = dict(observation.data.get("machine_status") or {})
+        power = dict(observation.data.get("power") or {})
+        no_power = int(status.get("no_power", 0))
+        low_power = int(status.get("low_power", 0))
+        generated_watts = float(power.get("generated_watts", 0))
+        reserve_ratio = max(
+            0.0,
+            (capacity_watts - generated_watts) / capacity_watts,
+        )
+        if not no_power and not low_power and reserve_ratio + 1e-9 >= 0.20:
+            power["capacity_watts"] = capacity_watts
+            power["reserve_ratio"] = reserve_ratio
+            return {
+                "steam_engine_count": len(engines),
+                "electric_network_id": next(iter(network_ids)),
+                "machine_status": status,
+                "power": power,
+            }
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                "compact power gate did not stabilize: "
+                f"no_power={no_power}, low_power={low_power}, "
+                f"reserve={reserve_ratio:.3f}"
+            )
+        time.sleep(max(0.0, poll_interval_seconds))
 
 
 def final_result(

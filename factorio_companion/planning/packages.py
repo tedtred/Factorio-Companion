@@ -308,3 +308,37 @@ def validate_action_dependencies(actions: Iterable[PlanAction]) -> None:
 
     for action_id in sorted(action_by_id):
         visit(action_id)
+
+
+def order_actions_by_dependencies(
+    actions: Iterable[PlanAction],
+) -> tuple[PlanAction, ...]:
+    action_list = list(actions)
+    validate_action_dependencies(action_list)
+    original_index = {
+        action.id: index for index, action in enumerate(action_list)
+    }
+    remaining = {
+        action.id: len(action.depends_on) for action in action_list
+    }
+    dependents: dict[str, list[str]] = defaultdict(list)
+    action_by_id = {action.id: action for action in action_list}
+    for action in action_list:
+        for dependency in action.depends_on:
+            dependents[dependency].append(action.id)
+    ready = sorted(
+        (action.id for action in action_list if not action.depends_on),
+        key=lambda action_id: (original_index[action_id], action_id),
+    )
+    ordered: list[PlanAction] = []
+    while ready:
+        action_id = ready.pop(0)
+        ordered.append(action_by_id[action_id])
+        for dependent_id in dependents[action_id]:
+            remaining[dependent_id] -= 1
+            if remaining[dependent_id] == 0:
+                ready.append(dependent_id)
+        ready.sort(key=lambda value: (original_index[value], value))
+    if len(ordered) != len(action_list):
+        raise ValueError("plan action dependency graph contains a cycle")
+    return tuple(ordered)

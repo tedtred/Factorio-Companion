@@ -37,6 +37,7 @@ from factorio_companion.procedural_planner import (
     emit_belt_route_steps,
     measured_rate_per_minute,
 )
+from factorio_companion.planning.packages import order_actions_by_dependencies
 
 
 CATALOG = {
@@ -1506,6 +1507,46 @@ class ProceduralPlannerTests(unittest.TestCase):
                     progressed = True
             self.assertTrue(progressed, package_batches)
         self.assertEqual(completed, {action.id for action in actions})
+
+    def test_dependency_ordering_preserves_stability_around_prerequisites(self):
+        actions = [
+            PlanAction(
+                "dependent",
+                "build",
+                "Build dependent.",
+                {
+                    "entity": "transport-belt",
+                    "position": {"x": 1, "y": 0},
+                },
+                depends_on=("prerequisite",),
+            ),
+            PlanAction(
+                "prerequisite",
+                "build",
+                "Build prerequisite.",
+                {
+                    "entity": "transport-belt",
+                    "position": {"x": 0, "y": 0},
+                },
+            ),
+            PlanAction(
+                "later",
+                "build",
+                "Build later independent action.",
+                {
+                    "entity": "transport-belt",
+                    "position": {"x": 2, "y": 0},
+                },
+            ),
+        ]
+
+        self.assertEqual(
+            [
+                action.id
+                for action in order_actions_by_dependencies(actions)
+            ],
+            ["prerequisite", "dependent", "later"],
+        )
 
     def test_weighted_package_partition_keeps_blocks_contiguous_and_balanced(
         self,
