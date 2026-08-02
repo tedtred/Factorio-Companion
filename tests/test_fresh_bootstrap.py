@@ -4,6 +4,22 @@ import unittest
 from types import SimpleNamespace
 
 from factorio_companion.blueprint_ir import BlueprintEntity, BlueprintIR
+from factorio_companion.bootstrap.blueprints import trim_route_endpoint_overlaps
+from factorio_companion.bootstrap.environment import (
+    guaranteed_natural_output,
+    hard_blocked_tiles,
+    natural_obstacles_for_plan,
+)
+from factorio_companion.bootstrap.geometry import entity_intersects_tiles
+from factorio_companion.bootstrap.inventory import (
+    resource_patch_contract,
+    temporary_smelting_fuel,
+)
+from factorio_companion.bootstrap.power import fuel_buffer_geometry
+from factorio_companion.bootstrap.power_geometry import (
+    starter_power_fluid_guard_tiles,
+    validate_starter_power_fluid_networks,
+)
 from factorio_companion.copilot_models import (
     GoalSpec,
     InputEndpoint,
@@ -15,16 +31,6 @@ from factorio_companion.fresh_bootstrap import (
     FRESH_BOOTSTRAP_PLANNER_VERSION,
     STEAM_FUEL_RESERVE,
     BootstrapSite,
-    _entity_intersects_tiles,
-    _fuel_buffer_geometry,
-    _guaranteed_natural_output,
-    _hard_blocked_tiles,
-    _natural_obstacles_for_plan,
-    _resource_patch_contract,
-    _starter_power_fluid_guard_tiles,
-    _temporary_smelting_fuel,
-    _trim_route_endpoint_overlaps,
-    _validate_starter_power_fluid_networks,
     bootstrap_mission,
     bootstrap_worker_supply_targets,
     compile_power_direction_repair,
@@ -268,7 +274,7 @@ class FreshBootstrapTests(unittest.TestCase):
         }
 
         self.assertEqual(
-            _hard_blocked_tiles(context),
+            hard_blocked_tiles(context),
             {
                 (-48, 11),
                 (-47, 11),
@@ -294,7 +300,7 @@ class FreshBootstrapTests(unittest.TestCase):
         }
 
         self.assertNotIn((-47, 13), wreck_tiles)
-        self.assertTrue(_entity_intersects_tiles(engine, wreck_tiles))
+        self.assertTrue(entity_intersects_tiles(engine, wreck_tiles))
 
     def test_wrecks_are_optional_hard_blockers(self):
         context = {
@@ -318,9 +324,9 @@ class FreshBootstrapTests(unittest.TestCase):
             ]
         }
 
-        self.assertTrue(_hard_blocked_tiles(context))
+        self.assertTrue(hard_blocked_tiles(context))
         self.assertEqual(
-            _hard_blocked_tiles(
+            hard_blocked_tiles(
                 context,
                 allow_neutral_wrecks=True,
             ),
@@ -350,15 +356,15 @@ class FreshBootstrapTests(unittest.TestCase):
         }
 
         self.assertEqual(
-            _guaranteed_natural_output(dead_tree, "wood"),
+            guaranteed_natural_output(dead_tree, "wood"),
             2,
         )
         self.assertEqual(
-            _guaranteed_natural_output(uncertain_tree, "wood"),
+            guaranteed_natural_output(uncertain_tree, "wood"),
             0,
         )
         self.assertEqual(
-            _guaranteed_natural_output({}, "wood"),
+            guaranteed_natural_output({}, "wood"),
             1,
         )
 
@@ -429,6 +435,11 @@ class FreshBootstrapTests(unittest.TestCase):
             seed=424242,
         )
 
+        self.assertEqual(len(plan.actions), 5)
+        self.assertEqual(
+            plan.revision_hash,
+            "e69ba6a4fb05c41586305230eac533d335addc9742f0c85e7de8670b79a0c571",
+        )
         clear_actions = [
             action
             for action in plan.actions
@@ -481,7 +492,7 @@ class FreshBootstrapTests(unittest.TestCase):
             },
         }
 
-        obstacles = _natural_obstacles_for_plan(
+        obstacles = natural_obstacles_for_plan(
             plan,
             {"blockers": [tree]},
             PrototypeCatalog(),
@@ -595,7 +606,10 @@ class FreshBootstrapTests(unittest.TestCase):
 
         self.assertEqual(projection.boundary_items, {"iron-plate": 8})
         self.assertEqual(
-            [(step.item, step.craft_count, step.output_amount) for step in projection.steps],
+            [
+                (step.item, step.craft_count, step.output_amount)
+                for step in projection.steps
+            ],
             [
                 ("iron-gear-wheel", 3, 3),
                 ("transport-belt", 3, 6),
@@ -616,6 +630,11 @@ class FreshBootstrapTests(unittest.TestCase):
             seed=424242,
         )
 
+        self.assertEqual(len(plan.actions), 2)
+        self.assertEqual(
+            plan.revision_hash,
+            "30ecabcc194e72817c1589a06f74c98199806e7fbef205940aab65a7003d4a89",
+        )
         self.assertEqual(plan.revision_schema, 6)
         self.assertEqual(
             plan.planner_version,
@@ -648,7 +667,7 @@ class FreshBootstrapTests(unittest.TestCase):
             entities=(duplicate, connection),
         )
 
-        trimmed = _trim_route_endpoint_overlaps(route, (pump,))
+        trimmed = trim_route_endpoint_overlaps(route, (pump,))
 
         self.assertEqual(
             [entity.id for entity in trimmed.entities],
@@ -678,7 +697,7 @@ class FreshBootstrapTests(unittest.TestCase):
             ValueError,
             "water route touches the steam manifold",
         ):
-            _validate_starter_power_fluid_networks(
+            validate_starter_power_fluid_networks(
                 BlueprintIR("mixed", entities=(water, steam))
             )
 
@@ -692,7 +711,7 @@ class FreshBootstrapTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            _starter_power_fluid_guard_tiles((steam,)),
+            starter_power_fluid_guard_tiles((steam,)),
             {
                 (3, 4),
                 (3, 3),
@@ -732,13 +751,13 @@ class FreshBootstrapTests(unittest.TestCase):
             for index, x in enumerate((0, 1, 2))
         )
 
-        _validate_starter_power_fluid_networks(
+        validate_starter_power_fluid_networks(
             BlueprintIR("separate", entities=entities)
         )
 
     def test_smelting_fuel_matches_stack_batched_transfer_actions(self):
         self.assertEqual(
-            _temporary_smelting_fuel(
+            temporary_smelting_fuel(
                 craft_catalog(),
                 iron_plates=103,
                 copper_plates=6,
@@ -758,7 +777,7 @@ class FreshBootstrapTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            _fuel_buffer_geometry(previews),
+            fuel_buffer_geometry(previews),
             (
                 Position(-40.5, 2.5),
                 Position(-40.5, 3.5),
@@ -874,6 +893,11 @@ class FreshBootstrapTests(unittest.TestCase):
             seed=424242,
         )
 
+        self.assertEqual(len(repair.actions), 3)
+        self.assertEqual(
+            repair.revision_hash,
+            "5f7434d5934afd443cd54c39eba4572b085a79ed7f04f102993543a0961bfc0f",
+        )
         by_id = {action.id: action for action in repair.actions}
         self.assertEqual(
             by_id[
@@ -957,6 +981,10 @@ class FreshBootstrapTests(unittest.TestCase):
 
         self.assertEqual(plan.required_items, {})
         self.assertEqual(len(plan.actions), 2)
+        self.assertEqual(
+            plan.revision_hash,
+            "0e6c432dab63032c9a61b181428f7dc348e5e316e16f2af07d0ada8969f15857",
+        )
         withdraw, deliver = plan.actions
         self.assertEqual(withdraw.payload["source_unit_number"], 123)
         self.assertEqual(
@@ -1013,6 +1041,11 @@ class FreshBootstrapTests(unittest.TestCase):
             seed=424242,
         )
 
+        self.assertEqual(len(plan.actions), 19)
+        self.assertEqual(
+            plan.revision_hash,
+            "848ecd5d4c46071b27834f50d9a3f0f8826c7f56bd45504385d944c7e4001dc1",
+        )
         action_ids = [action.id for action in plan.actions]
         load_second = (
             "bootstrap-batch-order-load-iron-ore-01-02"
@@ -1080,6 +1113,11 @@ class FreshBootstrapTests(unittest.TestCase):
             seed=424242,
         )
 
+        self.assertEqual(len(plan.actions), 10)
+        self.assertEqual(
+            plan.revision_hash,
+            "4f7bc82708542d7353b7d9e8d1a08d6ee0dc74ae5bf9ac12d73787ec2ff6942b",
+        )
         iron_actions = [
             action
             for action in plan.actions
@@ -1167,6 +1205,11 @@ class FreshBootstrapTests(unittest.TestCase):
             seed=424242,
         )
 
+        self.assertEqual(len(plan.actions), 5)
+        self.assertEqual(
+            plan.revision_hash,
+            "ac2acd3ffe91204089bda5bcd86e39776c070786f0a820b0d7f462d50849b041",
+        )
         self.assertEqual(
             projection.boundary_items,
             {"copper-plate": 20, "iron-plate": 40},
@@ -1227,7 +1270,7 @@ class FreshBootstrapTests(unittest.TestCase):
         }
 
         self.assertEqual(
-            _resource_patch_contract(
+            resource_patch_contract(
                 context,
                 "iron-ore",
                 Position(25.5, 20.5),
