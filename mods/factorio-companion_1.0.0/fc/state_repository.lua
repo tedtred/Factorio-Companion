@@ -31,7 +31,6 @@ local key_context = {
   preview_renderings = "planning",
 
   executions = "execution",
-  tasks = "execution",
   work_queue = "execution",
   supply_chests = "execution",
   workers = "execution",
@@ -116,7 +115,6 @@ local function new_root(initialized_tick)
       },
       execution = {
         executions = {},
-        tasks = {},
         work_queue = {},
         supply_chests = {},
         workers = {},

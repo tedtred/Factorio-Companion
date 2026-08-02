@@ -298,14 +298,17 @@ end
 function bridge_work_queue(payload)
   local state = ensure_storage()
   local records = {}
-  local source = next(state.executions) ~= nil and
-    state.executions or state.tasks
+  local source = state.executions
   for execution_id, task in pairs(source) do
     local status = tostring(task.status or "")
+    local include_terminal = payload.include_terminal == true or
+      trim(payload.execution_id) ~= ""
+    local is_active = status == "active" or status == "working" or
+      status == "blocked" or status == "awaiting_approval"
     if (trim(payload.execution_id) == "" or
         trim(payload.execution_id) == tostring(execution_id)) and
-      (status == "active" or status == "working" or
-      status == "blocked" or status == "awaiting_approval") then
+      (trim(payload.status) == "" or trim(payload.status) == status) and
+      (include_terminal or is_active) then
       local summary = mission_api.runtime_task_summary(task)
       summary.execution_id = execution_id
       table.insert(records, summary)
@@ -331,7 +334,7 @@ end
 function bridge_cancel_execution(payload)
   local state = ensure_storage()
   local execution_id = tostring(payload.execution_id or "")
-  local execution = state.executions[execution_id] or state.tasks[execution_id]
+  local execution = state.executions[execution_id]
   if execution == nil then
     return {ok = false, error = "execution not found: " .. execution_id}
   end
@@ -360,7 +363,7 @@ function bridge_diagnostics(_payload)
     end
   end
   local active_executions = 0
-  for _, task in pairs(state.tasks) do
+  for _, task in pairs(state.executions) do
     local status = tostring(task.status or "")
     if status == "active" or status == "working" or status == "blocked" then
       active_executions = active_executions + 1
@@ -399,8 +402,7 @@ function bridge_work_package_burst(payload)
   )
   for _ = 1, maximum_actions do
     local state = ensure_storage()
-    local burst_task = state.executions[execution_id] or
-      state.tasks[execution_id]
+    local burst_task = state.executions[execution_id]
     local burst_package = burst_task and find_work_package(
       burst_task,
       tostring(payload.package_id or "")
@@ -414,7 +416,7 @@ function bridge_work_package_burst(payload)
       break
     end
     state = ensure_storage()
-    burst_task = state.executions[execution_id] or state.tasks[execution_id]
+    burst_task = state.executions[execution_id]
     burst_package = burst_task and find_work_package(
       burst_task,
       tostring(payload.package_id or "")
@@ -598,20 +600,6 @@ register_bridge_operation(
 )
 register_bridge_operation(
   "publish_alert", "mutation", "conversation", bridge_publish_alert, false, true
-)
-
-register_bridge_operation(
-  "propose", "mutation", "plan", bridge_propose, false, true, true
-)
-register_bridge_operation(
-  "apply", "mutation", "execute", bridge_apply, false, true, true
-)
-register_bridge_operation("tasks", "query", "read", bridge_tasks, true, false, true)
-register_bridge_operation(
-  "upsert_task", "mutation", "execute", bridge_upsert_task, false, true, true
-)
-register_bridge_operation(
-  "worker_step", "mutation", "execute", bridge_worker_step, false, false, true
 )
 
 function handle_bridge(command)

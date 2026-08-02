@@ -151,26 +151,6 @@ function announce_plan(plan)
   print_to_player(player, message)
 end
 
-function bridge_propose(payload)
-  local state = ensure_storage()
-  local plan = payload.plan
-  local ok, error_message = validate_plan_shape(plan)
-  if not ok then
-    return {ok = false, error = error_message}
-  end
-
-  if state.plans[plan.id] ~= nil and state.plans[plan.id].status ~= "denied" then
-    return {ok = false, error = "plan already exists: " .. plan.id}
-  end
-
-  plan.status = "pending_approval"
-  plan.created_tick = game.tick
-  state.plans[plan.id] = plan
-  add_event("plan_pending_approval", {plan_id = plan.id, title = plan.title})
-  announce_plan(plan)
-  return {ok = true, plan = plan_summary(plan)}
-end
-
 function can_place_entity_ghost(surface, force, ghost)
   local position = table_to_position(ghost.position)
   local direction = tonumber(ghost.direction) or defines.direction.north
@@ -743,7 +723,7 @@ function bridge_stage_plan(payload)
   local existing = state.plans[plan.id]
   if existing ~= nil and existing.revision_hash == plan.revision_hash then
     local existing_task = state.executions[existing.execution_id] or
-      state.tasks[existing.task_id]
+      state.executions[existing.task_id]
     return {
       ok = true,
       plan = plan_summary(existing),
@@ -752,7 +732,7 @@ function bridge_stage_plan(payload)
     }
   end
   if existing ~= nil and existing.status == "approved" then
-    local existing_task = state.tasks[existing.task_id]
+    local existing_task = state.executions[existing.task_id]
     if existing_task ~= nil and tonumber(existing_task.current_step or 0) > 2 then
       return {
         ok = false,
@@ -800,7 +780,7 @@ function bridge_stage_plan(payload)
   end
   state.plans[plan.id] = plan
   state.executions[task.id] = task
-  state.tasks[task.id] = task
+  state.executions[task.id] = task
   if mission_context ~= nil then
     mission_api.commit_subplan(mission_context, plan, task)
   end
@@ -899,89 +879,6 @@ function create_tag(force, surface, tag)
   return nil
 end
 
-function bridge_apply(payload)
-  local state = ensure_storage()
-  local plan_id = payload.plan_id
-  local plan = state.plans[plan_id]
-  if plan == nil then
-    return {ok = false, error = "plan not found: " .. tostring(plan_id)}
-  end
-  if plan.status ~= "approved" then
-    return {ok = false, error = "plan must be approved before apply; current status is " .. tostring(plan.status)}
-  end
-
-  local surface = get_surface(plan.surface)
-  local force = get_force(plan.force)
-  local validation_errors = {}
-  for _, ghost in ipairs(plan.entity_ghosts or {}) do
-    local ok, error_message = can_place_entity_ghost(surface, force, ghost)
-    if not ok then
-      table.insert(validation_errors, error_message)
-    end
-  end
-
-  if #validation_errors > 0 then
-    plan.status = "blocked"
-    plan.blocked_tick = game.tick
-    plan.errors = validation_errors
-    add_event("plan_blocked", {plan_id = plan_id, errors = validation_errors})
-    return {ok = false, status = "blocked", errors = validation_errors}
-  end
-
-  local created_entities = 0
-  local created_tiles = 0
-  local created_tags = 0
-  local apply_errors = {}
-
-  for _, ghost in ipairs(plan.entity_ghosts or {}) do
-    local ok, result = pcall(create_entity_ghost, surface, force, ghost, plan_id)
-    if ok and result ~= nil then
-      created_entities = created_entities + 1
-    else
-      table.insert(apply_errors, tostring(result))
-    end
-  end
-
-  for _, ghost in ipairs(plan.tile_ghosts or {}) do
-    local ok, result = pcall(create_tile_ghost, surface, force, ghost)
-    if ok and result ~= nil then
-      created_tiles = created_tiles + 1
-    else
-      table.insert(apply_errors, tostring(result))
-    end
-  end
-
-  for _, tag in ipairs(plan.tags or {}) do
-    local created = create_tag(force, surface, tag)
-    if created ~= nil then
-      created_tags = created_tags + 1
-    end
-  end
-
-  if #apply_errors > 0 then
-    plan.status = "blocked"
-    plan.errors = apply_errors
-    add_event("plan_blocked", {plan_id = plan_id, errors = apply_errors})
-    return {ok = false, status = "blocked", errors = apply_errors}
-  end
-
-  plan.status = "applied"
-  plan.applied_tick = game.tick
-  plan.applied_counts = {
-    entity_ghosts = created_entities,
-    tile_ghosts = created_tiles,
-    tags = created_tags
-  }
-  add_event("plan_applied", {plan_id = plan_id, counts = plan.applied_counts})
-  print_to_player(find_player(plan.target_player), "Companion applied ghosts for " .. plan_id .. ".")
-
-  return {
-    ok = true,
-    status = "applied",
-    counts = plan.applied_counts
-  }
-end
-
 function bridge_poll(payload)
   local state = ensure_storage()
   state.last_service_tick = game.tick
@@ -994,19 +891,13 @@ function bridge_poll(payload)
   end
 
   local events = {}
-  if tonumber(payload.version) == 2 then
-    local after = tonumber(payload.after) or 0
-    for _, event in ipairs(state.events) do
-      if event.id > after then
-        table.insert(events, event)
-        if #events >= limit then
-          break
-        end
+  local after = tonumber(payload.after) or 0
+  for _, event in ipairs(state.events) do
+    if event.id > after then
+      table.insert(events, event)
+      if #events >= limit then
+        break
       end
-    end
-  else
-    for _ = 1, math.min(limit, #state.events) do
-      table.insert(events, table.remove(state.events, 1))
     end
   end
   return {
@@ -1046,54 +937,6 @@ function bridge_plans(payload)
     table.insert(plans, plan_summary(state.plans[keys[index]]))
   end
   return {ok = true, plans = plans, next_cursor = next_cursor}
-end
-
-function bridge_tasks(payload)
-  local state = ensure_storage()
-  local tasks = {}
-  local status = payload.status
-  local filtered = {}
-  for id, task in pairs(state.tasks) do
-    if status == nil or status == "" or task.status == status then
-      filtered[id] = task
-    end
-  end
-  local keys = sorted_keys(filtered)
-  local first, last, next_cursor = page_bounds(payload, #keys)
-  for index = first, last do
-    local task = filtered[keys[index]]
-    table.insert(
-      tasks,
-      payload.runtime_summary == true and
-        mission_api.runtime_task_summary(task) or task
-    )
-  end
-  return {ok = true, tasks = tasks, next_cursor = next_cursor}
-end
-
-function bridge_upsert_task(payload)
-  local task = payload.task
-  if type(task) ~= "table" or trim(task.id) == "" then
-    return {ok = false, error = "task.id is required"}
-  end
-  local state = ensure_storage()
-  local existing = state.tasks[task.id]
-  if existing ~= nil and existing.revision_hash ~= nil and existing.revision_hash ~= "" then
-    if task.revision_hash ~= existing.revision_hash then
-      return {ok = false, error = "task revision hash cannot be changed through upsert_task"}
-    end
-    if tonumber(task.current_step or 0) < tonumber(existing.current_step or 0) then
-      return {ok = true, task = task_summary(existing), stale = true}
-    end
-  end
-  task.owner_player = task.owner_player or task.target_player
-  state.tasks[task.id] = task
-  if task.status == "awaiting_approval" then
-    local player = find_player(task.target_player)
-    print_to_player(player, "Companion drafted task " .. task.id .. ": " .. tostring(task.title) ..
-      ". Use /fc approve " .. task.id .. " to let me start.")
-  end
-  return {ok = true, task = task_summary(task)}
 end
 
 function bridge_say(payload)

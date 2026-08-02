@@ -1056,7 +1056,7 @@ mission_api.bridge_bootstrap_finalize = function(payload)
   end
 
   local measured_rates = {}
-  for _, task in pairs(state.tasks or {}) do
+  for _, task in pairs(state.executions or {}) do
     if tostring(task.mission_id or "") == mission_id then
       if tostring(task.status or "") ~= "complete" then
         return {
@@ -1104,7 +1104,7 @@ mission_api.bridge_bootstrap_finalize = function(payload)
   end
   local contributing_workers = {}
   for _, committed in pairs(state.executed_actions or {}) do
-    local task = state.tasks[tostring(committed.task_id or "")]
+    local task = state.executions[tostring(committed.task_id or "")]
     local worker_id = tostring(committed.worker_id or "")
     if task ~= nil and
       tostring(task.mission_id or "") == mission_id and

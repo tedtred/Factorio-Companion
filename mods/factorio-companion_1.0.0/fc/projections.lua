@@ -27,7 +27,7 @@ end
 function task_summaries()
   local state = ensure_storage()
   local result = {}
-  for _, task in pairs(state.tasks) do
+  for _, task in pairs(state.executions) do
     table.insert(result, task_summary(task))
   end
   return result

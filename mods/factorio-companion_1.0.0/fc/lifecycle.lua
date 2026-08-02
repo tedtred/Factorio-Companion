@@ -102,8 +102,8 @@ mission_api.test_spectator_status = function()
     deliveries = deliveries + #values
   end
   local verification = {}
-  for _, task_id in ipairs(sorted_keys(state.tasks)) do
-    local task = state.tasks[task_id]
+  for _, task_id in ipairs(sorted_keys(state.executions)) do
+    local task = state.executions[task_id]
     if task.status == "working" or task.status == "blocked" or
       task.status == "active" then
       table.insert(verification, {

@@ -16,7 +16,7 @@ mission_api.test_approve_plan = function(plan_id)
   if plan.status ~= "pending_approval" then
     return {ok = false, error = "plan is not pending approval"}
   end
-  local task = state.tasks[plan.task_id]
+  local task = state.executions[plan.task_id]
   if task == nil or task.revision_hash ~= plan.revision_hash then
     return {ok = false, error = "matching task revision is missing"}
   end
@@ -233,7 +233,7 @@ mission_api.test_fixture_report = function(task_id)
     return {ok = false, error = "fixture reporting is disabled without the test-helper mod"}
   end
   local state = ensure_storage()
-  local task = state.tasks[tostring(task_id or "")]
+  local task = state.executions[tostring(task_id or "")]
   if task == nil then
     return {ok = false, error = "task not found"}
   end

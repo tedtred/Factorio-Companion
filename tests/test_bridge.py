@@ -4,16 +4,14 @@ import unittest
 from factorio_companion.bridge import FactorioBridge, _extract_json_object
 from factorio_companion.copilot_models import (
     CatalogProfile,
+    GoalSpec,
     MissionEnvelope,
     MissionSpec,
     MissionStage,
     MissionState,
-    GoalSpec,
     ModuleTemplate,
     PlanRevision,
 )
-from factorio_companion.models import BuildPlan, EntityGhost, Position
-from factorio_companion.tasks import CompanionTask, TaskStatus, TaskStep, StepType
 
 
 class FakeRcon:
@@ -27,7 +25,10 @@ class FakeRcon:
 
 class BridgeTests(unittest.TestCase):
     def test_extracts_json_from_noisy_output(self):
-        self.assertEqual(_extract_json_object("log line\n{\"ok\":true,\"value\":3}\n"), {"ok": True, "value": 3})
+        self.assertEqual(
+            _extract_json_object('log line\n{"ok":true,"value":3}\n'),
+            {"ok": True, "value": 3},
+        )
 
     def test_bridge_includes_secret_and_compact_json(self):
         rcon = FakeRcon()
@@ -40,51 +41,21 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(payload["version"], 2)
         self.assertTrue(payload["request_id"].startswith("py-"))
 
-    def test_propose_serializes_plan(self):
-        class PlanRcon(FakeRcon):
+    def test_tasks_are_a_read_only_work_queue_projection(self):
+        class ExecutionRcon(FakeRcon):
             def execute(self, command: str) -> str:
                 self.commands.append(command)
-                return '{"ok":true,"plan":{"status":"pending_approval"}}'
+                return (
+                    '{"ok":true,"work":[{"id":"execution-1",'
+                    '"status":"active","steps":[]}]}'
+                )
 
-        plan = BuildPlan(
-            id="fc-blue-1",
-            title="Test",
-            summary="summary",
-            target_player=1,
-            force="player",
-            surface="nauvis",
-            anchor=Position(0, 0),
-            entity_ghosts=[EntityGhost("assembling-machine-1", Position(1, 2))],
-        )
-        rcon = PlanRcon()
+        rcon = ExecutionRcon()
         bridge = FactorioBridge(rcon)
-        self.assertEqual(bridge.propose(plan)["plan"]["status"], "pending_approval")
+        self.assertEqual(bridge.tasks()[0].id, "execution-1")
         payload = json.loads(rcon.commands[0].removeprefix("/fcbridge "))
-        self.assertEqual(payload["plan"]["entity_ghosts"][0]["name"], "assembling-machine-1")
-
-    def test_upsert_task_serializes_task(self):
-        class TaskRcon(FakeRcon):
-            def execute(self, command: str) -> str:
-                self.commands.append(command)
-                return '{"ok":true,"task":{"id":"fc-task-1","status":"awaiting_approval"}}'
-
-        task = CompanionTask(
-            id="fc-task-1",
-            title="Fix power",
-            skill="fix_power",
-            goal="fix power",
-            force="player",
-            surface="nauvis",
-            target_player=1,
-            status=TaskStatus.AWAITING_APPROVAL,
-            steps=[TaskStep("inspect", StepType.INSPECT, "Inspect power")],
-        )
-        rcon = TaskRcon()
-        bridge = FactorioBridge(rcon)
-        self.assertEqual(bridge.upsert_task(task)["task"]["id"], "fc-task-1")
-        payload = json.loads(rcon.commands[0].removeprefix("/fcbridge "))
-        self.assertEqual(payload["action"], "upsert_task")
-        self.assertEqual(payload["task"]["status"], "awaiting_approval")
+        self.assertEqual(payload["action"], "work_queue")
+        self.assertTrue(payload["include_terminal"])
 
     def test_acknowledges_events_with_an_idempotency_key(self):
         class AckRcon(FakeRcon):
@@ -126,7 +97,9 @@ class BridgeTests(unittest.TestCase):
         FactorioBridge(rcon).stage_plan(plan)
         payload = json.loads(rcon.commands[0].removeprefix("/fcbridge "))
         self.assertEqual(payload["action"], "stage_plan")
-        self.assertEqual(payload["plan"]["revision_hash"], payload["task"]["revision_hash"])
+        self.assertEqual(
+            payload["plan"]["revision_hash"], payload["task"]["revision_hash"]
+        )
         self.assertIn(payload["plan"]["revision_hash"], payload["idempotency_key"])
 
     def test_reads_inputs_and_advances_packages_without_request_cache(self):
@@ -264,9 +237,7 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse(profile.enemy_bases_enabled)
         self.assertEqual(sector.id, "spawn")
         self.assertEqual(patches[0].resource, "iron-ore")
-        survey_payload = json.loads(
-            rcon.commands[-1].removeprefix("/fcbridge ")
-        )
+        survey_payload = json.loads(rcon.commands[-1].removeprefix("/fcbridge "))
         self.assertEqual(survey_payload["radius"], 384)
         self.assertEqual(
             survey_payload["observer_worker_id"],
@@ -331,9 +302,7 @@ class BridgeTests(unittest.TestCase):
                     },
                     "synthetic_start": True,
                 }
-                return json.dumps(
-                    {"ok": True, "bootstrap_state": bootstrap}
-                )
+                return json.dumps({"ok": True, "bootstrap_state": bootstrap})
 
         rcon = WorldStateRcon()
         bridge = FactorioBridge(rcon)
@@ -342,9 +311,7 @@ class BridgeTests(unittest.TestCase):
             ["sector-1", "sector-2"],
         )
         bounded_rcon = WorldStateRcon()
-        bounded = FactorioBridge(bounded_rcon).survey_sectors(
-            max_items=1
-        )
+        bounded = FactorioBridge(bounded_rcon).survey_sectors(max_items=1)
         self.assertEqual([sector.id for sector in bounded], ["sector-1"])
         self.assertEqual(len(bounded_rcon.commands), 1)
         self.assertEqual(
@@ -360,9 +327,7 @@ class BridgeTests(unittest.TestCase):
             synthetic_start=True,
         )
         self.assertTrue(state.synthetic_start)
-        bootstrap_payload = json.loads(
-            rcon.commands[-1].removeprefix("/fcbridge ")
-        )
+        bootstrap_payload = json.loads(rcon.commands[-1].removeprefix("/fcbridge "))
         self.assertEqual(
             bootstrap_payload["idempotency_key"],
             "bootstrap:1:player:nauvis",

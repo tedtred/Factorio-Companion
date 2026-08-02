@@ -113,8 +113,8 @@ class ArchitectureContractTests(unittest.TestCase):
             )
         )
         removed = set(manifest["removed_operations"])
-        self.assertTrue(removed.issubset(registered))
-        self.assertEqual(registered - removed, set(manifest["operations"]))
+        self.assertTrue(removed.isdisjoint(registered))
+        self.assertEqual(registered, set(manifest["operations"]))
 
     def test_module_and_function_size_debt_is_explicit(self):
         exemptions = json.loads(

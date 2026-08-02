@@ -1873,6 +1873,7 @@ function apply_task_result(state, task, step, record, status, message)
     status = status,
     message = status ~= "blocked" and message or nil,
     error = status == "blocked" and message or nil,
+    execution = task,
     task = task
   }
 end

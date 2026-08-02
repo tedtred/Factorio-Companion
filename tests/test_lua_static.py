@@ -1,20 +1,19 @@
-from pathlib import Path
 import json
 import re
 import unittest
-
+from pathlib import Path
 
 MOD_ROOT = Path("mods/factorio-companion_1.0.0")
 CONTROL_ROOT = (MOD_ROOT / "control.lua").read_text(encoding="utf-8")
-CONTROL = CONTROL_ROOT + "\n" + "\n".join(
-    (MOD_ROOT / (module.replace(".", "/") + ".lua")).read_text(
-        encoding="utf-8"
+CONTROL = (
+    CONTROL_ROOT
+    + "\n"
+    + "\n".join(
+        (MOD_ROOT / (module.replace(".", "/") + ".lua")).read_text(encoding="utf-8")
+        for module in re.findall(r'require\("([^"]+)"\)', CONTROL_ROOT)
     )
-    for module in re.findall(r'require\("([^"]+)"\)', CONTROL_ROOT)
 )
-CONTROL += "\n" + (MOD_ROOT / "fc" / "state_repository.lua").read_text(
-    encoding="utf-8"
-)
+CONTROL += "\n" + (MOD_ROOT / "fc" / "state_repository.lua").read_text(encoding="utf-8")
 PRODUCTION_FIXTURE = Path(
     "mods/factorio-companion-test-helper_1.0.0/fixture.lua"
 ).read_text(encoding="utf-8")
@@ -57,13 +56,9 @@ class LuaStaticTests(unittest.TestCase):
             declaration = re.match(r"^local\s+([^=]+?)(?:\s*=|$)", line)
             if declaration is None:
                 continue
-            names = [
-                name.strip()
-                for name in declaration.group(1).split(",")
-            ]
+            names = [name.strip() for name in declaration.group(1).split(",")]
             if names and all(
-                re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
-                for name in names
+                re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) for name in names
             ):
                 local_bindings += len(names)
         self.assertLessEqual(local_bindings, 190)
@@ -83,10 +78,12 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("add_chart_tag", CONTROL)
         self.assertNotIn('name = "assembling-machine-1"', CONTROL)
 
-    def test_task_and_worker_actions_are_exposed(self):
-        self.assertIn('"upsert_task"', CONTROL)
-        self.assertIn('"worker_step"', CONTROL)
-        self.assert_bridge_operation("tasks")
+    def test_execution_and_worker_actions_are_exposed(self):
+        self.assertNotIn('register_bridge_operation("upsert_task"', CONTROL)
+        self.assertNotIn('register_bridge_operation("worker_step"', CONTROL)
+        self.assertNotIn('register_bridge_operation("tasks"', CONTROL)
+        self.assert_bridge_operation("work_queue")
+        self.assert_bridge_operation("work_package_step")
         self.assertIn("worker_build_entity", CONTROL)
 
     def test_worker_requires_approval_and_materials(self):
@@ -129,8 +126,9 @@ class LuaStaticTests(unittest.TestCase):
         )
 
     def test_crafting_is_time_gated(self):
-        self.assertIn("record.crafting", CONTROL)
-        self.assertIn("finish_tick", CONTROL)
+        self.assertIn("worker.begin_crafting", CONTROL)
+        self.assertIn("worker.crafting_queue_size", CONTROL)
+        self.assertIn("hand-crafting queue ended", CONTROL)
 
     def test_completed_bootstrap_state_is_monotonic(self):
         start = CONTROL.index(
@@ -203,8 +201,9 @@ class LuaStaticTests(unittest.TestCase):
             CONTROL,
         )
         supply_origin = CONTROL[
-            CONTROL.index("function worker_supply_origin") :
-            CONTROL.index("function worker_logistic_network")
+            CONTROL.index("function worker_supply_origin") : CONTROL.index(
+                "function worker_logistic_network"
+            )
         ]
         self.assertIn(
             "WORKER_REACH_DISTANCE - WORKER_SUPPLY_ARRIVAL_DISTANCE - 0.5",
@@ -224,8 +223,9 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn(
             "mission_api.worker_position_is_stable",
             CONTROL[
-                CONTROL.index("function worker_supply_origin") :
-                CONTROL.index("function worker_logistic_network")
+                CONTROL.index("function worker_supply_origin") : CONTROL.index(
+                    "function worker_logistic_network"
+                )
             ],
         )
 
@@ -267,9 +267,7 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn('"path request timed out twice"', pending_path)
 
     def test_worker_approaches_from_its_current_side_first(self):
-        start = CONTROL.index(
-            "mission_api.worker_approach_positions = function"
-        )
+        start = CONTROL.index("mission_api.worker_approach_positions = function")
         end = CONTROL.index(
             "mission_api.worker_blocks_build_site = function",
             start,
@@ -293,12 +291,8 @@ class LuaStaticTests(unittest.TestCase):
             start,
         )
         destination = CONTROL[start:end]
-        alternate = destination.index(
-            "if record.path_uses_approach_alternates then"
-        )
-        repath = destination.index(
-            "if (record.repath_count or 0) < 1 then"
-        )
+        alternate = destination.index("if record.path_uses_approach_alternates then")
+        repath = destination.index("if (record.repath_count or 0) < 1 then")
         self.assertLess(alternate, repath)
         self.assertIn(
             "return request_worker_path(record, entity, alternate)",
@@ -357,9 +351,7 @@ class LuaStaticTests(unittest.TestCase):
         )
 
     def test_worker_revalidates_cached_positions_during_concurrent_builds(self):
-        stable_start = CONTROL.index(
-            "mission_api.worker_position_is_stable = function"
-        )
+        stable_start = CONTROL.index("mission_api.worker_position_is_stable = function")
         stable_end = CONTROL.index(
             "mission_api.worker_stand_position = function",
             stable_start,
@@ -370,9 +362,7 @@ class LuaStaticTests(unittest.TestCase):
         package_end = CONTROL.index("function bridge_secret", package_start)
         package_step = CONTROL[package_start:package_end]
         self.assertGreaterEqual(
-            package_step.count(
-                "not mission_api.worker_position_is_stable("
-            ),
+            package_step.count("not mission_api.worker_position_is_stable("),
             2,
         )
         self.assertIn("record.approach_action_key == approach_key", package_step)
@@ -404,9 +394,7 @@ class LuaStaticTests(unittest.TestCase):
         self.assertNotIn(".teleport(", build)
 
     def test_belt_builds_and_transfers_may_use_walkable_belt_approaches(self):
-        stable_start = CONTROL.index(
-            "mission_api.worker_position_is_stable = function"
-        )
+        stable_start = CONTROL.index("mission_api.worker_position_is_stable = function")
         stable_end = CONTROL.index(
             "mission_api.worker_stand_position = function",
             stable_start,
@@ -423,8 +411,7 @@ class LuaStaticTests(unittest.TestCase):
             package_step,
         )
         self.assertIn(
-            "worker_origin(task, surface),\n"
-            "        allow_belt_approach",
+            "worker_origin(task, surface),\n        allow_belt_approach",
             package_step,
         )
 
@@ -601,7 +588,9 @@ class LuaStaticTests(unittest.TestCase):
         )
         self.assertIn("production_machines = production_machines", CONTROL)
         self.assertIn("approved_recipe = payload.recipe", CONTROL)
-        self.assertIn("products_finished = tonumber(machine.products_finished)", CONTROL)
+        self.assertIn(
+            "products_finished = tonumber(machine.products_finished)", CONTROL
+        )
         self.assertIn("path_status = record.path_status", CONTROL)
         self.assertIn("path_requested_tick = record.path_requested_tick", CONTROL)
         self.assertIn("last_progress_tick = record.last_progress_tick", CONTROL)
@@ -669,7 +658,7 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("mineable_products = mineable_products", CONTROL)
         self.assert_bridge_operation("work_package_step")
         self.assertIn("runtime_work_package_summary", CONTROL)
-        self.assertIn("payload.runtime_summary == true", CONTROL)
+        self.assertIn("mission_api.runtime_task_summary(task)", CONTROL)
         self.assertIn("payload.compact == true", CONTROL)
         self.assertIn("surface.request_path", CONTROL)
         self.assertIn("on_script_path_request_finished", CONTROL)
@@ -802,11 +791,12 @@ class LuaStaticTests(unittest.TestCase):
             CONTROL,
         )
         worker_mining = CONTROL[
-            CONTROL.index("mission_api.worker_mine_entity = function") :
-            CONTROL.index("mission_api.credit_physical_craft_trigger")
+            CONTROL.index("mission_api.worker_mine_entity = function") : CONTROL.index(
+                "mission_api.credit_physical_craft_trigger"
+            )
         ]
         self.assertIn(
-            'worker.mining_state = {mining = false}',
+            "worker.mining_state = {mining = false}",
             worker_mining,
         )
         missing_resource_fallback = worker_mining.index(
@@ -823,10 +813,14 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("worker.update_selected_entity(target.position)", CONTROL)
         self.assertIn("worker.selected = target", CONTROL)
         action_dispatch = CONTROL[
-            CONTROL.index('local action_id = tostring(batch[package.current_action + 1])') :
-            CONTROL.index("local ok_action", CONTROL.index(
-                'local action_id = tostring(batch[package.current_action + 1])'
-            ))
+            CONTROL.index(
+                "local action_id = tostring(batch[package.current_action + 1])"
+            ) : CONTROL.index(
+                "local ok_action",
+                CONTROL.index(
+                    "local action_id = tostring(batch[package.current_action + 1])"
+                ),
+            )
         ]
         self.assertIn(
             'mission_api.finish_worker_movement(record, worker, "working")',
@@ -889,17 +883,19 @@ class LuaStaticTests(unittest.TestCase):
 
     def test_synthetic_approval_is_fixture_gated(self):
         self.assertIn('script.active_mods["factorio-companion-test-helper"]', CONTROL)
-        self.assertIn("synthetic approval is disabled without the test-helper mod", CONTROL)
-        self.assertIn("fixture cancellation is disabled without the test-helper mod", CONTROL)
+        self.assertIn(
+            "synthetic approval is disabled without the test-helper mod", CONTROL
+        )
+        self.assertIn(
+            "fixture cancellation is disabled without the test-helper mod", CONTROL
+        )
         self.assertIn("if mission_api.test_helper_enabled() then", CONTROL)
         self.assertNotIn("test_mutate", CONTROL)
-        self.assertIn('prepare_campaign_area = prepare_campaign_area', HELPER_MUTATIONS)
+        self.assertIn("prepare_campaign_area = prepare_campaign_area", HELPER_MUTATIONS)
         self.assertNotIn("instant_complete", HELPER_MUTATIONS)
         self.assertNotIn("instant_verify", HELPER_MUTATIONS)
         enabled = {
-            mod["name"]
-            for mod in PRODUCTION_MOD_LIST["mods"]
-            if mod.get("enabled")
+            mod["name"] for mod in PRODUCTION_MOD_LIST["mods"] if mod.get("enabled")
         }
         self.assertNotIn("factorio-companion-test-helper", enabled)
 

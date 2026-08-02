@@ -13,9 +13,9 @@ from .copilot_models import (
     FluidEndpoint,
     InputEndpoint,
     MissionState,
+    ModuleTemplate,
     Observation,
     PlanRevision,
-    ModuleTemplate,
     RailNetworkSpec,
     ResearchPlan,
     TechnologySpec,
@@ -32,8 +32,7 @@ from .world_state import (
 
 
 class RconExecutor(Protocol):
-    def execute(self, command: str) -> str:
-        ...
+    def execute(self, command: str) -> str: ...
 
 
 class BridgeError(RuntimeError):
@@ -68,7 +67,7 @@ class FactorioBridge:
         secret: str = "",
         snapshot_radius: int = 128,
         protocol_version: int = 2,
-    ) -> "FactorioBridge":
+    ) -> FactorioBridge:
         return cls(
             RconClient(host, port, password),
             secret=secret,
@@ -135,7 +134,9 @@ class FactorioBridge:
         response = self._request(payload)
         return Observation.from_dict(response.get("observation", {}))
 
-    def prototype_catalog(self, force: str = "player", page_size: int = 100) -> dict[str, Any]:
+    def prototype_catalog(
+        self, force: str = "player", page_size: int = 100
+    ) -> dict[str, Any]:
         recipes = self._collect_pages(
             "catalog",
             "recipes",
@@ -243,9 +244,7 @@ class FactorioBridge:
                 "force": force,
             }
         )
-        return WorldProfile.from_dict(
-            dict(response.get("world_profile") or {})
-        )
+        return WorldProfile.from_dict(dict(response.get("world_profile") or {}))
 
     def record_world_survey(
         self,
@@ -268,9 +267,7 @@ class FactorioBridge:
                 "observer_worker_id": observer_worker_id,
             }
         )
-        sector = SurveySector.from_dict(
-            dict(response.get("survey_sector") or {})
-        )
+        sector = SurveySector.from_dict(dict(response.get("survey_sector") or {}))
         patches = tuple(
             ResourcePatch.from_dict(value)
             for value in response.get("resource_patches", [])
@@ -346,13 +343,9 @@ class FactorioBridge:
                 "initial_inventory": initial_inventory or {},
                 "synthetic_start": synthetic_start,
             },
-            idempotency_key=(
-                f"bootstrap:{player_index}:{force}:{surface}"
-            ),
+            idempotency_key=(f"bootstrap:{player_index}:{force}:{surface}"),
         )
-        state = BootstrapState.from_dict(
-            dict(response.get("bootstrap_state") or {})
-        )
+        state = BootstrapState.from_dict(dict(response.get("bootstrap_state") or {}))
         if state is None:
             raise BridgeError("bridge returned no bootstrap state")
         return state
@@ -398,22 +391,15 @@ class FactorioBridge:
         option_key = (
             ""
             if clear_wrecks is None
-            else (
-                ":clear-wrecks"
-                if clear_wrecks
-                else ":keep-wrecks"
-            )
+            else (":clear-wrecks" if clear_wrecks else ":keep-wrecks")
         )
         response = self._request(
             payload,
             idempotency_key=(
-                f"bootstrap-start:{mission_id}:{envelope_hash}"
-                f"{option_key}"
+                f"bootstrap-start:{mission_id}:{envelope_hash}{option_key}"
             ),
         )
-        state = BootstrapState.from_dict(
-            dict(response.get("bootstrap_state") or {})
-        )
+        state = BootstrapState.from_dict(dict(response.get("bootstrap_state") or {}))
         if state is None:
             raise BridgeError("bridge returned no bootstrap state")
         return state
@@ -487,9 +473,7 @@ class FactorioBridge:
             },
             idempotency_key=f"bootstrap-cancel:{bootstrap_id}",
         )
-        state = BootstrapState.from_dict(
-            dict(response.get("bootstrap_state") or {})
-        )
+        state = BootstrapState.from_dict(dict(response.get("bootstrap_state") or {}))
         if state is None:
             raise BridgeError("bridge returned no bootstrap state")
         return state
@@ -563,9 +547,7 @@ class FactorioBridge:
             current = dict(response.get("catalog_profile") or {})
             if profile is None:
                 profile = current
-            entries.extend(
-                dict(value) for value in current.get("entries", [])
-            )
+            entries.extend(dict(value) for value in current.get("entries", []))
             cursor = response.get("next_cursor")
             if cursor in {None, ""}:
                 break
@@ -595,9 +577,7 @@ class FactorioBridge:
             current = dict(response.get("catalog_status") or {})
             if status is None:
                 status = current
-            targets.extend(
-                dict(value) for value in current.get("targets", [])
-            )
+            targets.extend(dict(value) for value in current.get("targets", []))
             cursor = response.get("next_cursor")
             if cursor in {None, ""}:
                 break
@@ -645,9 +625,7 @@ class FactorioBridge:
             payload["player_index"] = player_index
         return self._request(
             payload,
-            idempotency_key=(
-                f"mission-architecture:{mission_id}:{selected}"
-            ),
+            idempotency_key=(f"mission-architecture:{mission_id}:{selected}"),
         )
 
     def module_templates(
@@ -704,9 +682,7 @@ class FactorioBridge:
 
     def capabilities(self, force: str = "player") -> CapabilitySnapshot:
         response = self._request({"action": "capabilities", "force": force})
-        return CapabilitySnapshot.from_dict(
-            dict(response.get("capabilities") or {})
-        )
+        return CapabilitySnapshot.from_dict(dict(response.get("capabilities") or {}))
 
     def propose(self, plan: BuildPlan) -> dict[str, Any]:
         return self._request(
@@ -764,13 +740,9 @@ class FactorioBridge:
             {
                 "action": "stage_mission",
                 "mission": mission.to_dict(),
-                "research_plans": {
-                    plan.id: plan.to_dict() for plan in research_plans
-                },
+                "research_plans": {plan.id: plan.to_dict() for plan in research_plans},
                 "catalog_profile": (
-                    catalog_profile.to_dict()
-                    if catalog_profile is not None
-                    else None
+                    catalog_profile.to_dict() if catalog_profile is not None else None
                 ),
                 "module_templates": [
                     template.to_dict() for template in module_templates
@@ -833,15 +805,8 @@ class FactorioBridge:
                 "capability_fingerprint": capability_fingerprint,
             },
             idempotency_key=(
-                f"research:{mission_id}:{stage_id}:{plan.id}:"
-                f"{capability_fingerprint}"
+                f"research:{mission_id}:{stage_id}:{plan.id}:{capability_fingerprint}"
             ),
-        )
-
-    def upsert_task(self, task: CompanionTask) -> dict[str, Any]:
-        return self._request(
-            {"action": "upsert_task", "task": task.to_dict()},
-            idempotency_key=f"task:{task.id}:{task.current_step}:{task.status.value}",
         )
 
     def tasks(
@@ -850,20 +815,27 @@ class FactorioBridge:
         *,
         runtime_summary: bool = False,
     ) -> list[CompanionTask]:
-        payload: dict[str, Any] = {"action": "tasks"}
+        payload: dict[str, Any] = {"include_terminal": True}
         if status:
             payload["status"] = status
-        if runtime_summary:
-            payload["runtime_summary"] = True
         return [
             CompanionTask.from_dict(task)
-            for task in self._collect_pages("tasks", "tasks", {**payload, "limit": 100})
+            for task in self._collect_pages(
+                "work_queue",
+                "work",
+                {**payload, "limit": 100},
+            )
         ]
 
     def worker_step(self, task_id: str, step: TaskStep) -> dict[str, Any]:
         action_key = str(step.action.get("idempotency_key") or f"{task_id}:{step.id}")
         return self._request(
-            {"action": "worker_step", "task_id": task_id, "step": step.to_dict()},
+            {
+                "action": "work_package_step",
+                "execution_id": task_id,
+                "phase_only": True,
+                "compact": False,
+            },
             idempotency_key=action_key,
         )
 
@@ -877,7 +849,7 @@ class FactorioBridge:
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "action": "work_package_step",
-            "task_id": task_id,
+            "execution_id": task_id,
             "package_id": package_id,
         }
         if compact:
@@ -931,7 +903,9 @@ class FactorioBridge:
             idempotency_key=f"alert:{fingerprint}:{tick}",
         )
 
-    def execute_observation_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    def execute_observation_tool(
+        self, name: str, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
         categories = {
             "inspect_factory": "overview",
             "inspect_production": "production",
@@ -954,11 +928,7 @@ class FactorioBridge:
         max_items: int | None = None,
     ) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
-        bounded_max = (
-            max(1, int(max_items))
-            if max_items is not None
-            else None
-        )
+        bounded_max = max(1, int(max_items)) if max_items is not None else None
         cursor: str | int | None = payload.get("cursor")
         while True:
             request = dict(payload)

@@ -70,7 +70,7 @@ function worker_build_entity(worker, surface, force, action)
           local candidate_entity = resolve_entity(candidate, "character")
           if candidate_entity ~= nil and candidate_entity.valid and
             candidate_entity.unit_number == nearby.unit_number then
-            local candidate_task = state.tasks[
+            local candidate_task = state.executions[
               tostring(candidate.current_task or "")
             ]
             if candidate_task ~= nil then

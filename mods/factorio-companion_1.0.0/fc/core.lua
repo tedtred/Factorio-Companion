@@ -288,7 +288,7 @@ end
 function task_count_by_status()
   local state = ensure_storage()
   local counts = {}
-  for _, task in pairs(state.tasks) do
+  for _, task in pairs(state.executions) do
     local status = task.status or "unknown"
     counts[status] = (counts[status] or 0) + 1
   end
@@ -487,7 +487,7 @@ function approve_plan(player, plan_id)
   plan.approved_revision_hash = plan.revision_hash
   local task = nil
   if plan.protocol_version == 2 and plan.task_id ~= nil then
-    task = state.tasks[plan.task_id]
+    task = state.executions[plan.task_id]
     if task == nil or task.revision_hash ~= plan.revision_hash then
       plan.status = "blocked"
       plan.errors = {"matching task revision was not found"}
@@ -541,8 +541,8 @@ function deny_plan(player, plan_id)
   if clear_plan_preview ~= nil then
     clear_plan_preview(player.index)
   end
-  if plan.task_id ~= nil and state.tasks[plan.task_id] ~= nil then
-    local task = state.tasks[plan.task_id]
+  if plan.task_id ~= nil and state.executions[plan.task_id] ~= nil then
+    local task = state.executions[plan.task_id]
     task.status = "cancelled"
     task.progress_note = "Plan rejected by " .. player.name .. "."
     if release_task_reservation ~= nil then
@@ -557,7 +557,7 @@ end
 
 function approve_task(player, task_id)
   local state = ensure_storage()
-  local task = state.tasks[task_id]
+  local task = state.executions[task_id]
   if task == nil then
     return false
   end
@@ -688,7 +688,7 @@ end
 
 function cancel_task(player, task_id)
   local state = ensure_storage()
-  local task = state.tasks[task_id]
+  local task = state.executions[task_id]
   if task == nil then
     print_to_player(player, "No task found with id " .. task_id .. ".")
     return
@@ -819,7 +819,7 @@ mission_api.cancel_record = function(mission, actor_name, actor_index)
   end
   for plan_id, _ in pairs(plan_ids) do
     local plan = state.plans[plan_id]
-    local task = plan and plan.task_id and state.tasks[plan.task_id] or nil
+    local task = plan and plan.task_id and state.executions[plan.task_id] or nil
     if task ~= nil and task.status ~= "complete" and task.status ~= "cancelled" then
       cancel_task_record(task, actor_name, actor_index)
     end
@@ -929,7 +929,7 @@ function task_list_text()
   local state = ensure_storage()
   local lines = {"Companion tasks:"}
   local any = false
-  for _, task in pairs(state.tasks) do
+  for _, task in pairs(state.executions) do
     any = true
     table.insert(lines, " - " .. task_details_text(task))
   end

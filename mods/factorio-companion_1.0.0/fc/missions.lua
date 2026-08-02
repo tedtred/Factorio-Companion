@@ -1024,7 +1024,7 @@ mission_api.record_catalog_batch = function(state, mission, stage)
   end
   for _, plan_id in ipairs(stage.plan_ids or {}) do
     local plan = state.plans[tostring(plan_id)]
-    local task = plan and plan.task_id and state.tasks[plan.task_id] or nil
+    local task = plan and plan.task_id and state.executions[plan.task_id] or nil
     if plan ~= nil and task ~= nil and task.status == "complete" and
       not ledger.completed_plan_ids[tostring(plan_id)] then
       local quote = plan.mission_quote or {}
@@ -1284,7 +1284,7 @@ mission_api.bridge_step = function(payload)
     for _, plan_id in ipairs(stage.plan_ids or {}) do
       any_plan = true
       local plan = state.plans[tostring(plan_id)]
-      local task = plan and plan.task_id and state.tasks[plan.task_id] or nil
+      local task = plan and plan.task_id and state.executions[plan.task_id] or nil
       if plan == nil or task == nil then
         blocker = "Stage plan or task is missing: " .. tostring(plan_id)
         all_complete = false

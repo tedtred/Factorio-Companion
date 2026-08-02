@@ -104,6 +104,11 @@ def encode_execution(
         "required_items": (
             _materials(plan.material_manifest) if plan is not None else {}
         ),
+        "anchor": _plan_anchor(plan),
+        "reservation": {
+            "area": _plan_bounds(plan),
+            "items": (_materials(plan.material_manifest) if plan is not None else {}),
+        },
         "mission_id": plan.mission_id if plan is not None else "",
         "mission_stage_id": plan.mission_stage_id if plan is not None else "",
         "mission_envelope_hash": (
@@ -177,6 +182,52 @@ def decode_execution(value: Mapping[str, Any]) -> ExecutionState:
 
 def _materials(values: tuple[MaterialAmount, ...]) -> dict[str, int]:
     return {value.name: value.amount for value in values}
+
+
+def _plan_anchor(plan: PlanRevision | None) -> dict[str, float]:
+    if plan is None:
+        return {"x": 0, "y": 0}
+    build = next(
+        (
+            action
+            for action in plan.actions
+            if action.kind.value == "build" and hasattr(action, "position")
+        ),
+        None,
+    )
+    position = getattr(build, "position", None)
+    if position is None:
+        return {"x": 0, "y": 0}
+    return {"x": float(position.x), "y": float(position.y)}
+
+
+def _plan_bounds(plan: PlanRevision | None) -> dict[str, float]:
+    if plan is None:
+        return {
+            "left_top_x": 0,
+            "left_top_y": 0,
+            "right_bottom_x": 1,
+            "right_bottom_y": 1,
+        }
+    positions = [
+        action.position
+        for action in plan.actions
+        if action.kind.value == "build" and hasattr(action, "position")
+    ]
+    if not positions:
+        anchor = _plan_anchor(plan)
+        return {
+            "left_top_x": anchor["x"] - 1,
+            "left_top_y": anchor["y"] - 1,
+            "right_bottom_x": anchor["x"] + 1,
+            "right_bottom_y": anchor["y"] + 1,
+        }
+    return {
+        "left_top_x": min(value.x for value in positions) - 1,
+        "left_top_y": min(value.y for value in positions) - 1,
+        "right_bottom_x": max(value.x for value in positions) + 1,
+        "right_bottom_y": max(value.y for value in positions) + 1,
+    }
 
 
 def _mapping_sequence(value: object) -> tuple[Mapping[str, Any], ...]:

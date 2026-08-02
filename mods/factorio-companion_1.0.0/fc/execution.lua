@@ -1,294 +1,5 @@
 local _ENV = require("fc.runtime_environment")
 
-function bridge_worker_step(payload)
-  local task_id = tostring(payload.task_id or "")
-  local step = payload.step or {}
-  local action = step.action or {}
-  local state = ensure_storage()
-  local task = state.tasks[task_id]
-  if task == nil then
-    return {ok = false, error = "task not found: " .. task_id}
-  end
-  local action_key = trim(payload.idempotency_key or action.idempotency_key or (task_id .. ":" .. tostring(step.id)))
-  local executed = state.executed_actions[action_key]
-  if executed ~= nil then
-    return {
-      ok = true,
-      status = "complete",
-      message = executed.message,
-      duplicate = true,
-      task = task
-    }
-  end
-  if task.status ~= "active" and task.status ~= "working" then
-    return {ok = false, error = "task is not active: " .. tostring(task.status)}
-  end
-  local index = tonumber(task.current_step or 0) + 1
-  local current_step = task.steps and task.steps[index] or nil
-  if current_step ~= nil and current_step.id ~= step.id then
-    return {ok = false, error = "requested step is not current for task " .. task_id}
-  end
-  local approved, approval_error = validate_task_approval(state, task, action)
-  if not approved then
-    return apply_task_result(state, task, step, nil, "blocked", approval_error)
-  end
-
-  local force = get_force(task.force)
-  local surface = get_surface(task.surface)
-  local step_type = tostring(step.type or "")
-  if step_type == "inspect" then
-    local ok, message = validate_execution_preconditions(state, task, surface, force)
-    local status = ok and "complete" or "blocked"
-    local response = apply_task_result(state, task, step, nil, status, message)
-    if status == "complete" then
-      state.executed_actions[action_key] = {tick = game.tick, message = message}
-    end
-    return response
-  end
-  if step_type == "verify" then
-    local status, message = verify_task_plan(state, task, surface, force)
-    local response = apply_task_result(state, task, step, nil, status, message)
-    if status == "complete" then
-      state.executed_actions[action_key] = {tick = game.tick, message = message}
-    end
-    return response
-  end
-  if step_type == "reserve_materials" then
-    local valid, validation_message = validate_execution_preconditions(
-      state,
-      task,
-      surface,
-      force
-    )
-    if not valid then
-      return apply_task_result(state, task, step, nil, "blocked", validation_message)
-    end
-    local conflict = reservation_conflict(task, action)
-    if conflict ~= nil then
-      local message = "queued behind overlapping reservation " .. tostring(conflict.id)
-      return apply_task_result(state, task, step, nil, "working", message)
-    end
-  end
-
-  local anchor = table_to_position(task.anchor) or {x = 0, y = 0}
-  local record, worker, worker_error = acquire_worker(task, force, surface, anchor)
-  if worker == nil then
-    if tostring(worker_error or ""):find("all companion workers", 1, true) ~= nil then
-      return apply_task_result(state, task, step, nil, "working", worker_error)
-    end
-    return apply_task_result(state, task, step, nil, "blocked", worker_error)
-  end
-
-  local status = "complete"
-  local message = "step handled by companion"
-
-  if step_type == "reserve_materials" then
-    local ok, reservation_or_error = reserve_task_resources(task, action, worker)
-    if ok then
-      for _, package in ipairs(task.work_packages or {}) do
-        local _, package_worker, package_error = acquire_package_worker(task, package, force, surface)
-        if package_worker == nil then
-          ok = false
-          reservation_or_error = package_error
-          break
-        end
-      end
-      if ok then
-        message = "reserved plan area, package workers, and supplied materials"
-      else
-        status = "blocked"
-        message = reservation_or_error
-      end
-    else
-      status = "blocked"
-      message = reservation_or_error
-    end
-  elseif step_type == "withdraw" then
-    local ok, error_message = withdraw_from_supply(force.name, worker, action.items or {})
-    if ok then
-      record.status = "working"
-      record.current_task = task_id
-      message = "withdrew reserved items"
-    else
-      status = "blocked"
-      message = error_message
-    end
-  elseif step_type == "craft" then
-    local inventory = worker.get_main_inventory()
-    if record.crafting ~= nil and record.crafting.step_id == step.id then
-      if game.tick < record.crafting.finish_tick then
-        status = "working"
-        message = "crafting " .. tostring(action.recipe or "items")
-      else
-        for name, count in pairs(record.crafting.results or {}) do
-          inventory.insert({name = name, count = count})
-        end
-        record.crafting = nil
-        message = "crafted requested items"
-      end
-    else
-      for name, count in pairs(action.ingredients or {}) do
-        if inventory.get_item_count(name) < count then
-          status = "blocked"
-          message = "missing ingredient " .. name
-          break
-        end
-      end
-      if status ~= "blocked" then
-        for name, count in pairs(action.ingredients or {}) do
-          inventory.remove({name = name, count = count})
-        end
-        record.crafting = {
-          step_id = step.id,
-          recipe = action.recipe,
-          results = action.results or {},
-          finish_tick = game.tick + (tonumber(action.ticks) or 30)
-        }
-        status = "working"
-        message = "crafting " .. tostring(action.recipe or "items")
-      end
-    end
-  elseif step_type == "move" then
-    local destination = table_to_position(action.position)
-    if destination == nil then
-      status = "blocked"
-      message = "move step requires a destination"
-    elseif distance(worker.position, destination) <= 1.5 then
-      worker.walking_state = {walking = false, direction = defines.direction.north}
-      record.status = "working"
-      record.destination = nil
-      unindex_worker_movement(record)
-      message = "arrived at the approved build position"
-    else
-      set_worker_destination(record, worker, destination, task_id)
-      status = "working"
-      message = "moving toward the approved build position"
-    end
-  elseif step_type == "build" then
-    local ok, build_message = worker_build_entity(worker, surface, force, action)
-    if ok then
-      record.status = "working"
-      record.current_task = task_id
-      message = build_message
-    else
-      status = "blocked"
-      message = build_message
-    end
-  elseif step_type == "set_recipe" then
-    local ok, recipe_message = worker_set_recipe(surface, action)
-    if ok then
-      message = recipe_message
-    else
-      status = "blocked"
-      message = recipe_message
-    end
-  elseif step_type == "register_input" then
-    local ok, endpoint_message = mission_api.worker_register_input(
-      worker,
-      surface,
-      force,
-      action,
-      task.owner_player or task.target_player
-    )
-    if ok then
-      message = endpoint_message
-    else
-      status = "blocked"
-      message = endpoint_message
-    end
-  elseif step_type == "register_fluid" then
-    local ok, endpoint_message = mission_api.worker_register_fluid(
-      worker,
-      surface,
-      force,
-      action,
-      task.owner_player or task.target_player
-    )
-    if ok then
-      message = endpoint_message
-    else
-      status = "blocked"
-      message = endpoint_message
-    end
-  elseif step_type == "register_supply" then
-    local ok, supply_message = mission_api.worker_register_supply(
-      worker,
-      surface,
-      force,
-      action
-    )
-    if ok then
-      message = supply_message
-    else
-      status = "blocked"
-      message = supply_message
-    end
-  elseif step_type == "set_station_name" then
-    local ok, station_message = mission_api.worker_set_station_name(
-      worker,
-      surface,
-      force,
-      action
-    )
-    if ok then
-      message = station_message
-    else
-      status = "blocked"
-      message = station_message
-    end
-  elseif step_type == "fuel_train" then
-    local ok, fuel_message = mission_api.worker_fuel_train(
-      worker,
-      surface,
-      force,
-      action
-    )
-    if ok then
-      message = fuel_message
-    else
-      status = "blocked"
-      message = fuel_message
-    end
-  elseif step_type == "configure_train" then
-    local ok, train_message = mission_api.worker_configure_train(
-      worker,
-      surface,
-      force,
-      action,
-      task
-    )
-    if ok then
-      message = train_message
-    else
-      status = "blocked"
-      message = train_message
-    end
-  elseif step_type == "launch_rocket" then
-    local ok, launch_message, retryable = mission_api.worker_launch_rocket(
-      worker,
-      surface,
-      force,
-      action,
-      task
-    )
-    if ok then
-      message = launch_message
-    elseif retryable then
-      status = "working"
-      message = launch_message
-    else
-      status = "blocked"
-      message = launch_message
-    end
-  end
-
-  local response = apply_task_result(state, task, step, record, status, message)
-  if status == "complete" then
-    state.executed_actions[action_key] = {tick = game.tick, message = message}
-  end
-  return response
-end
-
 function find_work_package(task, package_id)
   for _, package in ipairs(task.work_packages or {}) do
     if tostring(package.id) == tostring(package_id) then
@@ -448,34 +159,277 @@ function block_work_package(task, package, record, message)
   end
 end
 
+function execution_phase_response(task, status, message)
+  local value = mission_api.work_package_response_compact and
+    mission_api.runtime_task_summary(task) or task
+  return {
+    ok = true,
+    status = status,
+    message = status ~= "blocked" and message or nil,
+    error = status == "blocked" and message or nil,
+    execution = value,
+    task = value
+  }
+end
+
+function first_work_package(task)
+  for _, package in ipairs(task.work_packages or {}) do
+    if package.status ~= "complete" then
+      return package
+    end
+  end
+  return (task.work_packages or {})[1]
+end
+
+function advance_execution_phase(state, task)
+  local step_index = tonumber(task.current_step or 0) + 1
+  local step = task.steps and task.steps[step_index] or nil
+  local phase = tostring(task.phase or "")
+  if phase == "" and step ~= nil then
+    phase = tostring(step.type or "")
+  end
+  if phase == "" then
+    phase = "inspect"
+  end
+  if phase == "execute_packages" then
+    return nil
+  end
+
+  local action = step and step.action or task.reservation or {}
+  action.plan_id = action.plan_id or task.plan_id
+  action.revision_hash = action.revision_hash or task.revision_hash
+  local approved, approval_error = validate_task_approval(
+    state,
+    task,
+    action
+  )
+  if not approved then
+    task.phase = "blocked"
+    task.status = "blocked"
+    task.blocker = approval_error
+    return execution_phase_response(task, "blocked", approval_error)
+  end
+
+  local surface = get_surface(task.surface)
+  local force = get_force(task.force)
+  if phase == "inspect" then
+    local ok, message = validate_execution_preconditions(
+      state,
+      task,
+      surface,
+      force
+    )
+    if step ~= nil then
+      local response = apply_task_result(
+        state,
+        task,
+        step,
+        nil,
+        ok and "complete" or "blocked",
+        message
+      )
+      task.phase = ok and "reserve" or "blocked"
+      response.execution = response.task
+      return response
+    end
+    task.phase = ok and "reserve" or "blocked"
+    task.status = ok and "active" or "blocked"
+    task.blocker = ok and "" or message
+    task.progress_note = message
+    return execution_phase_response(
+      task,
+      ok and "complete" or "blocked",
+      message
+    )
+  end
+
+  if phase == "reserve" or phase == "reserve_materials" then
+    local valid, message = validate_execution_preconditions(
+      state,
+      task,
+      surface,
+      force
+    )
+    if not valid then
+      task.phase = "blocked"
+      task.status = "blocked"
+      task.blocker = message
+      return execution_phase_response(task, "blocked", message)
+    end
+    local conflict = reservation_conflict(task, action)
+    if conflict ~= nil then
+      task.status = "working"
+      task.progress_note = "queued behind overlapping reservation " ..
+        tostring(conflict.id)
+      return execution_phase_response(
+        task,
+        "working",
+        task.progress_note
+      )
+    end
+    local anchor = table_to_position(task.anchor) or {x = 0, y = 0}
+    local record, worker, worker_error = acquire_worker(
+      task,
+      force,
+      surface,
+      anchor
+    )
+    if worker == nil then
+      local blocked = tostring(worker_error or ""):find(
+        "all companion workers",
+        1,
+        true
+      ) == nil
+      task.status = blocked and "blocked" or "working"
+      task.phase = blocked and "blocked" or phase
+      task.blocker = blocked and worker_error or ""
+      return execution_phase_response(
+        task,
+        blocked and "blocked" or "working",
+        worker_error
+      )
+    end
+    local reserved, reservation_or_error = reserve_task_resources(
+      task,
+      action,
+      worker
+    )
+    if reserved then
+      for _, package in ipairs(task.work_packages or {}) do
+        local _, package_worker, package_error = acquire_package_worker(
+          task,
+          package,
+          force,
+          surface
+        )
+        if package_worker == nil then
+          reserved = false
+          reservation_or_error = package_error
+          break
+        end
+      end
+    end
+    if not reserved then
+      task.phase = "blocked"
+      task.status = "blocked"
+      task.blocker = reservation_or_error
+      return execution_phase_response(
+        task,
+        "blocked",
+        reservation_or_error
+      )
+    end
+    local complete_message =
+      "reserved plan area, package workers, and supplied materials"
+    if step ~= nil then
+      local response = apply_task_result(
+        state,
+        task,
+        step,
+        record,
+        "complete",
+        complete_message
+      )
+      task.phase = "execute_packages"
+      response.execution = response.task
+      return response
+    end
+    task.phase = "execute_packages"
+    task.status = "active"
+    task.progress_note = complete_message
+    return execution_phase_response(task, "complete", complete_message)
+  end
+
+  if phase == "verify" then
+    local status, message = verify_task_plan(state, task, surface, force)
+    if step ~= nil then
+      local response = apply_task_result(
+        state,
+        task,
+        step,
+        nil,
+        status,
+        message
+      )
+      task.phase = status == "complete" and "complete" or
+        (status == "blocked" and "blocked" or "verify")
+      response.execution = response.task
+      return response
+    end
+    task.status = status == "complete" and "complete" or status
+    task.phase = status == "complete" and "complete" or
+      (status == "blocked" and "blocked" or "verify")
+    task.blocker = status == "blocked" and message or ""
+    task.progress_note = message
+    if status == "complete" then
+      release_task_reservation(task, "completed")
+      if release_task_workers ~= nil then
+        release_task_workers(task)
+      end
+      local plan = state.plans[task.plan_id]
+      if plan ~= nil and plan.revision_hash == task.revision_hash then
+        plan.status = "complete"
+        plan.completed_tick = game.tick
+      end
+      add_event("execution_completed", {
+        execution_id = task.id,
+        plan_id = task.plan_id,
+        player_index = task.owner_player or task.target_player
+      })
+    end
+    return execution_phase_response(task, status, message)
+  end
+
+  task.phase = "blocked"
+  task.status = "blocked"
+  task.blocker = "unsupported execution phase: " .. phase
+  return execution_phase_response(task, "blocked", task.blocker)
+end
+
 function bridge_work_package_step(payload)
   mission_api.work_package_response_compact = payload.compact == true
   local state = ensure_storage()
   local execution_id = tostring(
     payload.execution_id or payload.task_id or ""
   )
-  local task = state.executions[execution_id] or state.tasks[execution_id]
+  local task = state.executions[execution_id]
   if task == nil then
     return {
       ok = false,
       error = "execution not found: " .. execution_id
     }
   end
-  local package = find_work_package(task, tostring(payload.package_id or ""))
+  local package = find_work_package(task, tostring(payload.package_id or "")) or
+    first_work_package(task)
   if package == nil then
     return {ok = false, error = "work package not found: " .. tostring(payload.package_id)}
-  end
-  if package.status == "complete" then
-    return work_package_response(task, package, nil, nil, "complete", "work package already complete")
   end
   if task.status ~= "active" and task.status ~= "working" then
     return {ok = false, error = "task is not active: " .. tostring(task.status), task = task}
   end
-  local step_index = tonumber(task.current_step or 0) + 1
-  local step = task.steps and task.steps[step_index] or nil
-  if step == nil or tostring(step.type or "") ~= "execute_packages" then
-    return {ok = false, error = "task is not executing work packages", task = task}
+  local phase_response = advance_execution_phase(state, task)
+  if phase_response ~= nil then
+    return phase_response
   end
+  if package.status == "complete" then
+    return work_package_response(
+      task,
+      package,
+      nil,
+      nil,
+      "complete",
+      "work package already complete"
+    )
+  end
+  local step_index = tonumber(task.current_step or 0) + 1
+  local step = task.steps and task.steps[step_index] or {
+    id = task.id .. "-execute-packages",
+    type = "execute_packages",
+    action = {
+      plan_id = task.plan_id,
+      revision_hash = task.revision_hash
+    }
+  }
   local approved, approval_error = validate_task_approval(state, task, step.action or {})
   if not approved then
     block_work_package(task, package, nil, approval_error)
@@ -537,13 +491,30 @@ function bridge_work_package_step(payload)
     end
     if all_packages_complete(task) then
       local message = "all work packages completed without duplicate mutations"
-      local response = apply_task_result(state, task, step, nil, "complete", message)
+      local response
+      if #(task.steps or {}) > 0 then
+        response = apply_task_result(
+          state,
+          task,
+          step,
+          nil,
+          "complete",
+          message
+        )
+      else
+        task.status = "active"
+        task.progress_note = message
+        response = {ok = true, task = task}
+      end
+      task.phase = "verify"
+      local execution_value = mission_api.work_package_response_compact and
+        mission_api.runtime_task_summary(task) or task
       return {
         ok = response.ok,
         status = "complete",
         message = message,
-        task = mission_api.work_package_response_compact and
-          mission_api.runtime_task_summary(task) or task,
+        execution = execution_value,
+        task = execution_value,
         package = mission_api.work_package_response_compact and
           mission_api.runtime_work_package_summary(package) or package,
         worker = package_worker_summary(record, worker)
