@@ -51,3 +51,19 @@ fixture-only helper mod.
 Live certification uses pinned Base Factorio `2.0.77`. Each headless workflow
 retains its save, logs, plan, execution state, and result under `artifacts/` so
 the first failure can be diagnosed without speculative reruns.
+
+## Certification Evidence
+
+The compact science slices were certified on 2026-08-02 from commit
+`4732e95`:
+
+| Gate | Result | Actions | Measured rates | Recovery |
+| --- | --- | ---: | --- | --- |
+| Red science | Passed | 599 | 60.00 science/min; 60.00 gears/min | Service restart and save reload |
+| Logistic science | Passed | 887 | 60.64 science/min; 89.94 gears/min; 179.87 cable/min; 59.61 circuits/min; 60.64 belts/min; 60.13 inserters/min | Service restart and save reload |
+
+Both runs used two physical workers, exact construction-material accounting,
+matching revision and approval hashes, idempotent completed-package replay,
+and produced zero duplicate entities. The machine-readable results are in
+`artifacts/headless-red-60spm/result.json` and
+`artifacts/headless-logistic-60spm/result.json`.
