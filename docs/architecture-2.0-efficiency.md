@@ -39,3 +39,17 @@ and response body bytes for deterministic comparison with the 1.x baseline.
 The offline gate completed with `396 passed`, `3 skipped`, and `30` subtests in
 144.60 seconds. The total suite remains within 10% of the 136.31-second working
 alpha baseline while adding the new architecture and efficiency coverage.
+
+## Exemption-Free Checkpoint
+
+The later exemption-removal gate completed with `432 passed`, `3 skipped`, and
+`30` subtests in `159.63` seconds. That suite includes eight additional
+architecture, persistence, immutable-model, and bootstrap-power tests, so total
+suite wall time is not used as the planner-regression oracle.
+
+The reproducible planner matrix runs one warm-up and five measured fresh
+processes against commit `21a712e`. Comparable median changes are red `+2.99%`,
+logistic `-2.37%`, mixed `+2.83%`, mining `-2.00%`, smelting `-6.95%`, and rail
+`-0.38%`. Compact bootstrap power records its first direct median at `0.834`
+seconds. Every comparable scenario remains within the 10% gate; raw samples are
+in `architecture-exemption-benchmarks.json`.

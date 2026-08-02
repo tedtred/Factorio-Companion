@@ -165,7 +165,6 @@ def main() -> int:
     report = {
         "schema": 1,
         "commit": commit,
-        "repository": str(repository),
         "python": platform.python_version(),
         "platform": platform.platform(),
         "measurement": "pytest node wall time in a fresh process",

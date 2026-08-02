@@ -3,13 +3,19 @@
 ## Modular Monolith
 
 ```text
-contracts/domain <- application -> ports <- adapters
-        ^                              ^
-        |                              |
- planning/geometry <- capabilities ----+
-        |
-        v
- protocol-v2 codecs -> Factorio repositories and execution services
+chat / panel / durable events
+              |
+              v
+inbound adapters -> application use cases -> ports <- outbound adapters
+                         |                           RCON / SQLite / model
+                         v
+                  immutable domain
+                         ^
+                         |
+mission adapter -> capability registry -> planning / geometry
+                         |
+                         v
+               protocol-v2 plan codecs -> Factorio authority
 ```
 
 Domain code imports neither application nor adapters. Application use cases
@@ -17,6 +23,48 @@ depend only on immutable domain values and ports. RCON, SQLite, OpenAI, the
 rule-based supervisor, and campaign coordination are adapters. Gameplay
 domains implement composition-based `supports`, `quote`, `compile`, and
 `verify` contracts over shared planning and geometry services.
+
+The application layer owns mission event handling, bounded reconciliation, and
+the generic order/mission/plan/execution use cases. The mission coordinator is
+an inbound compatibility adapter: it selects concrete capability compilers and
+translates their results into the same application and domain boundaries. It
+does not own mission state, plan hashing, or persistence rules.
+
+## Code Ownership
+
+| Context | Canonical owner | Responsibility |
+| --- | --- | --- |
+| Mission | `domain.mission` | Aggregate transitions, grants, stages, budgets, cancellation, and blockers |
+| Planning | `domain.planning` | Immutable revisions, typed actions, allocations, flows, packages, verification, and canonical hashes |
+| Execution | `domain.execution` | Authoritative execution projection and phase invariants |
+| World/capabilities | `domain.world`, `domain.technology` | Immutable catalog identities, observations, technologies, and capability fingerprints |
+| AI interface | `contracts.models.topology` | Goals, sketches, candidates, and validation DTOs without business rules |
+| Planning kernel | `planning`, `geometry` | Recipe math, routing, packing, power, packages, BlueprintIR validation, and deterministic assembly |
+| Gameplay capabilities | `capabilities`, `bootstrap`, `rail` | Composition-based domain compilers implementing `supports`, `quote`, `compile`, and `verify` |
+| Application | `application` | Use cases and event-driven policy through ports |
+| Persistence | `persistence` | Eight repositories, one transaction manager, and schema-1 store composition |
+| Integrations | `adapters` | RCON, SQLite port adapters, reasoners, telemetry, and legacy workflow translation |
+
+`MissionState` is an alias of the canonical `Mission` aggregate, and every
+internal plan is `domain.planning.PlanRevision`. The sixteen action variants in
+`domain.actions` are the only internal mutation vocabulary. Mutable wire
+dictionaries exist only at codecs and adapters; domain JSON is represented by
+immutable, canonically ordered values.
+
+## Compatibility Imports
+
+The 2.x public imports `copilot_models`, `procedural_planner`,
+`compact_production`, `contracts.models.*`, and `state_store` remain available
+as thin re-export facades. Production modules may not import them. New internal
+code imports the owning domain, planning, capability, or persistence module.
+The architecture suite rejects facade dependencies, underscore-prefixed
+cross-module imports, dependency cycles, mutable domain fields, and behavior in
+facades.
+
+`CompanionStateStore` is composed in `persistence.store`; the root
+`state_store` module only preserves the public import. Its eight repositories
+share one SQLite connection and transaction manager, and schema initialization
+remains one atomic schema-1 transaction.
 
 ## Authority Boundaries
 

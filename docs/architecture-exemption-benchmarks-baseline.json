@@ -1,0 +1,107 @@
+{
+  "commit": "21a712ef750f310425b23a95d31a51617c35a5e0",
+  "measured_runs": 5,
+  "measurement": "pytest node wall time in a fresh process",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "python": "3.14.0",
+  "scenarios": {
+    "logistic": {
+      "baseline_median_seconds": null,
+      "maximum_seconds": 15.475548,
+      "median_seconds": 14.609615,
+      "minimum_seconds": 14.38623,
+      "node_id": "tests/test_procedural_planner.py::ProceduralPlannerTests::test_logistic_science_compiler_builds_exact_graph_and_allocations",
+      "regression_percent": null,
+      "samples_seconds": [
+        14.529011,
+        14.38623,
+        15.461183,
+        14.609615,
+        15.475548
+      ],
+      "status": "recorded"
+    },
+    "mining": {
+      "baseline_median_seconds": null,
+      "maximum_seconds": 0.855076,
+      "median_seconds": 0.771628,
+      "minimum_seconds": 0.757628,
+      "node_id": "tests/test_mission_engine.py::MissionEngineTests::test_mining_compiler_creates_registered_outputs_in_two_packages",
+      "regression_percent": null,
+      "samples_seconds": [
+        0.757628,
+        0.771628,
+        0.855076,
+        0.783926,
+        0.769204
+      ],
+      "status": "recorded"
+    },
+    "mixed": {
+      "baseline_median_seconds": null,
+      "maximum_seconds": 2.103949,
+      "median_seconds": 2.044367,
+      "minimum_seconds": 1.944845,
+      "node_id": "tests/test_generic_production.py::GenericProductionTests::test_mixed_item_fluid_graph_and_plan_are_deterministic",
+      "regression_percent": null,
+      "samples_seconds": [
+        2.100622,
+        2.103949,
+        1.946173,
+        1.944845,
+        2.044367
+      ],
+      "status": "recorded"
+    },
+    "rail": {
+      "baseline_median_seconds": null,
+      "maximum_seconds": 10.546903,
+      "median_seconds": 10.165222,
+      "minimum_seconds": 9.631065,
+      "node_id": "tests/test_rail_planner.py::test_rail_outpost_compiles_two_dedicated_services_deterministically",
+      "regression_percent": null,
+      "samples_seconds": [
+        9.631065,
+        10.165222,
+        9.746399,
+        10.420963,
+        10.546903
+      ],
+      "status": "recorded"
+    },
+    "red": {
+      "baseline_median_seconds": null,
+      "maximum_seconds": 4.940575,
+      "median_seconds": 4.772758,
+      "minimum_seconds": 4.709081,
+      "node_id": "tests/test_procedural_planner.py::ProceduralPlannerTests::test_registered_inputs_compile_to_two_deterministic_work_packages",
+      "regression_percent": null,
+      "samples_seconds": [
+        4.940575,
+        4.870067,
+        4.709081,
+        4.772758,
+        4.718055
+      ],
+      "status": "recorded"
+    },
+    "smelting": {
+      "baseline_median_seconds": null,
+      "maximum_seconds": 4.9913,
+      "median_seconds": 4.716861,
+      "minimum_seconds": 4.531886,
+      "node_id": "tests/test_mission_engine.py::MissionEngineTests::test_smelting_compiler_consumes_ore_contracts_and_registers_plates",
+      "regression_percent": null,
+      "samples_seconds": [
+        4.716861,
+        4.9913,
+        4.830193,
+        4.531886,
+        4.667188
+      ],
+      "status": "recorded"
+    }
+  },
+  "schema": 1,
+  "warmups": 1
+}

@@ -1,0 +1,1142 @@
+{
+  "architecture_exemptions_present": false,
+  "commit": "d15811cc5067cae3330bd3d123c6d3f75c5bdb10",
+  "compatibility_imports": {
+    "factorio_companion.compact_production": [],
+    "factorio_companion.contracts.models": [
+      {
+        "importer": "factorio_companion/copilot_models.py",
+        "symbols": [
+          "Alert",
+          "ApprovalGrant",
+          "ArchitectureQuote",
+          "BootstrapActionProgress",
+          "BootstrapInventoryLedger",
+          "CapabilityCoverage",
+          "CapabilitySnapshot",
+          "CatalogEntry",
+          "CatalogLedger",
+          "CatalogProfile",
+          "CatalogTarget",
+          "FactoryArchitecture",
+          "FluidAllocation",
+          "FluidEndpoint",
+          "GeometryTemplateInstance",
+          "GeometryTemplateSpec",
+          "GoalSpec",
+          "InputAllocation",
+          "InputEndpoint",
+          "LayoutContract",
+          "LayoutScore",
+          "LegacyPrototypeMap",
+          "MaterialFlow",
+          "MaterialSource",
+          "MissionEnvelope",
+          "MissionGrant",
+          "MissionSpec",
+          "MissionStage",
+          "MissionStageStatus",
+          "MissionState",
+          "MissionStatus",
+          "ModuleInstance",
+          "ModulePort",
+          "ModuleTemplate",
+          "Observation",
+          "PlanAction",
+          "PlanRevision",
+          "PlanSketch",
+          "ProductionBlock",
+          "RailNetworkSpec",
+          "RailService",
+          "RailStopContract",
+          "ResearchPlan",
+          "Reservation",
+          "RiskAssessment",
+          "RiskLevel",
+          "StrategyCandidate",
+          "TechnologySpec",
+          "TopologyBlock",
+          "TopologyFlow",
+          "ValidationIssue",
+          "VerificationSpec",
+          "VerificationTarget",
+          "WorkPackage",
+          "WorkerRecord"
+        ]
+      },
+      {
+        "importer": "tests/test_model_facades.py",
+        "symbols": [
+          "*module*"
+        ]
+      }
+    ],
+    "factorio_companion.contracts.models.enums": [],
+    "factorio_companion.contracts.models.factory": [],
+    "factorio_companion.contracts.models.mission": [],
+    "factorio_companion.contracts.models.planning": [],
+    "factorio_companion.contracts.models.technology": [],
+    "factorio_companion.contracts.models.world": [],
+    "factorio_companion.copilot_models": [
+      {
+        "importer": "scripts/build_geometry_template_manifest.py",
+        "symbols": [
+          "GeometryTemplateSpec"
+        ]
+      },
+      {
+        "importer": "scripts/export_legacy_catalog.py",
+        "symbols": [
+          "CatalogEntry",
+          "CatalogProfile",
+          "LegacyPrototypeMap",
+          "TechnologySpec"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_advanced_oil.py",
+        "symbols": [
+          "MissionEnvelope",
+          "MissionSpec",
+          "MissionStage",
+          "MissionState"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_concrete.py",
+        "symbols": [
+          "MissionEnvelope",
+          "MissionSpec",
+          "MissionStage",
+          "MissionState"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_fish_gathering.py",
+        "symbols": [
+          "MissionEnvelope",
+          "MissionSpec",
+          "MissionStage",
+          "MissionState",
+          "MissionStatus"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_fluid.py",
+        "symbols": [
+          "MissionEnvelope",
+          "MissionSpec",
+          "MissionStage",
+          "MissionState"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_fresh_campaign.py",
+        "symbols": [
+          "MissionStage",
+          "MissionState",
+          "MissionStatus",
+          "PlanRevision",
+          "PlanSketch"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_generic_production.py",
+        "symbols": [
+          "GoalSpec"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_legacy_campaign.py",
+        "symbols": [
+          "FactoryArchitecture",
+          "MissionState",
+          "MissionStatus"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_rail_outpost.py",
+        "symbols": [
+          "MissionStage",
+          "MissionStageStatus",
+          "MissionState",
+          "MissionStatus"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_rocket_campaign.py",
+        "symbols": [
+          "MissionStage",
+          "MissionStageStatus",
+          "MissionState",
+          "MissionStatus"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_rocket_construction.py",
+        "symbols": [
+          "MissionEnvelope",
+          "MissionSpec",
+          "MissionStage",
+          "MissionState"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_rocket_endgame.py",
+        "symbols": [
+          "MissionStage",
+          "MissionStatus"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_rocket_fuel.py",
+        "symbols": [
+          "MissionEnvelope",
+          "MissionSpec",
+          "MissionStage",
+          "MissionState"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_rocket_launch.py",
+        "symbols": [
+          "MissionEnvelope",
+          "MissionSpec",
+          "MissionStage",
+          "MissionState"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_sulfuric.py",
+        "symbols": [
+          "MissionEnvelope",
+          "MissionSpec",
+          "MissionStage",
+          "MissionState"
+        ]
+      },
+      {
+        "importer": "tests/test_blueprint_ir.py",
+        "symbols": [
+          "GoalSpec",
+          "PlanAction",
+          "PlanRevision"
+        ]
+      },
+      {
+        "importer": "tests/test_bridge.py",
+        "symbols": [
+          "CatalogProfile",
+          "GoalSpec",
+          "MissionEnvelope",
+          "MissionSpec",
+          "MissionStage",
+          "MissionState",
+          "ModuleTemplate",
+          "PlanAction",
+          "PlanRevision"
+        ]
+      },
+      {
+        "importer": "tests/test_campaign_models.py",
+        "symbols": [
+          "FactoryArchitecture",
+          "MissionEnvelope",
+          "RiskLevel"
+        ]
+      },
+      {
+        "importer": "tests/test_capability_coverage.py",
+        "symbols": [
+          "TechnologySpec"
+        ]
+      },
+      {
+        "importer": "tests/test_compact_production.py",
+        "symbols": [
+          "GoalSpec",
+          "InputEndpoint"
+        ]
+      },
+      {
+        "importer": "tests/test_copilot_models.py",
+        "symbols": [
+          "CapabilityCoverage",
+          "FluidEndpoint",
+          "GoalSpec",
+          "InputAllocation",
+          "InputEndpoint",
+          "MaterialFlow",
+          "PlanAction",
+          "PlanRevision",
+          "ProductionBlock",
+          "RiskAssessment",
+          "RiskLevel",
+          "TopologyBlock",
+          "TopologyFlow",
+          "ValidationIssue",
+          "VerificationSpec",
+          "VerificationTarget",
+          "WorkPackage"
+        ]
+      },
+      {
+        "importer": "tests/test_factory_architecture.py",
+        "symbols": [
+          "FactoryArchitecture",
+          "TopologyBlock",
+          "TopologyFlow"
+        ]
+      },
+      {
+        "importer": "tests/test_fresh_bootstrap.py",
+        "symbols": [
+          "GoalSpec",
+          "InputEndpoint",
+          "PlanAction",
+          "PlanRevision"
+        ]
+      },
+      {
+        "importer": "tests/test_generic_production.py",
+        "symbols": [
+          "CapabilitySnapshot",
+          "FluidEndpoint",
+          "GoalSpec",
+          "InputEndpoint",
+          "PlanSketch"
+        ]
+      },
+      {
+        "importer": "tests/test_geometry_templates.py",
+        "symbols": [
+          "GoalSpec",
+          "PlanRevision"
+        ]
+      },
+      {
+        "importer": "tests/test_headless_rail_outpost.py",
+        "symbols": [
+          "ResearchPlan"
+        ]
+      },
+      {
+        "importer": "tests/test_legacy_campaign.py",
+        "symbols": [
+          "CapabilitySnapshot",
+          "FactoryArchitecture",
+          "FluidEndpoint",
+          "InputEndpoint",
+          "TechnologySpec"
+        ]
+      },
+      {
+        "importer": "tests/test_legacy_catalog.py",
+        "symbols": [
+          "TechnologySpec"
+        ]
+      },
+      {
+        "importer": "tests/test_live_bridge.py",
+        "symbols": [
+          "GoalSpec",
+          "PlanAction",
+          "PlanRevision"
+        ]
+      },
+      {
+        "importer": "tests/test_mission_engine.py",
+        "symbols": [
+          "CapabilitySnapshot",
+          "FluidEndpoint",
+          "GoalSpec",
+          "InputEndpoint",
+          "MissionEnvelope",
+          "MissionSpec",
+          "MissionStage",
+          "MissionState",
+          "MissionStatus",
+          "PlanAction",
+          "PlanRevision",
+          "PlanSketch",
+          "ProductionBlock",
+          "RiskAssessment",
+          "StrategyCandidate",
+          "TechnologySpec",
+          "ValidationIssue",
+          "WorkPackage"
+        ]
+      },
+      {
+        "importer": "tests/test_mission_planner.py",
+        "symbols": [
+          "CapabilitySnapshot",
+          "MissionEnvelope",
+          "MissionSpec",
+          "MissionState",
+          "PlanSketch",
+          "RiskAssessment",
+          "RiskLevel",
+          "StrategyCandidate",
+          "TechnologySpec"
+        ]
+      },
+      {
+        "importer": "tests/test_mission_reasoners.py",
+        "symbols": [
+          "CapabilitySnapshot",
+          "MissionEnvelope",
+          "MissionSpec",
+          "MissionStage",
+          "MissionState",
+          "TechnologySpec"
+        ]
+      },
+      {
+        "importer": "tests/test_mission_supervisor_adapter.py",
+        "symbols": [
+          "CapabilitySnapshot"
+        ]
+      },
+      {
+        "importer": "tests/test_model_facades.py",
+        "symbols": [
+          "*module*"
+        ]
+      },
+      {
+        "importer": "tests/test_procedural_planner.py",
+        "symbols": [
+          "GoalSpec",
+          "InputEndpoint",
+          "MaterialFlow",
+          "PlanAction"
+        ]
+      },
+      {
+        "importer": "tests/test_rail_network.py",
+        "symbols": [
+          "FactoryArchitecture"
+        ]
+      },
+      {
+        "importer": "tests/test_rail_planner.py",
+        "symbols": [
+          "CapabilitySnapshot",
+          "MissionEnvelope",
+          "MissionSpec",
+          "MissionStage",
+          "MissionState",
+          "PlanAction",
+          "PlanSketch"
+        ]
+      },
+      {
+        "importer": "tests/test_state_store.py",
+        "symbols": [
+          "Alert",
+          "ArchitectureQuote",
+          "CatalogProfile",
+          "FactoryArchitecture",
+          "GoalSpec",
+          "Observation",
+          "PlanRevision",
+          "PlanSketch",
+          "RiskLevel",
+          "StrategyCandidate"
+        ]
+      },
+      {
+        "importer": "tests/test_world_state.py",
+        "symbols": [
+          "BootstrapActionProgress",
+          "BootstrapInventoryLedger"
+        ]
+      }
+    ],
+    "factorio_companion.procedural_planner": [
+      {
+        "importer": "scripts/run_headless_advanced_oil.py",
+        "symbols": [
+          "PrototypeCatalog"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_concrete.py",
+        "symbols": [
+          "PrototypeCatalog"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_fish_gathering.py",
+        "symbols": [
+          "PrototypeCatalog"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_fluid.py",
+        "symbols": [
+          "PrototypeCatalog"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_fresh_campaign.py",
+        "symbols": [
+          "ProceduralPlanner",
+          "PrototypeCatalog"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_generic_production.py",
+        "symbols": [
+          "ProceduralPlanner",
+          "PrototypeCatalog"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_rocket_construction.py",
+        "symbols": [
+          "PrototypeCatalog"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_rocket_endgame.py",
+        "symbols": [
+          "PrototypeCatalog"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_rocket_fuel.py",
+        "symbols": [
+          "PrototypeCatalog"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_rocket_launch.py",
+        "symbols": [
+          "PrototypeCatalog"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_sulfuric.py",
+        "symbols": [
+          "PrototypeCatalog"
+        ]
+      },
+      {
+        "importer": "tests/test_blueprint_ir.py",
+        "symbols": [
+          "PrototypeCatalog"
+        ]
+      },
+      {
+        "importer": "tests/test_fresh_bootstrap.py",
+        "symbols": [
+          "PrototypeCatalog"
+        ]
+      },
+      {
+        "importer": "tests/test_generic_production.py",
+        "symbols": [
+          "ProceduralPlanner",
+          "ProductionNode",
+          "PrototypeCatalog",
+          "RecipeIngredient",
+          "RecipeProduct",
+          "RecipeSpec"
+        ]
+      },
+      {
+        "importer": "tests/test_geometry_templates.py",
+        "symbols": [
+          "PrototypeCatalog"
+        ]
+      },
+      {
+        "importer": "tests/test_legacy_campaign.py",
+        "symbols": [
+          "PrototypeCatalog"
+        ]
+      },
+      {
+        "importer": "tests/test_mission_engine.py",
+        "symbols": [
+          "Direction",
+          "ProceduralPlanner",
+          "PrototypeCatalog"
+        ]
+      },
+      {
+        "importer": "tests/test_rail_planner.py",
+        "symbols": [
+          "BeltRouteStep",
+          "PrototypeCatalog"
+        ]
+      }
+    ],
+    "factorio_companion.state_store": [
+      {
+        "importer": "scripts/profile_current_campaign_stage.py",
+        "symbols": [
+          "CompanionStateStore"
+        ]
+      },
+      {
+        "importer": "scripts/report_architecture.py",
+        "symbols": [
+          "CompanionStateStore"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_fresh_campaign.py",
+        "symbols": [
+          "CompanionStateStore"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_legacy_campaign.py",
+        "symbols": [
+          "CompanionStateStore"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_rail_outpost.py",
+        "symbols": [
+          "CompanionStateStore"
+        ]
+      },
+      {
+        "importer": "scripts/run_headless_rocket_campaign.py",
+        "symbols": [
+          "CompanionStateStore"
+        ]
+      },
+      {
+        "importer": "tests/test_foreman_tools.py",
+        "symbols": [
+          "CompanionStateStore"
+        ]
+      },
+      {
+        "importer": "tests/test_hexagonal_adapters.py",
+        "symbols": [
+          "CompanionStateStore"
+        ]
+      },
+      {
+        "importer": "tests/test_mission_supervisor_adapter.py",
+        "symbols": [
+          "CompanionStateStore"
+        ]
+      },
+      {
+        "importer": "tests/test_state_store.py",
+        "symbols": [
+          "CompanionStateStore",
+          "FreshDatabaseRequired"
+        ]
+      }
+    ]
+  },
+  "dependency_graph": {
+    "cycles": [],
+    "edges": 1161,
+    "modules": 216
+  },
+  "limits": {
+    "function_lines": 250,
+    "module_lines": 2000
+  },
+  "public_symbols": {
+    "factorio_companion.compact_production": [
+      "COMPACT_MIXED_PLANNER_VERSION",
+      "COMPACT_SOLID_PLANNER_VERSION",
+      "CompactSolidProductionCompiler"
+    ],
+    "factorio_companion.contracts.models": [
+      "Alert",
+      "ApprovalGrant",
+      "ArchitectureQuote",
+      "BootstrapActionProgress",
+      "BootstrapInventoryLedger",
+      "CapabilityCoverage",
+      "CapabilitySnapshot",
+      "CatalogEntry",
+      "CatalogLedger",
+      "CatalogProfile",
+      "CatalogTarget",
+      "FactoryArchitecture",
+      "FluidAllocation",
+      "FluidEndpoint",
+      "GeometryTemplateInstance",
+      "GeometryTemplateSpec",
+      "GoalSpec",
+      "InputAllocation",
+      "InputEndpoint",
+      "LayoutContract",
+      "LayoutScore",
+      "LegacyPrototypeMap",
+      "MaterialFlow",
+      "MaterialSource",
+      "MissionEnvelope",
+      "MissionGrant",
+      "MissionSpec",
+      "MissionStage",
+      "MissionStageStatus",
+      "MissionState",
+      "MissionStatus",
+      "ModuleInstance",
+      "ModulePort",
+      "ModuleTemplate",
+      "Observation",
+      "PlanAction",
+      "PlanRevision",
+      "PlanSketch",
+      "ProductionBlock",
+      "RailNetworkSpec",
+      "RailService",
+      "RailStopContract",
+      "ResearchPlan",
+      "Reservation",
+      "RiskAssessment",
+      "RiskLevel",
+      "StrategyCandidate",
+      "TechnologySpec",
+      "TopologyBlock",
+      "TopologyFlow",
+      "ValidationIssue",
+      "VerificationSpec",
+      "VerificationTarget",
+      "WorkPackage",
+      "WorkerRecord"
+    ],
+    "factorio_companion.contracts.models.enums": [
+      "FactoryArchitecture",
+      "MissionStageStatus",
+      "MissionStatus",
+      "RiskLevel"
+    ],
+    "factorio_companion.contracts.models.factory": [
+      "ArchitectureQuote",
+      "CatalogEntry",
+      "CatalogLedger",
+      "CatalogProfile",
+      "CatalogTarget",
+      "GeometryTemplateInstance",
+      "GeometryTemplateSpec",
+      "LayoutContract",
+      "LayoutScore",
+      "LegacyPrototypeMap",
+      "ModuleInstance",
+      "ModulePort",
+      "ModuleTemplate",
+      "RailNetworkSpec",
+      "RailService",
+      "RailStopContract"
+    ],
+    "factorio_companion.contracts.models.mission": [
+      "Mission",
+      "MissionEnvelope",
+      "MissionGrant",
+      "MissionSpec",
+      "MissionStage",
+      "MissionStageStatus",
+      "MissionState",
+      "MissionStatus"
+    ],
+    "factorio_companion.contracts.models.planning": [
+      "BootstrapActionProgress",
+      "BootstrapInventoryLedger",
+      "FluidAllocation",
+      "InputAllocation",
+      "MaterialFlow",
+      "PlanAction",
+      "PlanRevision",
+      "ProductionBlock",
+      "VerificationSpec",
+      "VerificationTarget",
+      "WorkPackage"
+    ],
+    "factorio_companion.contracts.models.technology": [
+      "CapabilitySnapshot",
+      "ResearchPlan",
+      "TechnologySpec"
+    ],
+    "factorio_companion.contracts.models.world": [
+      "FluidEndpoint",
+      "GoalSpec",
+      "InputEndpoint",
+      "MaterialSource",
+      "Observation",
+      "RiskAssessment"
+    ],
+    "factorio_companion.copilot_models": [
+      "Alert",
+      "ApprovalGrant",
+      "ArchitectureQuote",
+      "BootstrapActionProgress",
+      "BootstrapInventoryLedger",
+      "CapabilityCoverage",
+      "CapabilitySnapshot",
+      "CatalogEntry",
+      "CatalogLedger",
+      "CatalogProfile",
+      "CatalogTarget",
+      "FactoryArchitecture",
+      "FluidAllocation",
+      "FluidEndpoint",
+      "GeometryTemplateInstance",
+      "GeometryTemplateSpec",
+      "GoalSpec",
+      "InputAllocation",
+      "InputEndpoint",
+      "LayoutContract",
+      "LayoutScore",
+      "LegacyPrototypeMap",
+      "MaterialFlow",
+      "MaterialSource",
+      "MissionEnvelope",
+      "MissionGrant",
+      "MissionSpec",
+      "MissionStage",
+      "MissionStageStatus",
+      "MissionState",
+      "MissionStatus",
+      "ModuleInstance",
+      "ModulePort",
+      "ModuleTemplate",
+      "Observation",
+      "PlanAction",
+      "PlanRevision",
+      "PlanSketch",
+      "ProductionBlock",
+      "RailNetworkSpec",
+      "RailService",
+      "RailStopContract",
+      "ResearchPlan",
+      "Reservation",
+      "RiskAssessment",
+      "RiskLevel",
+      "StrategyCandidate",
+      "TechnologySpec",
+      "TopologyBlock",
+      "TopologyFlow",
+      "ValidationIssue",
+      "VerificationSpec",
+      "VerificationTarget",
+      "WorkPackage",
+      "WorkerRecord"
+    ],
+    "factorio_companion.procedural_planner": [
+      "BeltRouteStep",
+      "Direction",
+      "EntitySpec",
+      "FluidBoxSpec",
+      "FluidConnectionSpec",
+      "FluidRouteRequest",
+      "ItemSpec",
+      "LayoutTopologyError",
+      "MachineSpec",
+      "MissingInputError",
+      "Position",
+      "ProceduralPlanner",
+      "ProductionNode",
+      "PrototypeCatalog",
+      "RecipeIngredient",
+      "RecipeProduct",
+      "RecipeSpec",
+      "ResourceSpec",
+      "UndergroundRoute",
+      "belt_direction_offset",
+      "bounded_path",
+      "bounded_path_to_any",
+      "bounded_path_via",
+      "bounded_path_with_underground",
+      "bounded_path_with_underground_to_any",
+      "bounded_wire_path",
+      "compile_fluid_pipe_routes",
+      "direction_between",
+      "emit_belt_route_steps",
+      "fluid_connection_points",
+      "fluid_connection_positions",
+      "make_work_packages",
+      "material_flow_verification_timing",
+      "maximum_route_tiles",
+      "measured_rate_per_minute",
+      "position_distance",
+      "position_tile",
+      "site_belt_exit_tiles",
+      "site_blocker_tiles",
+      "straight_pole_chain",
+      "underground_tunnel_occupancy",
+      "validate_action_dependencies",
+      "validate_dedicated_belt_connections",
+      "validate_material_flows"
+    ],
+    "factorio_companion.state_store": [
+      "CompanionStateStore",
+      "FreshDatabaseRequired"
+    ]
+  },
+  "schema": 2,
+  "source_metrics": {
+    "functions_over_250": [],
+    "largest_functions": [
+      {
+        "line": 540,
+        "lines": 244,
+        "module": "factorio_companion/generic_production.py",
+        "name": "_attach_fluid_routes"
+      },
+      {
+        "line": 417,
+        "lines": 242,
+        "module": "factorio_companion/geometry/routing.py",
+        "name": "_bounded_path_with_underground_once"
+      },
+      {
+        "line": 597,
+        "lines": 241,
+        "module": "factorio_companion/capabilities/site_support.py",
+        "name": "bind_explicit_power_connections"
+      },
+      {
+        "line": 220,
+        "lines": 236,
+        "module": "factorio_companion/capabilities/rocket_construction.py",
+        "name": "_plan"
+      },
+      {
+        "line": 819,
+        "lines": 236,
+        "module": "factorio_companion/planning/kernel.py",
+        "name": "_connected_red_science_actions"
+      },
+      {
+        "line": 273,
+        "lines": 234,
+        "module": "factorio_companion/capabilities/water_assembly.py",
+        "name": "_plan"
+      },
+      {
+        "line": 848,
+        "lines": 229,
+        "module": "factorio_companion/geometry_emitters.py",
+        "name": "emit_port_connection"
+      },
+      {
+        "line": 36,
+        "lines": 226,
+        "module": "factorio_companion/planning/solid_planning.py",
+        "name": "connected_general_solid_plan"
+      },
+      {
+        "line": 147,
+        "lines": 225,
+        "module": "factorio_companion/capabilities/research.py",
+        "name": "_plan"
+      },
+      {
+        "line": 551,
+        "lines": 224,
+        "module": "factorio_companion/capabilities/production_infrastructure.py",
+        "name": "route_registered_items"
+      }
+    ],
+    "largest_modules": [
+      {
+        "lines": 1718,
+        "module": "factorio_companion/planning/kernel.py"
+      },
+      {
+        "lines": 1589,
+        "module": "factorio_companion/geometry_emitters.py"
+      },
+      {
+        "lines": 1485,
+        "module": "factorio_companion/capabilities/sulfuric_electronics_phases.py"
+      },
+      {
+        "lines": 1361,
+        "module": "factorio_companion/planning/compact/block_geometry.py"
+      },
+      {
+        "lines": 1321,
+        "module": "factorio_companion/planning/compact/candidate.py"
+      },
+      {
+        "lines": 1288,
+        "module": "factorio_companion/bootstrap/power.py"
+      },
+      {
+        "lines": 1241,
+        "module": "factorio_companion/capabilities/fluid_chemistry_phases.py"
+      },
+      {
+        "lines": 1193,
+        "module": "factorio_companion/capabilities/advanced_oil_phases.py"
+      },
+      {
+        "lines": 1161,
+        "module": "factorio_companion/blueprint_ir.py"
+      },
+      {
+        "lines": 1149,
+        "module": "factorio_companion/capabilities/site_support.py"
+      }
+    ],
+    "modules_over_2000": {},
+    "production_lines": 68663,
+    "production_modules": 216
+  },
+  "sqlite_schema": {
+    "objects": [
+      {
+        "name": "idx_architecture_quotes_mission",
+        "sql": "CREATE INDEX idx_architecture_quotes_mission\n                ON architecture_quotes(mission_id, created_at)",
+        "type": "index"
+      },
+      {
+        "name": "idx_conversation_player",
+        "sql": "CREATE INDEX idx_conversation_player\n                ON conversation_turns(player_index, id)",
+        "type": "index"
+      },
+      {
+        "name": "idx_observations_player",
+        "sql": "CREATE INDEX idx_observations_player\n                ON observations(player_index, id)",
+        "type": "index"
+      },
+      {
+        "name": "idx_plan_sketches_mission",
+        "sql": "CREATE INDEX idx_plan_sketches_mission\n                ON plan_sketches(mission_id, stage_id)",
+        "type": "index"
+      },
+      {
+        "name": "idx_strategy_candidates_sketch",
+        "sql": "CREATE INDEX idx_strategy_candidates_sketch\n                ON strategy_candidates(sketch_id, candidate_id)",
+        "type": "index"
+      },
+      {
+        "name": "idx_survey_summaries_world",
+        "sql": "CREATE INDEX idx_survey_summaries_world\n                ON survey_summaries(\n                    profile_fingerprint,\n                    surface,\n                    force_name\n                )",
+        "type": "index"
+      },
+      {
+        "name": "idx_tool_traces_name",
+        "sql": "CREATE INDEX idx_tool_traces_name\n                ON tool_traces(tool_name, id)",
+        "type": "index"
+      },
+      {
+        "name": "idx_tool_traces_player",
+        "sql": "CREATE INDEX idx_tool_traces_player\n                ON tool_traces(player_index, id)",
+        "type": "index"
+      },
+      {
+        "name": "idx_world_profile_surface",
+        "sql": "CREATE INDEX idx_world_profile_surface\n                ON world_profile_cache(surface, force_name, observed_at)",
+        "type": "index"
+      },
+      {
+        "name": "alerts",
+        "sql": "CREATE TABLE alerts(\n                fingerprint TEXT PRIMARY KEY,\n                player_index INTEGER NOT NULL,\n                kind TEXT NOT NULL,\n                severity TEXT NOT NULL,\n                message TEXT NOT NULL,\n                force_name TEXT NOT NULL,\n                surface TEXT NOT NULL,\n                tick INTEGER NOT NULL,\n                payload_json TEXT NOT NULL,\n                first_seen REAL NOT NULL,\n                last_seen REAL NOT NULL,\n                last_emitted REAL NOT NULL,\n                resolved INTEGER NOT NULL DEFAULT 0\n            )",
+        "type": "table"
+      },
+      {
+        "name": "architecture_quotes",
+        "sql": "CREATE TABLE architecture_quotes(\n                mission_id TEXT NOT NULL,\n                architecture TEXT NOT NULL,\n                capability_fingerprint TEXT NOT NULL,\n                payload_json TEXT NOT NULL,\n                created_at REAL NOT NULL,\n                PRIMARY KEY(\n                    mission_id,\n                    architecture,\n                    capability_fingerprint\n                )\n            )",
+        "type": "table"
+      },
+      {
+        "name": "bootstrap_notes",
+        "sql": "CREATE TABLE bootstrap_notes(\n                bootstrap_id TEXT PRIMARY KEY,\n                profile_fingerprint TEXT NOT NULL,\n                payload_json TEXT NOT NULL,\n                observed_at REAL NOT NULL\n            )",
+        "type": "table"
+      },
+      {
+        "name": "catalog_planning",
+        "sql": "CREATE TABLE catalog_planning(\n                mission_id TEXT PRIMARY KEY,\n                profile_hash TEXT NOT NULL,\n                payload_json TEXT NOT NULL,\n                updated_at REAL NOT NULL\n            )",
+        "type": "table"
+      },
+      {
+        "name": "catalog_profiles",
+        "sql": "CREATE TABLE catalog_profiles(\n                profile_id TEXT NOT NULL,\n                manifest_hash TEXT NOT NULL,\n                source_game_version TEXT NOT NULL,\n                runtime_game_version TEXT NOT NULL,\n                payload_json TEXT NOT NULL,\n                created_at REAL NOT NULL,\n                PRIMARY KEY(profile_id, manifest_hash)\n            )",
+        "type": "table"
+      },
+      {
+        "name": "catalog_snapshots",
+        "sql": "CREATE TABLE catalog_snapshots(\n                force_name TEXT NOT NULL,\n                capability_fingerprint TEXT NOT NULL,\n                game_version TEXT NOT NULL,\n                mod_versions_json TEXT NOT NULL,\n                recipes_json TEXT NOT NULL,\n                machines_json TEXT NOT NULL,\n                items_json TEXT NOT NULL,\n                entities_json TEXT NOT NULL,\n                resources_json TEXT NOT NULL,\n                created_at REAL NOT NULL,\n                PRIMARY KEY(\n                    force_name,\n                    capability_fingerprint,\n                    game_version,\n                    mod_versions_json\n                )\n            )",
+        "type": "table"
+      },
+      {
+        "name": "companion_metadata",
+        "sql": "CREATE TABLE companion_metadata(\n                singleton INTEGER PRIMARY KEY CHECK(singleton = 1),\n                product_major INTEGER NOT NULL,\n                schema_version INTEGER NOT NULL,\n                created_at REAL NOT NULL\n            )",
+        "type": "table"
+      },
+      {
+        "name": "conversation_turns",
+        "sql": "CREATE TABLE conversation_turns(\n                id INTEGER PRIMARY KEY AUTOINCREMENT,\n                player_index INTEGER NOT NULL,\n                role TEXT NOT NULL,\n                content TEXT NOT NULL,\n                created_at REAL NOT NULL\n            )",
+        "type": "table"
+      },
+      {
+        "name": "mission_summaries",
+        "sql": "CREATE TABLE mission_summaries(\n                mission_id TEXT PRIMARY KEY,\n                player_index INTEGER NOT NULL,\n                summary TEXT NOT NULL,\n                payload_json TEXT NOT NULL,\n                updated_at REAL NOT NULL\n            )",
+        "type": "table"
+      },
+      {
+        "name": "model_traces",
+        "sql": "CREATE TABLE model_traces(\n                id INTEGER PRIMARY KEY AUTOINCREMENT,\n                player_index INTEGER NOT NULL,\n                request_json TEXT NOT NULL,\n                response_json TEXT NOT NULL,\n                error TEXT NOT NULL,\n                created_at REAL NOT NULL\n            )",
+        "type": "table"
+      },
+      {
+        "name": "observations",
+        "sql": "CREATE TABLE observations(\n                id INTEGER PRIMARY KEY AUTOINCREMENT,\n                player_index INTEGER NOT NULL,\n                category TEXT NOT NULL,\n                tick INTEGER NOT NULL,\n                force_name TEXT NOT NULL,\n                surface TEXT NOT NULL,\n                payload_json TEXT NOT NULL,\n                created_at REAL NOT NULL\n            )",
+        "type": "table"
+      },
+      {
+        "name": "plan_sketches",
+        "sql": "CREATE TABLE plan_sketches(\n                sketch_id TEXT PRIMARY KEY,\n                mission_id TEXT NOT NULL,\n                stage_id TEXT NOT NULL,\n                capability_fingerprint TEXT NOT NULL,\n                payload_json TEXT NOT NULL,\n                created_at REAL NOT NULL\n            )",
+        "type": "table"
+      },
+      {
+        "name": "planner_artifacts",
+        "sql": "CREATE TABLE planner_artifacts(\n                plan_id TEXT NOT NULL,\n                revision INTEGER NOT NULL,\n                revision_hash TEXT NOT NULL,\n                payload_json TEXT NOT NULL,\n                created_at REAL NOT NULL,\n                PRIMARY KEY(plan_id, revision)\n            )",
+        "type": "table"
+      },
+      {
+        "name": "player_memory",
+        "sql": "CREATE TABLE player_memory(\n                player_index INTEGER NOT NULL,\n                key TEXT NOT NULL,\n                value_json TEXT NOT NULL,\n                updated_at REAL NOT NULL,\n                PRIMARY KEY(player_index, key)\n            )",
+        "type": "table"
+      },
+      {
+        "name": "processed_events",
+        "sql": "CREATE TABLE processed_events(\n                event_id INTEGER PRIMARY KEY,\n                processed_at REAL NOT NULL\n            )",
+        "type": "table"
+      },
+      {
+        "name": "sqlite_sequence",
+        "sql": "CREATE TABLE sqlite_sequence(name,seq)",
+        "type": "table"
+      },
+      {
+        "name": "strategy_candidates",
+        "sql": "CREATE TABLE strategy_candidates(\n                candidate_id TEXT PRIMARY KEY,\n                sketch_id TEXT NOT NULL,\n                planner_id TEXT NOT NULL,\n                payload_json TEXT NOT NULL,\n                created_at REAL NOT NULL\n            )",
+        "type": "table"
+      },
+      {
+        "name": "survey_summaries",
+        "sql": "CREATE TABLE survey_summaries(\n                profile_fingerprint TEXT NOT NULL,\n                sector_id TEXT NOT NULL,\n                surface TEXT NOT NULL,\n                force_name TEXT NOT NULL,\n                payload_json TEXT NOT NULL,\n                observed_at REAL NOT NULL,\n                PRIMARY KEY(profile_fingerprint, sector_id)\n            )",
+        "type": "table"
+      },
+      {
+        "name": "tool_traces",
+        "sql": "CREATE TABLE tool_traces(\n                id INTEGER PRIMARY KEY AUTOINCREMENT,\n                session_kind TEXT NOT NULL,\n                player_index INTEGER NOT NULL,\n                tool_name TEXT NOT NULL,\n                permission TEXT NOT NULL,\n                context_json TEXT NOT NULL,\n                arguments_json TEXT NOT NULL,\n                result_json TEXT NOT NULL,\n                error TEXT NOT NULL,\n                created_at REAL NOT NULL\n            )",
+        "type": "table"
+      },
+      {
+        "name": "world_profile_cache",
+        "sql": "CREATE TABLE world_profile_cache(\n                profile_fingerprint TEXT PRIMARY KEY,\n                surface TEXT NOT NULL,\n                force_name TEXT NOT NULL,\n                payload_json TEXT NOT NULL,\n                observed_at REAL NOT NULL\n            )",
+        "type": "table"
+      }
+    ],
+    "sha256": "a5a7e7fb6ea173c982630e1e9249935b968f4e081f8ff23410c34c07c6a464dd"
+  }
+}

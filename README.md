@@ -246,10 +246,12 @@ python scripts/package_mod.py
 ```
 
 See [docs/architecture.md](docs/architecture.md),
+[docs/architecture-exemption-final.md](docs/architecture-exemption-final.md),
 [docs/base-1.0-campaign.md](docs/base-1.0-campaign.md),
 [docs/blueprint-tooling.md](docs/blueprint-tooling.md),
 [docs/bridge-protocol.md](docs/bridge-protocol.md),
 [docs/compact-bootstrap-baseline.md](docs/compact-bootstrap-baseline.md),
+[docs/contributing-architecture.md](docs/contributing-architecture.md),
 [docs/missions.md](docs/missions.md),
 [docs/release-2.0.md](docs/release-2.0.md), and
 [docs/server-setup.md](docs/server-setup.md) for implementation and operating
