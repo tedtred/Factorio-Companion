@@ -715,6 +715,46 @@ class ParametricGeometryEmitterTests(unittest.TestCase):
             (target.facing + 8) % 16,
         )
 
+    def test_port_route_uses_the_declared_source_and_target_approaches(self):
+        source = BlueprintPort(
+            "source",
+            "item",
+            "output",
+            Position(0, 0),
+            0,
+            900,
+            "iron-plate",
+        )
+        target = BlueprintPort(
+            "target",
+            "item",
+            "input",
+            Position(5, 0),
+            4,
+            900,
+            "iron-plate",
+        )
+
+        route = emit_port_connection(
+            "facing-route",
+            source,
+            target,
+            entity_name="transport-belt",
+            entity_type="transport-belt",
+        )
+        positions = [
+            (int(value.position.x), int(value.position.y))
+            for value in route.entities
+        ]
+
+        self.assertEqual(positions[1], (0, -1))
+        self.assertEqual(positions[-2], (6, 0))
+        self.assertEqual(route.entities[0].direction, source.facing)
+        self.assertEqual(
+            route.entities[-1].direction,
+            (target.facing + 8) % 16,
+        )
+
     def test_resource_patch_emitter_uses_observed_tiles_and_blockers(self):
         live_catalog = catalog()
         live_catalog.entities["electric-mining-drill"] = replace(

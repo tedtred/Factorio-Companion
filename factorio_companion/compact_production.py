@@ -795,13 +795,16 @@ class CompactSolidProductionCompiler:
                     (value, value.prepared.input_rates[item])
                 )
         reserved_material_ports = {
-            _tile(port.position)
+            tile
             for value in placed
             for port in value.ir.ports
             if port.material_kind in {"item", "fluid"}
+            for tile in _material_port_route_tiles(port)
         }
         reserved_material_ports.update(
-            _tile(port.position) for port in endpoint_port.values()
+            tile
+            for port in endpoint_port.values()
+            for tile in _material_port_route_tiles(port)
         )
         routes: list[BlueprintIR] = []
         flow_contracts: list[_FlowContract] = []
@@ -873,10 +876,10 @@ class CompactSolidProductionCompiler:
                     | reserved_material_ports
                     | incompatible_exits
                 )
-                - {
-                    _tile(source_port.position),
-                    _tile(target_input.position),
-                },
+                - (
+                    _material_port_route_tiles(source_port)
+                    | _material_port_route_tiles(target_input)
+                ),
                 allow_underground=_underground_belts_available(
                     catalog
                 ),
@@ -945,7 +948,9 @@ class CompactSolidProductionCompiler:
                             | reserved_material_ports
                             | incompatible_exits
                         )
-                        - {_tile(endpoint_port[secondary.id].position)},
+                        - _material_port_route_tiles(
+                            endpoint_port[secondary.id]
+                        ),
                         allow_underground=(
                             _underground_belts_available(catalog)
                         ),
@@ -1044,10 +1049,10 @@ class CompactSolidProductionCompiler:
                         | reserved_material_ports
                         | incompatible_exits
                     )
-                    - {
-                        _tile(through.position),
-                        _tile(target_input.position),
-                    },
+                    - (
+                        _material_port_route_tiles(through)
+                        | _material_port_route_tiles(target_input)
+                    ),
                     allow_underground=_underground_belts_available(
                         catalog
                     ),
@@ -3146,6 +3151,7 @@ def _emit_row_buffer_source_network(
             tunnel_occupancy,
             endpoint_occupancy,
             ir.capability_fingerprint,
+            False,
         )
         annotated: list[BlueprintEntity] = []
         previous_id = belts[-1].id
@@ -3505,6 +3511,7 @@ def _emit_routed_buffer_source_network(
                         tunnel_occupancy,
                         endpoint_occupancy,
                         ir.capability_fingerprint,
+                        False,
                     )
                 except CompactLayoutError as exc:
                     errors.append(str(exc))
@@ -4086,6 +4093,7 @@ def _route_endpoint_merge(
     tunnel_occupancy: set[tuple[int, int, int]],
     endpoint_occupancy: set[tuple[int, int, int]],
     capability_fingerprint: str,
+    strict_source_facing: bool = True,
 ) -> tuple[BlueprintIR, str]:
     candidates: list[tuple[BlueprintEntity, tuple[int, int]]] = []
     for entity in primary_route.entities:
@@ -4112,25 +4120,26 @@ def _route_endpoint_merge(
         try:
             return (
                 emit_port_connection(
-                route_id,
-                source,
-                BlueprintPort(
-                    f"{route_id}:merge",
-                    "item",
-                    "input",
-                    target_position,
-                    _vector_direction(side),
-                    900,
-                    source.material_name,
-                ),
-                entity_name="transport-belt",
-                entity_type="transport-belt",
-                item_name="transport-belt",
-                blocked_tiles=blocked,
-                allow_underground=allow_underground,
-                tunnel_occupancy=tunnel_occupancy,
-                endpoint_occupancy=endpoint_occupancy,
-                capability_fingerprint=capability_fingerprint,
+                    route_id,
+                    source,
+                    BlueprintPort(
+                        f"{route_id}:merge",
+                        "item",
+                        "input",
+                        target_position,
+                        _vector_direction(side),
+                        900,
+                        source.material_name,
+                    ),
+                    entity_name="transport-belt",
+                    entity_type="transport-belt",
+                    item_name="transport-belt",
+                    blocked_tiles=blocked,
+                    allow_underground=allow_underground,
+                    tunnel_occupancy=tunnel_occupancy,
+                    endpoint_occupancy=endpoint_occupancy,
+                    strict_source_facing=strict_source_facing,
+                    capability_fingerprint=capability_fingerprint,
                 ),
                 main.id,
             )
@@ -4901,6 +4910,17 @@ def _material_input_port(
             f"{material_name}"
         )
     return min(candidates, key=lambda value: value.id)
+
+
+def _material_port_route_tiles(
+    port: BlueprintPort,
+) -> set[tuple[int, int]]:
+    position = _tile(port.position)
+    vector = _direction_vector(port.facing)
+    return {
+        position,
+        (position[0] + vector[0], position[1] + vector[1]),
+    }
 
 
 def _through_port(ir: BlueprintIR, item: str) -> BlueprintPort:

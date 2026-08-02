@@ -220,7 +220,7 @@ def make_work_packages(
         batches: list[tuple[str, ...]] = []
         current: list[str] = []
         current_counts: Counter[str] = Counter()
-        current_requires_external_dependencies = False
+        current_external_dependencies: tuple[str, ...] = ()
         for action in ordered:
             external_dependencies = tuple(
                 sorted(
@@ -229,17 +229,12 @@ def make_work_packages(
                     if dependency not in group_ids
                 )
             )
-            requires_external_dependencies = bool(external_dependencies)
-            if (
-                current
-                and requires_external_dependencies
-                != current_requires_external_dependencies
-            ):
+            if current and external_dependencies != current_external_dependencies:
                 batches.append(tuple(current))
                 current = []
                 current_counts.clear()
             if not current:
-                current_requires_external_dependencies = requires_external_dependencies
+                current_external_dependencies = external_dependencies
             item = str(action.payload.get("item") or action.payload.get("entity"))
             candidate_counts = current_counts.copy()
             if action.type == "build":
@@ -258,7 +253,7 @@ def make_work_packages(
                 batches.append(tuple(current))
                 current = []
                 current_counts.clear()
-                current_requires_external_dependencies = requires_external_dependencies
+                current_external_dependencies = external_dependencies
             current.append(action.id)
             if action.type == "build":
                 current_counts[item] += 1

@@ -367,6 +367,16 @@ function bridge_work_package_step(payload)
   if package == nil then
     return {ok = false, error = "work package not found: " .. tostring(payload.package_id)}
   end
+  if task.status == "complete" and package.status == "complete" then
+    return work_package_response(
+      task,
+      package,
+      nil,
+      nil,
+      "complete",
+      "work package already complete"
+    )
+  end
   if task.status ~= "active" and task.status ~= "working" then
     return {
       ok = false,

@@ -772,10 +772,13 @@ def _evaluate_candidate(
         target = placements.get(flow.target_id)
         if target is None:
             continue
-        target_position = _placed_port_position(
+        target_geometry = _placed_port_geometry(
             target,
             block_by_id[target.block_id],
             flow.target_port_id,
+        )
+        target_position = (
+            target_geometry[0] if target_geometry is not None else None
         )
         if flow.target_port_id and target_position is None:
             return _invalid_candidate(
@@ -786,6 +789,7 @@ def _evaluate_candidate(
             )
         if target_position is not None and not _port_can_escape(
             target_position,
+            target_geometry[1],
             occupied,
             maximum_width,
             maximum_height,
@@ -805,10 +809,13 @@ def _evaluate_candidate(
                     maximum_height - 1 - target_position[1],
                 )
             continue
-        source_position = _placed_port_position(
+        source_geometry = _placed_port_geometry(
             source,
             block_by_id[source.block_id],
             flow.source_port_id,
+        )
+        source_position = (
+            source_geometry[0] if source_geometry is not None else None
         )
         if flow.source_port_id and source_position is None:
             return _invalid_candidate(
@@ -819,6 +826,7 @@ def _evaluate_candidate(
             )
         if source_position is not None and not _port_can_escape(
             source_position,
+            source_geometry[1],
             occupied,
             maximum_width,
             maximum_height,
@@ -952,6 +960,15 @@ def _placed_port_position(
     block: PackBlock,
     port_id: str,
 ) -> tuple[int, int] | None:
+    geometry = _placed_port_geometry(placement, block, port_id)
+    return geometry[0] if geometry is not None else None
+
+
+def _placed_port_geometry(
+    placement: PackedPlacement,
+    block: PackBlock,
+    port_id: str,
+) -> tuple[tuple[int, int], int] | None:
     if not port_id:
         return None
     port = next((value for value in block.ports if value.id == port_id), None)
@@ -966,28 +983,32 @@ def _placed_port_position(
         x, y = block.width - 1 - port.x, block.height - 1 - port.y
     else:
         x, y = port.y, block.width - 1 - port.x
-    return placement.x + x, placement.y + y
+    return (
+        (placement.x + x, placement.y + y),
+        (int(port.facing) + turns * 4) % 16,
+    )
 
 
 def _port_can_escape(
     position: tuple[int, int],
+    facing: int,
     occupied: set[tuple[int, int]],
     width: int,
     height: int,
 ) -> bool:
     x, y = position
-    return any(
-        next_position not in occupied
-        or not (
-            0 <= next_position[0] < width
-            and 0 <= next_position[1] < height
-        )
-        for next_position in (
-            (x, y - 1),
-            (x + 1, y),
-            (x, y + 1),
-            (x - 1, y),
-        )
+    offset = {
+        0: (0, -1),
+        4: (1, 0),
+        8: (0, 1),
+        12: (-1, 0),
+    }.get(int(facing) % 16)
+    if offset is None:
+        return False
+    next_position = (x + offset[0], y + offset[1])
+    return next_position not in occupied or not (
+        0 <= next_position[0] < width
+        and 0 <= next_position[1] < height
     )
 
 

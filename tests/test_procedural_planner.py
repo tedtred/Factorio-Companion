@@ -1388,7 +1388,7 @@ class ProceduralPlannerTests(unittest.TestCase):
             (("downstream-0", "downstream-1"),),
         )
 
-    def test_distinct_external_gates_share_one_deferred_supply_batch(self):
+    def test_distinct_external_gates_start_distinct_supply_batches(self):
         actions = [
             *(
                 PlanAction(
@@ -1440,7 +1440,7 @@ class ProceduralPlannerTests(unittest.TestCase):
         )
         self.assertEqual(
             downstream.supply_batches,
-            (("downstream-0", "downstream-1"),),
+            (("downstream-0",), ("downstream-1",)),
         )
 
     def test_cross_package_dependency_chain_has_deadlock_free_order(self):
@@ -1480,21 +1480,31 @@ class ProceduralPlannerTests(unittest.TestCase):
             2,
         )
 
-        package_actions = [list(package.action_ids) for package in packages]
+        action_by_id = {action.id: action for action in actions}
+        package_batches = [list(package.supply_batches) for package in packages]
         completed: set[str] = set()
-        while any(package_actions):
+        while any(package_batches):
             progressed = False
-            for pending in package_actions:
+            for pending in package_batches:
                 if not pending:
                     continue
-                action = next(value for value in actions if value.id == pending[0])
-                if all(
-                    dependency in completed
-                    for dependency in action.depends_on
-                ):
-                    completed.add(pending.pop(0))
+                batch = pending[0]
+                earlier: set[str] = set()
+                ready = True
+                for action_id in batch:
+                    action = action_by_id[action_id]
+                    if not all(
+                        dependency in completed or dependency in earlier
+                        for dependency in action.depends_on
+                    ):
+                        ready = False
+                        break
+                    earlier.add(action_id)
+                if ready:
+                    completed.update(batch)
+                    pending.pop(0)
                     progressed = True
-            self.assertTrue(progressed, package_actions)
+            self.assertTrue(progressed, package_batches)
         self.assertEqual(completed, {action.id for action in actions})
 
     def test_weighted_package_partition_keeps_blocks_contiguous_and_balanced(

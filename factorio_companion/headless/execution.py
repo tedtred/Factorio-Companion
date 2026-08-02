@@ -57,6 +57,17 @@ def advance_execution(bridge: FactorioBridge, execution: ExecutionState) -> None
     bridge.work_package_step(execution.id, packages[0].id)
 
 
+def reload_action_checkpoint(
+    package_action_count: int,
+    configured_after_actions: int,
+) -> int:
+    if package_action_count < 1:
+        raise ValueError("reload package must contain at least one action")
+    if configured_after_actions < 1:
+        raise ValueError("reload checkpoint must be positive")
+    return min(configured_after_actions, max(1, package_action_count // 2))
+
+
 def drive_execution(
     scenario: HeadlessScenario,
     execution_id: str,
@@ -93,11 +104,17 @@ def drive_execution(
         )
         reload_progress = next(
             (
-                package.current_action
+                (
+                    len(package.completed_action_ids),
+                    reload_action_checkpoint(
+                        len(package.action_ids),
+                        reload_after_actions,
+                    ),
+                )
                 for package in execution.packages
                 if package.id == reload_package
             ),
-            0,
+            None,
         )
         now = time.monotonic()
         if now - last_progress_at >= 5:
@@ -127,7 +144,8 @@ def drive_execution(
         if (
             exercise_restarts
             and not reloaded_save
-            and reload_progress >= reload_after_actions
+            and reload_progress is not None
+            and reload_progress[0] >= reload_progress[1]
         ):
             bridge.close()
             scenario.save_and_reload(reload_save_name)

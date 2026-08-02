@@ -118,7 +118,6 @@ function add_plans_tab(pane, player)
         details.style.maximal_width = 500
       end
     end
-  end
   if count == 0 then
     content.add({type = "label", caption = "No plans yet."})
   end
@@ -782,6 +781,7 @@ function tick_worker_movement()
         record.status = "blocked"
         record.blocker = "worker or destination disappeared during movement"
         unindex_worker_movement(record)
+      end
     end
   end
   state_repository.increment("worker.tick_iterations", visits)

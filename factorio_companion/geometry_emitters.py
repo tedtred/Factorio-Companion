@@ -755,6 +755,7 @@ def emit_port_connection(
     tunnel_occupancy: set[tuple[int, int, int]] | None = None,
     endpoint_occupancy: set[tuple[int, int, int]] | None = None,
     enforce_port_facing: bool = True,
+    strict_source_facing: bool = True,
     capability_fingerprint: str = "",
 ) -> BlueprintIR:
     if source.material_kind != target.material_kind:
@@ -801,6 +802,40 @@ def emit_port_connection(
             f"route {route_id} tile limit is shorter than Manhattan distance"
         )
     blocked = set(blocked_tiles)
+    if enforce_port_facing and source.material_kind == "item":
+        source_offset = _direction_offset(source.facing)
+        target_offset = _direction_offset(target.facing)
+        if source_offset is None or target_offset is None:
+            raise GeometryTemplateError(
+                f"route {route_id} requires cardinal item port facings"
+            )
+        source_offsets = (
+            {source_offset}
+            if strict_source_facing
+            else {
+                offset
+                for offset in ((0, -1), (1, 0), (0, 1), (-1, 0))
+                if offset != (-source_offset[0], -source_offset[1])
+            }
+        )
+        target_approach = (
+            goal[0] + target_offset[0],
+            goal[1] + target_offset[1],
+        )
+        blocked.update(
+            (start[0] + offset[0], start[1] + offset[1])
+            for offset in ((0, -1), (1, 0), (0, 1), (-1, 0))
+            if offset not in source_offsets
+        )
+        blocked.update(
+            (goal[0] + offset[0], goal[1] + offset[1])
+            for offset in ((0, -1), (1, 0), (0, 1), (-1, 0))
+            if (
+                goal[0] + offset[0],
+                goal[1] + offset[1],
+            )
+            != target_approach
+        )
     path = _bounded_astar(
         start,
         goal,
@@ -910,6 +945,12 @@ def emit_port_connection(
         if entities[0].name == underground_entity_name:
             raise GeometryTemplateError(
                 f"route {route_id} starts with an underground endpoint"
+            )
+        if strict_source_facing and (
+            entities[0].direction % 16 != source.facing % 16
+        ):
+            raise GeometryTemplateError(
+                f"route {route_id} leaves its source against the port facing"
             )
         if entities[0].direction % 16 == (source.facing + 8) % 16:
             raise GeometryTemplateError(

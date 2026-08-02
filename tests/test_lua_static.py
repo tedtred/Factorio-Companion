@@ -371,6 +371,23 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("record.approach_action_key == approach_key", package_step)
         self.assertIn("record.stand_action_key == stand_key", package_step)
 
+    def test_completed_package_replay_precedes_execution_lifecycle_gate(self):
+        package_start = CONTROL.index("function bridge_work_package_step")
+        package_end = CONTROL.index("function bridge_secret", package_start)
+        package_step = CONTROL[package_start:package_end]
+        self.assertLess(
+            package_step.index(
+                'if task.status == "complete" and package.status == "complete" then'
+            ),
+            package_step.index(
+                'if task.status ~= "active" and task.status ~= "working" then'
+            ),
+        )
+        self.assertGreater(
+            package_step.index('if package.status == "complete" then'),
+            package_step.index("local phase_response = advance_execution_phase"),
+        )
+
     def test_completed_package_worker_is_physically_redirected_from_builds(self):
         start = CONTROL.index("function worker_build_entity")
         end = CONTROL.index(
