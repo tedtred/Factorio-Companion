@@ -32,6 +32,9 @@ mission is never mistaken for a finished autonomous factory.
 - A pinned fresh-world runner certifies seed `424242`, Base-only mod loading,
   disabled enemy bases, rejection of all fixture mutation, natural starting
   resources, and save/SQLite recovery without changing terrain or technology.
+- The same generated-world gate physically surveys and mines, hand crafts the
+  starter infrastructure, builds one boiler and two steam engines, activates a
+  second worker, registers the first depot, and verifies powered plate output.
 - A reproducible export binds 190 Base 1.0 craftable items and 183 finite
   technologies to live 2.0 prototypes. The source manifest is content-hashed.
 - Stock ledgers split 151 civilian and 39 military items, with the military
@@ -95,11 +98,9 @@ Preserved development saves:
 
 ## Open Release Gates
 
-1. Add physical sector traversal, dynamic starter-site selection, and a
-   bootstrap worker that turns ordinary starting inventory into power, mining,
-   and smelting on the generated map. The first fresh gate is 60 iron plate,
-   30 copper plate, 30 coal, and 15 stone per minute at 90%, with one boiler,
-   two steam engines, and 20% power reserve.
+1. Extend the certified fresh bootstrap into research and the first science
+   stages without introducing prepared terrain, granted research, or fixture
+   supplies.
 2. Continue the prepared-map diagnostic run from stage 036 as a regression, but
    do not promote its coordinates or resource assumptions into fresh planning.
 3. Make all domain layouts consume `ModuleTemplate` ports and reserved cells.

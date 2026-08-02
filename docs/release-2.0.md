@@ -153,3 +153,13 @@ completed; and the mission reached `complete` with the same envelope hash.
 Both stage results retained their independent immutable revision hashes and
 idempotent replay checks. Evidence is in
 `artifacts/headless-rocket-endgame/result.json`.
+
+The Base 1.0 compatibility campaign passed its 2.0 staging gate on pinned Base
+`2.0.77`. The live catalog matched profile hash
+`d6a824b1f237247d46f35186fa9076842a0776814040750c1bd8b2c967412f08`,
+auto-selected the certified `hybrid-rail` architecture, initialized the linked
+civilian and military missions, and retained the explicit prohibition on
+`instant_complete` and `instant_verify`. This certifies catalog, architecture,
+grant, and mission composition contracts; it does not claim that all 190 stock
+targets have been physically manufactured. Evidence is in
+`artifacts/headless-legacy-campaign/result.json`.
