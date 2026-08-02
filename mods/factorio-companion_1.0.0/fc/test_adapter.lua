@@ -4,13 +4,6 @@ mission_api.test_helper_enabled = function()
   return script.active_mods["factorio-companion-test-helper"] ~= nil
 end
 
-mission_api.fixture_mutation_enabled = function()
-  return mission_api.test_helper_enabled() and
-    script.active_mods[
-      "factorio-companion-fresh-test-marker"
-    ] == nil
-end
-
 mission_api.test_approve_plan = function(plan_id)
   if not mission_api.test_helper_enabled() then
     return {ok = false, error = "synthetic approval is disabled without the test-helper mod"}
@@ -103,7 +96,11 @@ mission_api.test_register_fixture = function(spec)
   local force = get_force(spec.force)
   local surface = get_surface(spec.surface)
   local supply_specs = spec.supplies or {}
-  if #supply_specs == 0 then
+  if #supply_specs == 0 and (
+    spec.supply_unit_number ~= nil or
+    spec.supply_name ~= nil or
+    spec.supply_position ~= nil
+  ) then
     supply_specs = {{
       unit_number = spec.supply_unit_number,
       name = spec.supply_name,
@@ -150,6 +147,7 @@ mission_api.test_register_fixture = function(spec)
     table.insert(registered_supplies, supply.unit_number)
   end
   local registered = {}
+  local registered_endpoints = {}
   for _, input in ipairs(spec.inputs or {}) do
     local entity = resolve_entity({
       unit_number = input.unit_number,
@@ -171,28 +169,62 @@ mission_api.test_register_fixture = function(spec)
       prototypes.item[item] == nil or rate == nil or rate <= 0 then
       return {ok = false, error = "fixture input contract is invalid for " .. item}
     end
-    local endpoint_id = "fc-input-" .. tostring(entity.unit_number) .. "-" .. item
-    state.input_endpoints[endpoint_id] = {
-      id = endpoint_id,
-      item = item,
-      rate_per_minute = rate,
-      unit_number = entity.unit_number,
-      name = entity.name,
-      position = position_to_table(entity.position),
-      direction = entity.direction or defines.direction.east,
-      force = force.name,
-      surface = surface.name,
-      owner_player = tonumber(spec.player_index) or 1,
-      created_tick = game.tick,
-      fixture = true
-    }
-    table.insert(registered, endpoint_id)
+    local ok_endpoint, endpoint_or_error = mission_api.store_input_endpoint(
+      entity,
+      item,
+      rate,
+      tonumber(spec.player_index) or 1,
+      tostring(input.endpoint_id or "")
+    )
+    if not ok_endpoint then
+      return {ok = false, error = endpoint_or_error}
+    end
+    endpoint_or_error.fixture = true
+    table.insert(registered, endpoint_or_error.id)
+    table.insert(registered_endpoints, endpoint_or_error)
+  end
+  local registered_fluids = {}
+  for _, input in ipairs(spec.fluid_inputs or {}) do
+    local entity = resolve_entity({
+      unit_number = input.unit_number,
+      surface = spec.surface,
+      force = spec.force,
+      name = input.entity_name,
+      position = input.position
+    }, "storage-tank")
+    if entity == nil and table_to_position(input.position) ~= nil then
+      entity = surface.find_entity(
+        tostring(input.entity_name or "storage-tank"),
+        table_to_position(input.position)
+      )
+    end
+    local fluid = tostring(input.fluid or "")
+    local rate = tonumber(input.rate_per_minute)
+    if entity == nil or not entity.valid or
+      entity.force.name ~= force.name or entity.surface.name ~= surface.name or
+      prototypes.fluid[fluid] == nil or rate == nil or rate <= 0 then
+      return {ok = false, error = "fixture fluid contract is invalid for " .. fluid}
+    end
+    local ok_endpoint, endpoint_or_error = mission_api.store_fluid_endpoint(
+      entity,
+      fluid,
+      rate,
+      tonumber(spec.player_index) or 1,
+      tostring(input.endpoint_id or "")
+    )
+    if not ok_endpoint then
+      return {ok = false, error = endpoint_or_error}
+    end
+    endpoint_or_error.fixture = true
+    table.insert(registered_fluids, endpoint_or_error)
   end
   return {
     ok = true,
     supply_unit_number = registered_supplies[1],
     supply_unit_numbers = registered_supplies,
-    input_ids = registered
+    input_ids = registered,
+    input_endpoints = registered_endpoints,
+    fluid_endpoints = registered_fluids
   }
 end
 
@@ -375,17 +407,5 @@ mission_api.test_fixture_report = function(task_id)
     supplies = supply_summaries(),
     reservation = task.reservation_id and state.reservations[task.reservation_id] or nil
   }
-end
-
-mission_api.test_task_worker = function(task)
-  for _, package in ipairs(task.work_packages or {}) do
-    local worker_id = tostring(package.assigned_worker or "")
-    local record = ensure_storage().workers[worker_id]
-    local entity = record and resolve_entity(record, "character") or nil
-    if entity ~= nil and entity.valid then
-      return record, entity
-    end
-  end
-  return nil, nil
 end
 

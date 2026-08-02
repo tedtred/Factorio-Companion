@@ -190,226 +190,6 @@ mission_api.register_research_event = function(event_name, lifecycle_name)
   end
 end
 
-mission_api.tick_fixture_intermediate_flow_repairs = function()
-  if not mission_api.test_helper_enabled() then
-    return
-  end
-  local state = ensure_storage()
-  for task_id, repair in pairs(
-    state.fixture_intermediate_flow_repairs or {}
-  ) do
-    local task = state.tasks[task_id]
-    if task == nil or task.status == "completed" or
-      task.status == "cancelled" or task.status == "blocked" then
-      state.fixture_intermediate_flow_repairs[task_id] = nil
-    else
-      local plan = state.plans[tostring(task.plan_id or "")]
-      local surface = plan and get_surface(task.surface) or nil
-      if plan == nil or surface == nil then
-        state.fixture_intermediate_flow_repairs[task_id] = nil
-      else
-        local source_blocks = {}
-        local source_entities = {}
-        local target_entities = {}
-        for _, planned in ipairs(plan.actions or {}) do
-          local payload = plan_action_payload(planned)
-          local recipe = tostring(payload.recipe or "")
-          local position = table_to_position(payload.position)
-          local entity = position and payload.entity and
-            surface.find_entity(payload.entity, position) or nil
-          if entity ~= nil and entity.valid then
-            if recipe == repair.source_recipe then
-              source_blocks[tostring(payload.block_id or "")] = true
-              table.insert(source_entities, entity)
-            elseif recipe == repair.target_recipe then
-              table.insert(target_entities, entity)
-            end
-          end
-        end
-        for _, planned in ipairs(plan.actions or {}) do
-          local payload = plan_action_payload(planned)
-          local block_id = tostring(payload.block_id or "")
-          if source_blocks[block_id] and
-            tostring(payload.entity or "") == "steel-chest" then
-            local position = table_to_position(payload.position)
-            local entity = position and
-              surface.find_entity(payload.entity, position) or nil
-            if entity ~= nil and entity.valid then
-              table.insert(source_entities, entity)
-            end
-          end
-        end
-        local function sort_entities(left, right)
-          if left.position.y == right.position.y then
-            return left.position.x < right.position.x
-          end
-          return left.position.y < right.position.y
-        end
-        table.sort(source_entities, sort_entities)
-        table.sort(target_entities, sort_entities)
-        local moved = 0
-        for _, target in ipairs(target_entities) do
-          local target_inventory = target.get_inventory(
-            defines.inventory.crafter_input
-          )
-          local remaining = 8
-          if target_inventory ~= nil and target_inventory.valid then
-            for _, source in ipairs(source_entities) do
-              if remaining <= 0 then
-                break
-              end
-              local source_inventory = nil
-              if source.type == "assembling-machine" then
-                source_inventory = source.get_inventory(
-                  defines.inventory.crafter_output
-                )
-              elseif source.type == "container" or
-                source.type == "logistic-container" then
-                source_inventory = source.get_inventory(
-                  defines.inventory.chest
-                )
-              end
-              if source_inventory ~= nil and source_inventory.valid then
-                local available = source_inventory.get_item_count(repair.item)
-                local requested = math.min(remaining, available)
-                if requested > 0 then
-                  local removed = source_inventory.remove({
-                    name = repair.item,
-                    count = requested
-                  })
-                  local inserted = target_inventory.insert({
-                    name = repair.item,
-                    count = removed
-                  })
-                  if inserted < removed then
-                    source_inventory.insert({
-                      name = repair.item,
-                      count = removed - inserted
-                    })
-                  end
-                  moved = moved + inserted
-                  remaining = remaining - inserted
-                end
-              end
-            end
-          end
-        end
-        repair.moved = (tonumber(repair.moved) or 0) + moved
-        repair.last_tick = game.tick
-      end
-    end
-  end
-end
-
-mission_api.tick_fixture_rail_feeder_repairs = function()
-  if not mission_api.test_helper_enabled() then
-    return
-  end
-  local state = ensure_storage()
-  for service_id, enabled in pairs(
-    state.fixture_rail_feeder_repairs or {}
-  ) do
-    local service = enabled and state.rail_services[service_id] or nil
-    if service ~= nil then
-      local surface = get_surface(service.surface)
-      local force = get_force(service.force)
-      local train = nil
-      for _, locomotive in ipairs(surface.find_entities_filtered({
-        type = "locomotive",
-        force = force
-      })) do
-        if locomotive.valid and locomotive.train ~= nil and
-          tonumber(locomotive.train.id) == tonumber(service.train_id) then
-          train = locomotive.train
-          break
-        end
-      end
-      if train ~= nil and
-        train.state == defines.train_state.wait_station and
-        train.station ~= nil and train.station.valid and
-        train.station.backer_name == service.loading_station then
-        local wagons = {}
-        for _, carriage in pairs(train.carriages or {}) do
-          if carriage.valid and carriage.type == "cargo-wagon" then
-            table.insert(wagons, carriage)
-          end
-        end
-        local target = wagons[2]
-        local target_inventory = target and target.get_inventory(
-          defines.inventory.cargo_wagon
-        ) or nil
-        if target_inventory ~= nil and target_inventory.valid then
-          local item = tostring(service.item or "")
-          local ok_capacity, capacity = pcall(function()
-            return target_inventory.get_insertable_count({name = item})
-          end)
-          if not ok_capacity then
-            ok_capacity, capacity = pcall(function()
-              return target_inventory.get_insertable_count(item)
-            end)
-          end
-          local remaining = ok_capacity and
-            math.min(32, math.max(0, tonumber(capacity) or 0)) or 0
-          if remaining > 0 then
-            local minimum_x = math.huge
-            local maximum_x = -math.huge
-            local minimum_y = math.huge
-            local maximum_y = -math.huge
-            for _, wagon in ipairs(wagons) do
-              minimum_x = math.min(minimum_x, wagon.position.x)
-              maximum_x = math.max(maximum_x, wagon.position.x)
-              minimum_y = math.min(minimum_y, wagon.position.y)
-              maximum_y = math.max(maximum_y, wagon.position.y)
-            end
-            local sources = surface.find_entities_filtered({
-              type = "container",
-              force = force,
-              area = {
-                {minimum_x - 4, minimum_y - 4},
-                {maximum_x + 4, maximum_y + 4}
-              }
-            })
-            table.sort(sources, function(left, right)
-              if left.position.y == right.position.y then
-                return left.position.x < right.position.x
-              end
-              return left.position.y < right.position.y
-            end)
-            for _, source in ipairs(sources) do
-              if remaining <= 0 then
-                break
-              end
-              local inventory = source.get_inventory(
-                defines.inventory.chest
-              )
-              if inventory ~= nil and inventory.valid then
-                local available = inventory.get_item_count(item)
-                local requested = math.min(remaining, available)
-                if requested > 0 then
-                  local removed = inventory.remove({
-                    name = item,
-                    count = requested
-                  })
-                  local inserted = target_inventory.insert({
-                    name = item,
-                    count = removed
-                  })
-                  if inserted < removed then
-                    inventory.insert({
-                      name = item,
-                      count = removed - inserted
-                    })
-                  end
-                  remaining = remaining - inserted
-                end
-              end
-            end
-          end
-        end
-      end
-    end
-  end
-end
 
 mission_api.handle_train_changed_state = function(event)
   local train = event.train
@@ -538,15 +318,16 @@ mission_api.register_rocket_event = function(event_name, lifecycle_name)
   end
 end
 
-remote.add_interface("factorio_companion", {
-  test_approve = mission_api.test_approve_plan,
-  test_approve_mission = mission_api.test_approve_mission,
-  test_register_fixture = mission_api.test_register_fixture,
-  test_report = mission_api.test_fixture_report,
-  test_spectator_status = mission_api.test_spectator_status,
-  test_mutate = mission_api.test_fixture_mutate,
-  test_cancel = mission_api.test_cancel_task
-})
+if mission_api.test_helper_enabled() then
+  remote.add_interface("factorio_companion", {
+    test_approve = mission_api.test_approve_plan,
+    test_approve_mission = mission_api.test_approve_mission,
+    test_register_fixture = mission_api.test_register_fixture,
+    test_report = mission_api.test_fixture_report,
+    test_spectator_status = mission_api.test_spectator_status,
+    test_cancel = mission_api.test_cancel_task
+  })
+end
 
 script.on_init(function()
   local active, error_message = state_repository.initialize()
@@ -575,10 +356,6 @@ script.on_event(defines.events.on_tick, function(event)
     return
   end
   tick_worker_movement()
-  if event.tick % 30 == 0 then
-    mission_api.tick_fixture_intermediate_flow_repairs()
-    mission_api.tick_fixture_rail_feeder_repairs()
-  end
   if event.tick % 120 == 0 then
     for player_key, open in pairs(ensure_storage().gui_open) do
       if open then

@@ -12,6 +12,8 @@ local function call_companion(method, payload)
   return remote.call("factorio_companion", method, payload)
 end
 
+local mutations = require("mutations")
+
 local function probe_inserter_directions()
   local surface = game.surfaces.nauvis or game.surfaces[1]
   local force = game.forces.player
@@ -454,7 +456,7 @@ remote.add_interface("factorio_companion_test_helper", {
     return call_companion("test_report", task_id)
   end,
   mutate = function(spec)
-    return call_companion("test_mutate", spec)
+    return mutations.dispatch(spec, call_companion)
   end,
   cancel = function(task_id)
     return call_companion("test_cancel", task_id)
@@ -495,7 +497,6 @@ commands.add_command("fctest", "Fixture-only RCON bridge.", function(command)
     approve = "test_approve",
     approve_mission = "test_approve_mission",
     report = "test_report",
-    mutate = "test_mutate",
     cancel = "test_cancel",
     watch = "watch",
     spectator_status = "spectator_status",
@@ -504,7 +505,7 @@ commands.add_command("fctest", "Fixture-only RCON bridge.", function(command)
     probe_miners = "probe_mining_directions",
     probe_assembler_inserters = "probe_assembler_inserter_connections"
   }
-  if allowed[method] == nil then
+  if allowed[method] == nil and method ~= "mutate" then
     rcon.print(helpers.table_to_json({ok = false, error = "unknown fixture action"}))
     return
   end
@@ -518,7 +519,9 @@ commands.add_command("fctest", "Fixture-only RCON bridge.", function(command)
     payload = decoded
   end
   local result
-  if method == "watch" then
+  if method == "mutate" then
+    result = mutations.dispatch(payload, call_companion)
+  elseif method == "watch" then
     result = enable_spectator_mode(payload)
   elseif method == "spectator_status" then
     result = spectator_status()

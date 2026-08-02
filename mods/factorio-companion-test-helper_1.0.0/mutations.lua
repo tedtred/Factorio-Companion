@@ -1,0 +1,618 @@
+local mutations = {}
+
+local MAX_AREA_TILES = 300000
+local MAX_POSITIONS = 64
+
+local function fresh_world_mode()
+  return script.active_mods[
+    "factorio-companion-fresh-test-marker"
+  ] ~= nil
+end
+
+local function position(value)
+  if type(value) ~= "table" then
+    return nil
+  end
+  local x = tonumber(value.x or value[1])
+  local y = tonumber(value.y or value[2])
+  if x == nil or y == nil then
+    return nil
+  end
+  return {x = x, y = y}
+end
+
+local function wire_position(value)
+  return {x = value.x, y = value.y}
+end
+
+local function surface_for(name)
+  return game.surfaces[tostring(name or "nauvis")] or game.surfaces[1]
+end
+
+local function force_for(name)
+  return game.forces[tostring(name or "player")] or game.forces.player
+end
+
+local function register(call_companion, spec)
+  local result = call_companion("test_register_fixture", spec)
+  if not result.ok then
+    return nil, tostring(result.error or "fixture registration failed")
+  end
+  return result, nil
+end
+
+local function prepare_campaign_area(spec)
+  local surface = surface_for(spec.surface)
+  local force = force_for(spec.force)
+  local left = position(spec.left_top)
+  local right = position(spec.right_bottom)
+  if left == nil or right == nil then
+    return {
+      ok = false,
+      error = "prepare_campaign_area requires left_top and right_bottom"
+    }
+  end
+  local minimum_x = math.floor(math.min(left.x, right.x))
+  local maximum_x = math.ceil(math.max(left.x, right.x))
+  local minimum_y = math.floor(math.min(left.y, right.y))
+  local maximum_y = math.ceil(math.max(left.y, right.y))
+  local tile_count =
+    (maximum_x - minimum_x + 1) * (maximum_y - minimum_y + 1)
+  if tile_count <= 0 or tile_count > MAX_AREA_TILES then
+    return {
+      ok = false,
+      error = "campaign fixture area must contain 1 to 300000 tiles"
+    }
+  end
+  if spec.peaceful == true then
+    local enemy = game.forces.enemy
+    if enemy ~= nil then
+      force.set_cease_fire(enemy, true)
+      enemy.set_cease_fire(force, true)
+      enemy.kill_all_units()
+    end
+    game.map_settings.enemy_expansion.enabled = false
+  end
+  surface.request_to_generate_chunks({
+    x = (minimum_x + maximum_x) / 2,
+    y = (minimum_y + maximum_y) / 2
+  }, math.ceil(math.max(
+    maximum_x - minimum_x,
+    maximum_y - minimum_y
+  ) / 64))
+  surface.force_generate_chunk_requests()
+  local removed = 0
+  for _, entity in ipairs(surface.find_entities_filtered({
+    area = {{minimum_x, minimum_y}, {maximum_x, maximum_y}}
+  })) do
+    if entity.valid and entity.type ~= "character" and
+      entity.type ~= "electric-energy-interface" and
+      entity.type ~= "electric-pole" then
+      entity.destroy({raise_destroy = false})
+      removed = removed + 1
+    end
+  end
+  local tiles = {}
+  for x = minimum_x, maximum_x do
+    for y = minimum_y, maximum_y do
+      table.insert(tiles, {
+        name = "refined-concrete",
+        position = {x = x, y = y}
+      })
+    end
+  end
+  surface.set_tiles(tiles, true, false, false, false)
+  game.speed = math.max(1, math.min(64, tonumber(spec.game_speed) or 64))
+  force.character_running_speed_modifier = math.max(
+    force.character_running_speed_modifier,
+    10
+  )
+  return {
+    ok = true,
+    removed = removed,
+    tiles = tile_count,
+    game_speed = game.speed,
+    peaceful = spec.peaceful == true
+  }
+end
+
+local function set_water(spec)
+  local surface = surface_for(spec.surface)
+  local left = position(spec.left_top)
+  local right = position(spec.right_bottom)
+  if left == nil or right == nil then
+    return {ok = false, error = "set_water requires left_top and right_bottom"}
+  end
+  local minimum_x = math.floor(math.min(left.x, right.x))
+  local maximum_x = math.floor(math.max(left.x, right.x))
+  local minimum_y = math.floor(math.min(left.y, right.y))
+  local maximum_y = math.floor(math.max(left.y, right.y))
+  local count = (maximum_x - minimum_x + 1) *
+    (maximum_y - minimum_y + 1)
+  if count <= 0 or count > 4096 then
+    return {
+      ok = false,
+      error = "set_water fixture area must contain 1 to 4096 tiles"
+    }
+  end
+  local tiles = {}
+  for x = minimum_x, maximum_x do
+    for y = minimum_y, maximum_y do
+      table.insert(tiles, {name = "water", position = {x = x, y = y}})
+    end
+  end
+  surface.set_tiles(tiles, true, false, false, false)
+  return {ok = true, tiles = count}
+end
+
+local function create_fish(spec)
+  local surface = surface_for(spec.surface)
+  local positions = spec.positions or {}
+  if type(positions) ~= "table" or #positions == 0 or
+    #positions > MAX_POSITIONS then
+    return {ok = false, error = "create_fish requires between 1 and 64 positions"}
+  end
+  local created = {}
+  for _, raw_position in ipairs(positions) do
+    local target = position(raw_position)
+    if target == nil then
+      return {ok = false, error = "create_fish contains an invalid position"}
+    end
+    local entity = surface.create_entity({name = "fish", position = target})
+    if entity == nil or not entity.valid then
+      return {ok = false, error = "fixture could not create fish"}
+    end
+    table.insert(created, {
+      unit_number = entity.unit_number,
+      position = wire_position(entity.position)
+    })
+  end
+  return {ok = true, fish = created}
+end
+
+local function research_technologies(spec)
+  local force = force_for(spec.force)
+  local names = spec.technologies or {}
+  if type(names) ~= "table" or #names > MAX_POSITIONS then
+    return {
+      ok = false,
+      error = "research_technologies accepts at most 64 names"
+    }
+  end
+  local changed = {}
+  for _, raw_name in ipairs(names) do
+    local technology = force.technologies[tostring(raw_name)]
+    if technology == nil then
+      return {
+        ok = false,
+        error = "unknown fixture technology " .. tostring(raw_name)
+      }
+    end
+    technology.researched = true
+    table.insert(changed, technology.name)
+  end
+  return {ok = true, technologies = changed}
+end
+
+local function register_supply(call_companion, surface, force, chest, player_index)
+  return register(call_companion, {
+    surface = surface.name,
+    force = force.name,
+    player_index = tonumber(player_index) or 1,
+    supplies = {{
+      unit_number = chest.unit_number,
+      name = chest.name,
+      position = wire_position(chest.position)
+    }}
+  })
+end
+
+local function add_supply_items(spec, call_companion)
+  local surface = surface_for(spec.surface)
+  local force = force_for(spec.force)
+  local target = position(spec.position)
+  local entity_name = tostring(spec.entity or "steel-chest")
+  local items = spec.items or {}
+  if target == nil or type(items) ~= "table" then
+    return {
+      ok = false,
+      error = "add_supply_items requires a chest position and items"
+    }
+  end
+  local chest = surface.find_entity(entity_name, target)
+  if chest == nil or not chest.valid or chest.force.name ~= force.name then
+    return {ok = false, error = "fixture supply chest was not found"}
+  end
+  local inventory = chest.get_inventory(defines.inventory.chest)
+  if inventory == nil or not inventory.valid then
+    return {ok = false, error = "fixture supply entity is not a chest"}
+  end
+  local inserted = {}
+  for name, raw_count in pairs(items) do
+    local count = math.max(0, math.floor(tonumber(raw_count) or 0))
+    if prototypes.item[tostring(name)] == nil or count <= 0 or
+      not inventory.can_insert({name = tostring(name), count = count}) then
+      return {ok = false, error = "invalid fixture supply item " .. tostring(name)}
+    end
+  end
+  for name, raw_count in pairs(items) do
+    local count = math.floor(tonumber(raw_count) or 0)
+    local amount = inventory.insert({name = tostring(name), count = count})
+    if amount ~= count then
+      return {ok = false, error = "fixture supply insertion was partial"}
+    end
+    inserted[tostring(name)] = amount
+  end
+  local _, registration_error = register_supply(
+    call_companion,
+    surface,
+    force,
+    chest,
+    spec.player_index
+  )
+  if registration_error ~= nil then
+    return {ok = false, error = registration_error}
+  end
+  return {ok = true, inserted = inserted}
+end
+
+local function create_resources(spec)
+  local surface = surface_for(spec.surface)
+  local resource_name = tostring(spec.name or "")
+  local prototype = prototypes.entity[resource_name]
+  local positions = spec.positions or {}
+  if prototype == nil or prototype.type ~= "resource" then
+    return {ok = false, error = "create_resources requires a resource prototype"}
+  end
+  if type(positions) ~= "table" or #positions == 0 or
+    #positions > MAX_POSITIONS then
+    return {
+      ok = false,
+      error = "create_resources requires between 1 and 64 positions"
+    }
+  end
+  local amount = math.max(1, math.floor(tonumber(spec.amount) or 100000))
+  local created = {}
+  for _, raw_position in ipairs(positions) do
+    local target = position(raw_position)
+    if target == nil then
+      return {
+        ok = false,
+        error = "create_resources contains an invalid position"
+      }
+    end
+    local entity = surface.create_entity({
+      name = resource_name,
+      position = target,
+      amount = amount,
+      raise_built = false
+    })
+    if entity == nil or not entity.valid then
+      return {ok = false, error = "fixture could not create " .. resource_name}
+    end
+    table.insert(created, wire_position(entity.position))
+  end
+  return {ok = true, name = resource_name, positions = created}
+end
+
+local function create_powered_depot(spec, call_companion)
+  local surface = surface_for(spec.surface)
+  local force = force_for(spec.force)
+  local origin = position(spec.position)
+  if origin == nil then
+    return {ok = false, error = "create_powered_depot requires a position"}
+  end
+  local names = {}
+  for name, _ in pairs(spec.supplies or {}) do
+    table.insert(names, tostring(name))
+  end
+  table.sort(names)
+  if #names == 0 or #names > 128 then
+    return {ok = false, error = "powered depot requires 1 to 128 item kinds"}
+  end
+  local supplies = {}
+  local inserted = {}
+  for index, name in ipairs(names) do
+    if prototypes.item[name] == nil then
+      return {ok = false, error = "unknown powered depot item " .. name}
+    end
+    local target = {
+      x = origin.x + ((index - 1) % 8) * 2,
+      y = origin.y + math.floor((index - 1) / 8) * 2
+    }
+    local chest = surface.find_entity("steel-chest", target) or
+      surface.create_entity({
+        name = "steel-chest",
+        position = target,
+        force = force,
+        raise_built = false
+      })
+    if chest == nil or not chest.valid then
+      return {ok = false, error = "fixture could not create powered depot chest"}
+    end
+    local inventory = chest.get_inventory(defines.inventory.chest)
+    local amount = inventory.insert({
+      name = name,
+      count = math.max(0, math.floor(tonumber(spec.supplies[name]) or 0))
+    })
+    inserted[name] = amount
+    table.insert(supplies, {
+      unit_number = chest.unit_number,
+      name = chest.name,
+      position = wire_position(chest.position)
+    })
+  end
+  local source_position = {x = origin.x - 6, y = origin.y}
+  local source = surface.find_entity("electric-energy-interface", source_position) or
+    surface.create_entity({
+      name = "electric-energy-interface",
+      position = source_position,
+      force = force,
+      raise_built = false
+    })
+  if source ~= nil and source.valid then
+    source.power_production = 100000000
+    source.electric_buffer_size = 100000000
+  end
+  local pole_position = {x = origin.x - 3, y = origin.y}
+  local pole = surface.find_entity("medium-electric-pole", pole_position) or
+    surface.create_entity({
+      name = "medium-electric-pole",
+      position = pole_position,
+      force = force,
+      raise_built = false
+    })
+  local registered, registration_error = register(call_companion, {
+    surface = surface.name,
+    force = force.name,
+    player_index = tonumber(spec.player_index) or 1,
+    supplies = supplies
+  })
+  if registered == nil then
+    return {ok = false, error = registration_error}
+  end
+  return {
+    ok = true,
+    depots = supplies,
+    inserted = inserted,
+    power_source = source ~= nil and source.valid,
+    power_pole = pole and pole.valid and {
+      unit_number = pole.unit_number,
+      position = wire_position(pole.position)
+    } or nil
+  }
+end
+
+local function create_power_poles(spec)
+  local surface = surface_for(spec.surface)
+  local force = force_for(spec.force)
+  local entity_name = tostring(spec.entity or "medium-electric-pole")
+  local prototype = prototypes.entity[entity_name]
+  local positions = spec.positions or {}
+  if prototype == nil or prototype.type ~= "electric-pole" or
+    type(positions) ~= "table" or #positions == 0 or
+    #positions > MAX_POSITIONS then
+    return {ok = false, error = "invalid electric-pole fixture request"}
+  end
+  local created = {}
+  for _, raw_position in ipairs(positions) do
+    local target = position(raw_position)
+    if target == nil then
+      return {ok = false, error = "invalid electric-pole position"}
+    end
+    local pole = surface.find_entity(entity_name, target) or
+      surface.create_entity({
+        name = entity_name,
+        position = target,
+        force = force,
+        raise_built = false
+      })
+    if pole == nil or not pole.valid then
+      return {ok = false, error = "fixture could not create " .. entity_name}
+    end
+    table.insert(created, {
+      unit_number = pole.unit_number,
+      position = wire_position(pole.position)
+    })
+  end
+  return {ok = true, poles = created}
+end
+
+local function create_input(spec, call_companion)
+  local surface = surface_for(spec.surface)
+  local force = force_for(spec.force)
+  local target = position(spec.position)
+  local item = tostring(spec.item or "")
+  local rate = tonumber(spec.rate_per_minute)
+  if target == nil or prototypes.item[item] == nil or rate == nil or rate <= 0 then
+    return {ok = false, error = "create_input requires position, item, and rate"}
+  end
+  local chest_name = tostring(spec.entity or "steel-chest")
+  local chest = surface.find_entity(chest_name, target) or
+    surface.create_entity({
+      name = chest_name,
+      position = target,
+      force = force,
+      raise_built = false
+    })
+  if chest == nil or not chest.valid then
+    return {ok = false, error = "fixture could not create input chest"}
+  end
+  local inventory = chest.get_inventory(defines.inventory.chest)
+  if inventory == nil or not inventory.valid then
+    return {ok = false, error = "fixture input entity has no chest inventory"}
+  end
+  inventory.insert({
+    name = item,
+    count = math.max(1, math.floor(tonumber(spec.count) or 1000))
+  })
+  local registration, registration_error = register(call_companion, {
+    surface = surface.name,
+    force = force.name,
+    player_index = tonumber(spec.owner_player) or 1,
+    supplies = spec.register_supply and {{
+      unit_number = chest.unit_number,
+      name = chest.name,
+      position = wire_position(chest.position)
+    }} or {},
+    inputs = {{
+      unit_number = chest.unit_number,
+      entity_name = chest.name,
+      position = wire_position(chest.position),
+      item = item,
+      rate_per_minute = rate,
+      endpoint_id = tostring(spec.endpoint_id or "")
+    }}
+  })
+  if registration == nil then
+    return {ok = false, error = registration_error}
+  end
+  return {ok = true, endpoint = registration.input_endpoints[1]}
+end
+
+local function create_fluid_input(spec, call_companion)
+  local surface = surface_for(spec.surface)
+  local force = force_for(spec.force)
+  local target = position(spec.position)
+  local fluid = tostring(spec.fluid or "")
+  local rate = tonumber(spec.rate_per_minute)
+  if target == nil or prototypes.fluid[fluid] == nil or rate == nil or rate <= 0 then
+    return {
+      ok = false,
+      error = "create_fluid_input requires position, fluid, and rate"
+    }
+  end
+  local entity_name = tostring(spec.entity or "storage-tank")
+  local entity = surface.find_entity(entity_name, target) or
+    surface.create_entity({
+      name = entity_name,
+      position = target,
+      force = force,
+      raise_built = false
+    })
+  if entity == nil or not entity.valid or entity.fluidbox == nil or
+    #entity.fluidbox == 0 then
+    return {ok = false, error = "fixture fluid input has no fluidbox"}
+  end
+  entity.fluidbox[1] = {
+    name = fluid,
+    amount = math.max(1, tonumber(spec.amount) or 25000),
+    temperature = tonumber(spec.temperature) or 25
+  }
+  local registration, registration_error = register(call_companion, {
+    surface = surface.name,
+    force = force.name,
+    player_index = tonumber(spec.owner_player) or 1,
+    fluid_inputs = {{
+      unit_number = entity.unit_number,
+      entity_name = entity.name,
+      position = wire_position(entity.position),
+      fluid = fluid,
+      rate_per_minute = rate,
+      endpoint_id = tostring(spec.endpoint_id or "")
+    }}
+  })
+  if registration == nil then
+    return {ok = false, error = registration_error}
+  end
+  return {ok = true, endpoint = registration.fluid_endpoints[1]}
+end
+
+local function create_ready_silo(spec)
+  local surface = surface_for(spec.surface)
+  local force = force_for(spec.force)
+  local target = position(spec.position)
+  if target == nil or prototypes.entity["rocket-silo"] == nil then
+    return {ok = false, error = "create_ready_silo requires a valid position"}
+  end
+  local silo = surface.find_entity("rocket-silo", target) or
+    surface.create_entity({
+      name = "rocket-silo",
+      position = target,
+      force = force,
+      raise_built = false
+    })
+  if silo == nil or not silo.valid then
+    return {ok = false, error = "fixture could not create the rocket silo"}
+  end
+  local required = prototypes.entity["rocket-silo"].rocket_parts_required or 100
+  local parts = math.max(required, math.floor(tonumber(spec.parts) or required))
+  local ok_parts, parts_error = pcall(function()
+    silo.rocket_parts = parts
+    silo.send_to_orbit_automatically = false
+  end)
+  if not ok_parts then
+    return {ok = false, error = tostring(parts_error)}
+  end
+  local source = surface.create_entity({
+    name = "electric-energy-interface",
+    position = {x = silo.position.x - 8, y = silo.position.y - 10},
+    force = force,
+    raise_built = false
+  })
+  if source ~= nil and source.valid then
+    source.power_production = 10000000
+    source.electric_buffer_size = 10000000
+  end
+  for _, offset in ipairs({-8, 0}) do
+    surface.create_entity({
+      name = "medium-electric-pole",
+      position = {x = silo.position.x + offset, y = silo.position.y - 6},
+      force = force,
+      raise_built = false
+    })
+  end
+  pcall(function()
+    silo.energy = 10000000
+  end)
+  return {
+    ok = true,
+    silo = {
+      unit_number = silo.unit_number,
+      position = wire_position(silo.position),
+      rocket_parts = tonumber(silo.rocket_parts) or 0
+    }
+  }
+end
+
+local handlers = {
+  prepare_campaign_area = prepare_campaign_area,
+  set_water = set_water,
+  create_fish = create_fish,
+  research_technologies = research_technologies,
+  create_resources = create_resources,
+  create_power_poles = create_power_poles,
+  create_ready_silo = create_ready_silo
+}
+
+local companion_handlers = {
+  add_supply_items = add_supply_items,
+  create_powered_depot = create_powered_depot,
+  create_input = create_input,
+  create_fluid_input = create_fluid_input
+}
+
+function mutations.dispatch(spec, call_companion)
+  if fresh_world_mode() then
+    return {
+      ok = false,
+      error = "fixture mutation is disabled in fresh-world mode"
+    }
+  end
+  spec = spec or {}
+  local action = tostring(spec.action or "")
+  local handler = handlers[action]
+  if handler ~= nil then
+    return handler(spec)
+  end
+  handler = companion_handlers[action]
+  if handler ~= nil then
+    return handler(spec, call_companion)
+  end
+  return {
+    ok = false,
+    error = "fixture action is not available in 2.0: " .. action
+  }
+end
+
+return mutations

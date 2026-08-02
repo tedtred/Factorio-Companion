@@ -17,7 +17,5 @@
     "factorio_companion/rail_planner.py": "1.x rail compiler decomposition debt",
     "factorio_companion/service.py": "1.x dependency composition decomposition debt"
   },
-  "large_lua_modules": {
-    "mods/factorio-companion_1.0.0/fc/fixture_mutations.lua": "fixture mutation debt moving to the helper mod"
-  }
+  "large_lua_modules": {}
 }

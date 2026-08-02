@@ -18,6 +18,12 @@ CONTROL += "\n" + (MOD_ROOT / "fc" / "state_repository.lua").read_text(
 PRODUCTION_FIXTURE = Path(
     "mods/factorio-companion-test-helper_1.0.0/fixture.lua"
 ).read_text(encoding="utf-8")
+HELPER_CONTROL = Path(
+    "mods/factorio-companion-test-helper_1.0.0/control.lua"
+).read_text(encoding="utf-8")
+HELPER_MUTATIONS = Path(
+    "mods/factorio-companion-test-helper_1.0.0/mutations.lua"
+).read_text(encoding="utf-8")
 PRODUCTION_MOD_LIST = json.loads(Path("mods/mod-list.json").read_text(encoding="utf-8"))
 
 
@@ -299,53 +305,30 @@ class LuaStaticTests(unittest.TestCase):
             destination,
         )
 
-    def test_fixture_can_retry_only_a_stale_worker_path(self):
-        self.assertIn('action == "repair_stale_worker_path"', CONTROL)
-        self.assertIn(
-            'error = "task is not blocked by a stale worker path"',
-            CONTROL,
+    def test_production_excludes_fixture_repair_shortcuts(self):
+        forbidden = (
+            "repair_stale_worker_path",
+            "repair_sealed_worker_access",
+            "repair_sealed_input_endpoints",
+            "repair_stale_intermediate_flow",
+            "tick_fixture_intermediate_flow_repairs",
+            "tick_fixture_rail_feeder_repairs",
+            "instant_complete",
+            "instant_verify",
+            "test_mutate",
         )
-        self.assertIn('record.path_status = "complete"', CONTROL)
+        for value in forbidden:
+            self.assertNotIn(value, CONTROL)
 
-    def test_fixture_can_relocate_only_a_sealed_diagnostic_worker(self):
+    def test_fixture_world_setup_is_owned_by_helper(self):
+        self.assertIn('action = tostring(spec.action or "")', HELPER_MUTATIONS)
+        self.assertIn("prepare_campaign_area = prepare_campaign_area", HELPER_MUTATIONS)
+        self.assertIn("create_fluid_input = create_fluid_input", HELPER_MUTATIONS)
         self.assertIn(
-            'action == "repair_sealed_worker_access"',
-            CONTROL,
+            "fixture mutation is disabled in fresh-world mode",
+            HELPER_MUTATIONS,
         )
-        self.assertIn(
-            'error = "task is not blocked by sealed worker access"',
-            CONTROL,
-        )
-        self.assertIn("blocked_worker.teleport(approach, surface)", CONTROL)
-        self.assertIn(
-            'task.progress_note = "fixture relocated worker across obsolete sealed infrastructure"',
-            CONTROL,
-        )
-
-    def test_fixture_can_migrate_only_legacy_sealed_input_endpoints(self):
-        self.assertIn(
-            'action == "repair_sealed_input_endpoints"',
-            CONTROL,
-        )
-        self.assertIn(
-            "sealed-input repair refuses an endpoint with an egress contract",
-            CONTROL,
-        )
-        self.assertIn(
-            "replacement chest could not preserve all endpoint items",
-            CONTROL,
-        )
-        self.assertIn(
-            "record.endpoint.unit_number = replacement.unit_number",
-            CONTROL,
-        )
-
-    def test_fixture_expansion_can_preserve_authoritative_inputs(self):
-        self.assertIn("if spec.preserve_inputs ~= true then", CONTROL)
-        self.assertIn(
-            "preserved_inputs = spec.preserve_inputs == true",
-            CONTROL,
-        )
+        self.assertIn("mutations.dispatch(spec, call_companion)", HELPER_CONTROL)
 
     def test_input_availability_includes_the_physical_egress_contract(self):
         self.assertIn("summary.egress_available = egress_available", CONTROL)
@@ -357,31 +340,6 @@ class LuaStaticTests(unittest.TestCase):
     def test_build_can_defer_recipe_until_commissioning(self):
         self.assertIn("action.defer_recipe ~= true", CONTROL)
         self.assertIn('elseif action_type == "set_recipe" then', CONTROL)
-
-    def test_fixture_can_drain_only_a_stale_intermediate_flow(self):
-        self.assertIn(
-            'action == "repair_stale_intermediate_flow"',
-            CONTROL,
-        )
-        self.assertIn(
-            "state.fixture_intermediate_flow_repairs",
-            CONTROL,
-        )
-        self.assertIn(
-            "mission_api.tick_fixture_intermediate_flow_repairs",
-            CONTROL,
-        )
-        tick_start = CONTROL.index(
-            "mission_api.tick_fixture_intermediate_flow_repairs = function"
-        )
-        tick_end = CONTROL.index(
-            "mission_api.tick_fixture_rail_feeder_repairs = function",
-            tick_start,
-        )
-        self.assertIn(
-            "mission_api.test_helper_enabled()",
-            CONTROL[tick_start:tick_end],
-        )
 
     def test_worker_reaches_the_safe_tile_before_stopping_on_belts(self):
         movement_start = CONTROL.index("function tick_worker_movement")
@@ -506,8 +464,6 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("crafting_categories", CONTROL)
         self.assertIn("offshore_pump_placements", CONTROL)
         self.assertIn('name = "offshore-pump"', CONTROL)
-        self.assertIn('action == "create_resources"', CONTROL)
-        self.assertIn("#positions > 64", CONTROL)
         self.assertIn("water_rows = water_rows", CONTROL)
         self.assertIn("water_coverage_complete", CONTROL)
         self.assertIn("prototype.get_supply_area_distance()", CONTROL)
@@ -541,10 +497,6 @@ class LuaStaticTests(unittest.TestCase):
             CONTROL,
         )
         self.assertIn("has an invalid underground-belt pair", CONTROL)
-        self.assertIn(
-            "planned_belt_to_ground_type = payload.belt_to_ground_type",
-            CONTROL,
-        )
 
     def test_rocket_launch_is_identity_bound_and_verified(self):
         self.assertIn("mission_api.worker_launch_rocket", CONTROL)
@@ -570,12 +522,12 @@ class LuaStaticTests(unittest.TestCase):
             CONTROL,
         )
 
-    def test_fixture_material_diagnostics_include_filterable_belts(self):
-        self.assertIn("local belts = {}", CONTROL)
-        self.assertIn("spec.belt_block_id == nil", CONTROL)
-        self.assertIn('entity.type == "underground-belt" and', CONTROL)
-        self.assertIn("entity.belt_to_ground_type or nil", CONTROL)
-        self.assertIn("belts = belts", CONTROL)
+    def test_diagnostics_are_a_read_only_bridge_projection(self):
+        self.assert_bridge_operation("diagnostics")
+        self.assertRegex(
+            CONTROL,
+            r'register_bridge_operation\(\s*"diagnostics",\s*"query"',
+        )
 
     def test_rail_services_are_identity_bound_and_delivery_verified(self):
         self.assertIn("mission_api.worker_fuel_train", CONTROL)
@@ -587,14 +539,6 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("state.rail_deliveries", CONTROL)
         self.assertIn(
             "previous_train = mission_api.train_by_id(",
-            CONTROL,
-        )
-        self.assertIn(
-            'action == "repair_stale_rail_service_binding"',
-            CONTROL,
-        )
-        self.assertIn(
-            'task.progress_note = "fixture cleared rolled-back rail service bindings"',
             CONTROL,
         )
         self.assertIn("on_train_changed_state", CONTROL)
@@ -611,19 +555,6 @@ class LuaStaticTests(unittest.TestCase):
         )
         self.assertIn("service.loading_item_count", CONTROL)
         self.assertIn("mission_api.rail_wait_condition_matches", CONTROL)
-        self.assertIn('action == "repair_rail_wait_conditions"', CONTROL)
-        self.assertIn(
-            'local loading_wait_condition = "item_count"',
-            CONTROL,
-        )
-        self.assertIn(
-            "(tonumber(service.target_rate_per_minute) or 0) * 2",
-            CONTROL,
-        )
-        self.assertIn(
-            "mission_api.tick_fixture_rail_feeder_repairs",
-            CONTROL,
-        )
 
     def test_power_poles_use_approved_explicit_copper_connections(self):
         self.assertIn("copper_connection_count = copper_connection_count", CONTROL)
@@ -636,65 +567,6 @@ class LuaStaticTests(unittest.TestCase):
             "is missing its approved electric-pole connection",
             CONTROL,
         )
-        self.assertIn('action == "repair_stale_power_networks"', CONTROL)
-        self.assertIn('action == "repair_stale_output_buffers"', CONTROL)
-        self.assertIn(
-            'action == "retry_stale_verification_window"',
-            CONTROL,
-        )
-        self.assertIn('action == "repair_stale_batch_supplies"', CONTROL)
-        self.assertIn('action == "repair_inactive_flow_filters"', CONTROL)
-        self.assertIn("fixture flow-filter repair requires a blocked task", CONTROL)
-        self.assertIn('action == "rollback_started_fixture_stage"', CONTROL)
-        self.assertIn("reset.rolled_back_actions = committed_count", CONTROL)
-        self.assertIn("state.rail_services[service_id] = nil", CONTROL)
-        self.assertIn("state.rail_deliveries[service_id] = nil", CONTROL)
-        self.assertIn("rollback_destroy_priority", CONTROL)
-        self.assertIn(
-            'tostring(planned.type or "") == "fuel_train"',
-            CONTROL,
-        )
-        self.assertIn(
-            "refund_counts[item] = (refund_counts[item] or 0) + count",
-            CONTROL,
-        )
-        self.assertIn("rail_carriages_by_service", CONTROL)
-        self.assertIn(
-            "mission_api.train_by_id(\n          surface,\n          force,\n"
-            "          service.train_id",
-            CONTROL,
-        )
-        self.assertIn('action == "remove_orphan_fixture_rails"', CONTROL)
-        self.assertIn(
-            "fixture orphan-rail cleanup refuses occupied track",
-            CONTROL,
-        )
-        self.assertIn(
-            'action == "rewind_unproductive_fixture_research"',
-            CONTROL,
-        )
-        self.assertIn(
-            "fixture research rewind refuses productive research",
-            CONTROL,
-        )
-        self.assertIn("force.research_queue = {}", CONTROL)
-        self.assertIn('action == "clear_fixture_research_cache"', CONTROL)
-        self.assertIn(
-            "fixture research cache cleanup refuses a live research queue",
-            CONTROL,
-        )
-        self.assertIn('action == "expand_fixture_material_budget"', CONTROL)
-        self.assertIn(
-            "fixture budget expansion requires a canonical envelope hash",
-            CONTROL,
-        )
-        self.assertIn('action == "clear_fixture_plan_cache"', CONTROL)
-        self.assertIn("state.idempotency[plan_cache_key] = nil", CONTROL)
-        self.assertIn('action == "reset_unstarted_blocked_stage"', CONTROL)
-        self.assertIn("state.idempotency[reset_plan_cache_key] = nil", CONTROL)
-        self.assertIn("response.burst_committed = committed_actions", CONTROL)
-        self.assertIn('domain ~= "supply-stock"', CONTROL)
-        self.assertIn('if domain == "supply-stock" then', CONTROL)
 
     def test_schema_one_context_state_and_package_execution_are_present(self):
         self.assertIn("repository.SCHEMA_VERSION = 1", CONTROL)
@@ -782,11 +654,8 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("mission_api.worker_gather_resource", CONTROL)
         self.assertIn('action_type == "gather_resource"', CONTROL)
         self.assertIn('domain == "fish-gathering"', CONTROL)
-        self.assertIn('action == "create_fish"', CONTROL)
         self.assertIn("gathering = true", CONTROL)
         self.assertIn("game.get_entity_by_unit_number", CONTROL)
-        self.assertIn("force.set_cease_fire(enemy, true)", CONTROL)
-        self.assertIn("enemy.set_cease_fire(force, true)", CONTROL)
         self.assert_bridge_operation("inputs")
         self.assert_bridge_operation("fluid_inputs")
         self.assertIn("state.fluid_endpoints", CONTROL)
@@ -1021,13 +890,12 @@ class LuaStaticTests(unittest.TestCase):
     def test_synthetic_approval_is_fixture_gated(self):
         self.assertIn('script.active_mods["factorio-companion-test-helper"]', CONTROL)
         self.assertIn("synthetic approval is disabled without the test-helper mod", CONTROL)
-        self.assertIn("fixture mutation is disabled without the test-helper mod", CONTROL)
         self.assertIn("fixture cancellation is disabled without the test-helper mod", CONTROL)
-        self.assertIn('action == "prepare_campaign_area"', CONTROL)
-        self.assertIn('action == "instant_complete"', CONTROL)
-        self.assertIn('action == "instant_verify"', CONTROL)
-        self.assertIn("verification.fixture_fast_forward = true", CONTROL)
-        self.assertIn('action == "complete_mission_research"', CONTROL)
+        self.assertIn("if mission_api.test_helper_enabled() then", CONTROL)
+        self.assertNotIn("test_mutate", CONTROL)
+        self.assertIn('prepare_campaign_area = prepare_campaign_area', HELPER_MUTATIONS)
+        self.assertNotIn("instant_complete", HELPER_MUTATIONS)
+        self.assertNotIn("instant_verify", HELPER_MUTATIONS)
         enabled = {
             mod["name"]
             for mod in PRODUCTION_MOD_LIST["mods"]

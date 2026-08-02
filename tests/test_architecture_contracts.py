@@ -165,6 +165,46 @@ class ArchitectureContractTests(unittest.TestCase):
                 failures.append(str(path.relative_to(ROOT)))
         self.assertEqual(failures, [])
 
+    def test_fixture_mutation_and_repair_code_is_not_shipped_in_production(self):
+        production = "\n".join(
+            path.read_text(encoding="utf-8")
+            for path in sorted(PRODUCTION_MOD.rglob("*.lua"))
+        )
+        forbidden = (
+            "test_fixture_mutate",
+            "test_mutate",
+            "tick_fixture_intermediate_flow_repairs",
+            "tick_fixture_rail_feeder_repairs",
+            "instant_complete",
+            "instant_verify",
+            "repair_stale_worker_path",
+        )
+        for value in forbidden:
+            self.assertNotIn(value, production)
+
+        helper = ROOT / "mods" / "factorio-companion-test-helper_1.0.0"
+        mutation_source = (helper / "mutations.lua").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("function mutations.dispatch", mutation_source)
+        self.assertIn("prepare_campaign_area", mutation_source)
+        self.assertIn("create_fluid_input", mutation_source)
+
+    def test_synthetic_remote_adapter_is_helper_gated(self):
+        lifecycle = (PRODUCTION_MOD / "fc" / "lifecycle.lua").read_text(
+            encoding="utf-8"
+        )
+        interface = lifecycle.index(
+            'remote.add_interface("factorio_companion"'
+        )
+        guard = lifecycle.rfind(
+            "if mission_api.test_helper_enabled() then",
+            0,
+            interface,
+        )
+        self.assertGreaterEqual(guard, 0)
+        self.assertNotIn("test_mutate", lifecycle[guard:interface + 800])
+
     def test_lua_2_0_state_has_no_migration_chain(self):
         repository = (
             PRODUCTION_MOD / "fc" / "state_repository.lua"

@@ -39,9 +39,6 @@ local key_context = {
   reservations = "execution",
   executed_actions = "execution",
   path_requests = "execution",
-  fixture_rail_feeder_repairs = "execution",
-  fixture_intermediate_flow_repairs = "execution",
-  test_obstructions = "execution",
 
   input_endpoints = "world",
   fluid_endpoints = "world",
@@ -126,10 +123,7 @@ local function new_root(initialized_tick)
         active_movers = {},
         reservations = {},
         executed_actions = {},
-        path_requests = {},
-        fixture_rail_feeder_repairs = {},
-        fixture_intermediate_flow_repairs = {},
-        test_obstructions = {}
+        path_requests = {}
       },
       world = {
         input_endpoints = {},

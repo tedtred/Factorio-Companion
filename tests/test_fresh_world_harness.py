@@ -28,6 +28,12 @@ HELPER_CONTROL = (
     / "factorio-companion-test-helper_1.0.0"
     / "control.lua"
 ).read_text(encoding="utf-8")
+HELPER_MUTATIONS = (
+    ROOT
+    / "mods"
+    / "factorio-companion-test-helper_1.0.0"
+    / "mutations.lua"
+).read_text(encoding="utf-8")
 PRODUCTION_MOD_ROOT = ROOT / "mods" / "factorio-companion_1.0.0"
 CONTROL_ROOT = (PRODUCTION_MOD_ROOT / "control.lua").read_text(encoding="utf-8")
 CONTROL = CONTROL_ROOT + "\n" + "\n".join(
@@ -94,7 +100,7 @@ class FreshWorldHarnessTests(unittest.TestCase):
         )
         self.assertIn(
             "fixture mutation is disabled in fresh-world mode",
-            CONTROL,
+            HELPER_MUTATIONS,
         )
 
     def test_scenario_selects_fresh_configs_and_fixed_seed(self):
