@@ -3,11 +3,11 @@ from __future__ import annotations
 import json
 from typing import Any, Protocol
 
+from factorio_companion.adapters.mission_coordinator import MissionCoordinator
 from factorio_companion.copilot_models import CapabilitySnapshot, MissionState
 from factorio_companion.domain.events import DurableEvent
 from factorio_companion.domain.mission import MissionStatus
 from factorio_companion.domain.world import CatalogIdentity, CatalogSnapshot
-from factorio_companion.mission_engine import MissionEngine
 from factorio_companion.models import BridgeEvent, WorldSnapshot
 from factorio_companion.planning.kernel import ProceduralPlanner
 from factorio_companion.ports.mission import MissionPort
@@ -16,7 +16,7 @@ from factorio_companion.reasoners import ReasonerDecision
 from factorio_companion.state_store import CompanionStateStore
 
 
-class MissionEnginePort(Protocol):
+class MissionRuntimePort(Protocol):
     def stage_from_decision(
         self,
         event: BridgeEvent,
@@ -107,11 +107,11 @@ class EventDrivenMissionSupervisor:
         missions: MissionPort,
         store: CompanionStateStore,
         telemetry: TelemetryPort | None = None,
-        engine: MissionEnginePort | None = None,
+        engine: MissionRuntimePort | None = None,
     ) -> None:
         self._missions = missions
         self._telemetry = telemetry
-        self._engine = engine or MissionEngine(
+        self._engine = engine or MissionCoordinator(
             bridge=CachedMissionBridge(bridge, store, telemetry),
             planner=ProceduralPlanner(),
             state_store=store,

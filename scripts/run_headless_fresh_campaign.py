@@ -60,8 +60,8 @@ from factorio_companion.geometry_templates import (
 )
 from factorio_companion.capabilities.mining import MiningCapabilityPlanner
 from factorio_companion.capabilities.smelting import SmeltingCapabilityPlanner
-from factorio_companion.mission_engine import (
-    MissionEngine,
+from factorio_companion.adapters.mission_coordinator import (
+    MissionCoordinator,
 )
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
 from factorio_companion.mission_planner import TechnologyGraph
@@ -663,7 +663,7 @@ def stage_approved_foreman_mission(
 
 
 def compile_foreman_stage(
-    engine: MissionEngine,
+    engine: MissionCoordinator,
     store: CompanionStateStore,
     mission_id: str,
     expected_stage_id: str,
@@ -2804,7 +2804,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise RuntimeError(
                     "foreman-approved checkpoint has no mission ID"
                 )
-        engine = MissionEngine(
+        engine = MissionCoordinator(
             bridge=bridge,
             planner=ProceduralPlanner(),
             state_store=store,

@@ -11,10 +11,10 @@ from factorio_companion.copilot_models import (
     TechnologySpec,
 )
 from factorio_companion.legacy_catalog import LegacyCatalog
-from factorio_companion.mission_engine import (
-    MissionBlueprintCompiler,
-    MissionEngine,
+from factorio_companion.adapters.mission_coordinator import (
+    MissionCoordinator as MissionEngine,
 )
+from factorio_companion.mission_blueprint import MissionBlueprintCompiler
 from factorio_companion.models import (
     BridgeEvent,
     PlayerSnapshot,

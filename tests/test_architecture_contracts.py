@@ -105,17 +105,8 @@ class ArchitectureContractTests(unittest.TestCase):
                     )
         self.assertEqual(failures, [])
 
-    def test_gameplay_capabilities_live_outside_mission_engine(self):
-        source = (PACKAGE / "mission_engine.py").read_text(encoding="utf-8")
-        tree = ast.parse(source)
-        embedded = [
-            node.name
-            for node in tree.body
-            if isinstance(node, ast.ClassDef)
-            and node.name.endswith("CapabilityPlanner")
-        ]
-        self.assertEqual(embedded, [])
-
+    def test_gameplay_capabilities_live_in_capability_packages(self):
+        self.assertFalse((PACKAGE / "mission_engine.py").exists())
         required = {"supports", "quote", "compile", "verify"}
         incomplete = []
         for path in python_files(PACKAGE / "capabilities"):

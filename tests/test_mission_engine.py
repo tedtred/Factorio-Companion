@@ -42,11 +42,11 @@ from factorio_companion.capabilities.site_support import (
     site_transport_discharge_tiles,
 )
 from factorio_companion.contracts.errors import TopologyValidationError
-from factorio_companion.mission_engine import (
-    MissionBlueprintCompiler,
-    MissionEngine,
-    RuleBasedMissionStrategist,
+from factorio_companion.adapters.mission_coordinator import (
+    MissionCoordinator as MissionEngine,
 )
+from factorio_companion.mission_blueprint import MissionBlueprintCompiler
+from factorio_companion.mission_strategy import RuleBasedMissionStrategist
 from factorio_companion.mission_planner import select_strategy_candidate
 from factorio_companion.models import BridgeEvent, PlayerSnapshot, Position, WorldSnapshot
 from factorio_companion.procedural_planner import (

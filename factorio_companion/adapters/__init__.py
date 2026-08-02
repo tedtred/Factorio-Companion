@@ -1,5 +1,6 @@
 """RCON, SQLite, and local implementations of application ports."""
 
+from .mission_coordinator import MissionCoordinator
 from .mission_supervisor import (
     CachedMissionBridge,
     EventDrivenMissionSupervisor,
@@ -25,6 +26,7 @@ __all__ = [
     "CachedMissionBridge",
     "EventDrivenMissionSupervisor",
     "InMemoryTelemetryAdapter",
+    "MissionCoordinator",
     "RconCatalogSource",
     "RconEventAdapter",
     "RconExecutionAdapter",

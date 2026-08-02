@@ -18,7 +18,7 @@ from factorio_companion.copilot_models import (
     MissionState,
     MissionStatus,
 )
-from factorio_companion.mission_engine import MissionEngine
+from factorio_companion.adapters.mission_coordinator import MissionCoordinator
 from factorio_companion.models import (
     BridgeEvent,
     PlayerSnapshot,
@@ -247,7 +247,7 @@ def stage_record(
 
 def build_mission(
     bridge: FactorioBridge,
-    engine: MissionEngine,
+    engine: MissionCoordinator,
 ) -> MissionState:
     tick = int(bridge.ping()["tick"])
     player = PlayerSnapshot(
@@ -299,7 +299,7 @@ def run_campaign(
     bridge = scenario.bridge()
     database = scenario.artifact_dir / "campaign-supervisor.sqlite"
     store = CompanionStateStore(str(database))
-    engine = MissionEngine(bridge=bridge, state_store=store)
+    engine = MissionCoordinator(bridge=bridge, state_store=store)
     mission = build_mission(bridge, engine)
     mission_id = mission.spec.id
     (scenario.artifact_dir / "mission-draft.json").write_text(
@@ -376,7 +376,7 @@ def run_campaign(
                             "fc-rocket-campaign-mid-research"
                         )
                         bridge = scenario.bridge()
-                        engine = MissionEngine(
+                        engine = MissionCoordinator(
                             bridge=bridge,
                             state_store=store,
                         )
@@ -548,7 +548,7 @@ def run_campaign(
                     store.close()
                     store = CompanionStateStore(str(database))
                     bridge = scenario.bridge()
-                    engine = MissionEngine(
+                    engine = MissionCoordinator(
                         bridge=bridge,
                         state_store=store,
                     )

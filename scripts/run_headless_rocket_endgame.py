@@ -14,9 +14,7 @@ from factorio_companion.bridge import BridgeError
 from factorio_companion.contracts import execution_id_for_plan
 from factorio_companion.copilot_models import MissionStage, MissionStatus
 from factorio_companion.capabilities.rocket_launch import RocketLaunchCapabilityPlanner
-from factorio_companion.mission_engine import (
-    RuleBasedMissionStrategist,
-)
+from factorio_companion.mission_strategy import RuleBasedMissionStrategist
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
 from factorio_companion.procedural_planner import PrototypeCatalog
 from factorio_companion.headless import HeadlessScenario

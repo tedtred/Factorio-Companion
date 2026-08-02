@@ -18,7 +18,7 @@ from factorio_companion.copilot_models import (
     MissionState,
     MissionStatus,
 )
-from factorio_companion.mission_engine import MissionEngine
+from factorio_companion.adapters.mission_coordinator import MissionCoordinator
 from factorio_companion.models import (
     BridgeEvent,
     PlayerSnapshot,
@@ -207,7 +207,7 @@ def construction_execution(
 
 def stage_prompt_mission(
     bridge: FactorioBridge,
-    engine: MissionEngine,
+    engine: MissionCoordinator,
 ) -> MissionState:
     snapshot = bridge.snapshot()
     player = next(
@@ -247,7 +247,7 @@ def stage_prompt_mission(
 def advance_to_construction(
     scenario: HeadlessScenario,
     bridge: FactorioBridge,
-    engine: MissionEngine,
+    engine: MissionCoordinator,
     mission_id: str,
     *,
     expect_research: bool,
@@ -322,7 +322,7 @@ def advance_to_construction(
 def assert_rail_acceptance(
     scenario: HeadlessScenario,
     bridge: FactorioBridge,
-    engine: MissionEngine,
+    engine: MissionCoordinator,
     mission: MissionState,
     execution: ExecutionState,
     initial_supplies: dict[str, int],
@@ -522,7 +522,7 @@ def main() -> int:
         store = CompanionStateStore(
             str(scenario.artifact_dir / "rail-supervisor.sqlite")
         )
-        engine = MissionEngine(bridge=bridge, state_store=store)
+        engine = MissionCoordinator(bridge=bridge, state_store=store)
         mission = stage_prompt_mission(bridge, engine)
         (scenario.artifact_dir / "mission-draft.json").write_text(
             json.dumps(mission.to_dict(), indent=2, sort_keys=True),
@@ -583,7 +583,7 @@ def main() -> int:
         store = CompanionStateStore(
             str(scenario.artifact_dir / "rail-supervisor.sqlite")
         )
-        engine = MissionEngine(bridge=bridge, state_store=store)
+        engine = MissionCoordinator(bridge=bridge, state_store=store)
         result = assert_rail_acceptance(
             scenario,
             bridge,

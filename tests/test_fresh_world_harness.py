@@ -168,7 +168,7 @@ class FreshWorldHarnessTests(unittest.TestCase):
 
         self.assertEqual(args.stop_after, "red-science")
         self.assertIn("automation_science_foreman_mission(", runner)
-        self.assertIn("MissionEngine(", runner)
+        self.assertIn("MissionCoordinator(", runner)
         self.assertIn('"stage-020-logistics-research"', runner)
         self.assertIn('"research-batch"', runner)
         self.assertIn('"logistics-unlocked"', runner)

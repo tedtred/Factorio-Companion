@@ -21,7 +21,7 @@ from factorio_companion.copilot_models import (
     MissionState,
     MissionStatus,
 )
-from factorio_companion.mission_engine import MissionEngine
+from factorio_companion.adapters.mission_coordinator import MissionCoordinator
 from factorio_companion.models import (
     BridgeEvent,
     PlayerSnapshot,
@@ -225,8 +225,8 @@ def stage_campaign(
     bridge,
     store: CompanionStateStore,
     architecture: FactoryArchitecture,
-) -> tuple[MissionEngine, MissionState, MissionState]:
-    engine = MissionEngine(bridge=bridge, state_store=store)
+) -> tuple[MissionCoordinator, MissionState, MissionState]:
+    engine = MissionCoordinator(bridge=bridge, state_store=store)
     tick = int(bridge.ping()["tick"])
     player = PlayerSnapshot(
         1,
@@ -448,7 +448,7 @@ def drive_campaign(
     scenario: HeadlessScenario,
     bridge,
     store: CompanionStateStore,
-    engine: MissionEngine,
+    engine: MissionCoordinator,
     civilian_id: str,
     military_id: str,
     *,
@@ -702,7 +702,7 @@ def drive_campaign(
         ):
             bridge.close()
             bridge = scenario.bridge()
-            engine = MissionEngine(bridge=bridge, state_store=store)
+            engine = MissionCoordinator(bridge=bridge, state_store=store)
             service_restarted = True
             print("Python supervisor restarted from Factorio state.", flush=True)
         refreshed = civilian
@@ -714,7 +714,7 @@ def drive_campaign(
             bridge.close()
             scenario.save_and_reload("fc-legacy-campaign-mid-catalog")
             bridge = scenario.bridge()
-            engine = MissionEngine(bridge=bridge, state_store=store)
+            engine = MissionCoordinator(bridge=bridge, state_store=store)
             save_reloaded = True
             print(
                 "Save reload complete; reconnect at 127.0.0.1:34197.",
@@ -1929,7 +1929,7 @@ def main() -> int:
                 flush=True,
             )
         if args.resume:
-            engine = MissionEngine(
+            engine = MissionCoordinator(
                 bridge=bridge,
                 state_store=store,
             )

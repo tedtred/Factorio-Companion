@@ -13,8 +13,8 @@ if str(ROOT) not in sys.path:
 from factorio_companion.bridge import FactorioBridge
 from factorio_companion import procedural_planner
 from factorio_companion.capabilities.solid_assembly import SolidAssemblyCapabilityPlanner
-from factorio_companion.mission_engine import (
-    MissionEngine,
+from factorio_companion.adapters.mission_coordinator import (
+    MissionCoordinator,
 )
 from factorio_companion.procedural_planner import PrototypeCatalog
 from factorio_companion.rcon import RconClient
@@ -44,7 +44,7 @@ def main() -> None:
             for value in mission.stages
             if value.id == mission.current_stage_id
         )
-        engine = MissionEngine(bridge=bridge, state_store=store)
+        engine = MissionCoordinator(bridge=bridge, state_store=store)
         capabilities = bridge.capabilities(mission.spec.force)
         technologies = tuple(bridge.technologies(mission.spec.force))
         sketch = engine.strategist.plan_sketch(

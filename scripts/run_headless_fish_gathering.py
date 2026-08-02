@@ -20,9 +20,7 @@ from factorio_companion.copilot_models import (
 from factorio_companion.capabilities.fish import FishGatheringCapabilityPlanner
 from factorio_companion.domain.execution import ExecutionPhase
 from factorio_companion.headless.execution import advance_execution
-from factorio_companion.mission_engine import (
-    RuleBasedMissionStrategist,
-)
+from factorio_companion.mission_strategy import RuleBasedMissionStrategist
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
 from factorio_companion.procedural_planner import PrototypeCatalog
 from factorio_companion.headless import HeadlessScenario

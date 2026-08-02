@@ -19,9 +19,7 @@ from factorio_companion.copilot_models import (
     MissionState,
 )
 from factorio_companion.capabilities.fluid_chemistry import FluidChemistryCapabilityPlanner
-from factorio_companion.mission_engine import (
-    RuleBasedMissionStrategist,
-)
+from factorio_companion.mission_strategy import RuleBasedMissionStrategist
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
 from factorio_companion.procedural_planner import PrototypeCatalog
 from factorio_companion.headless import (
