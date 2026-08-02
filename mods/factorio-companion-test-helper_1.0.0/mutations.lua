@@ -34,11 +34,11 @@ local function force_for(name)
 end
 
 local function register(call_companion, spec)
-  local result = call_companion("test_register_fixture", spec)
-  if not result.ok then
-    return nil, tostring(result.error or "fixture registration failed")
-  end
-  return result, nil
+  return {
+    source_registration = spec,
+    input_endpoints = spec.inputs or {},
+    fluid_endpoints = spec.fluid_inputs or {}
+  }, nil
 end
 
 local function prepare_campaign_area(spec)
@@ -243,7 +243,7 @@ local function add_supply_items(spec, call_companion)
     end
     inserted[tostring(name)] = amount
   end
-  local _, registration_error = register_supply(
+  local registration, registration_error = register_supply(
     call_companion,
     surface,
     force,
@@ -253,7 +253,11 @@ local function add_supply_items(spec, call_companion)
   if registration_error ~= nil then
     return {ok = false, error = registration_error}
   end
-  return {ok = true, inserted = inserted}
+  return {
+    ok = true,
+    inserted = inserted,
+    source_registration = registration.source_registration
+  }
 end
 
 local function create_resources(spec)
@@ -375,6 +379,7 @@ local function create_powered_depot(spec, call_companion)
     ok = true,
     depots = supplies,
     inserted = inserted,
+    source_registration = registered.source_registration,
     power_source = source ~= nil and source.valid,
     power_pole = pole and pole.valid and {
       unit_number = pole.unit_number,
@@ -467,7 +472,11 @@ local function create_input(spec, call_companion)
   if registration == nil then
     return {ok = false, error = registration_error}
   end
-  return {ok = true, endpoint = registration.input_endpoints[1]}
+  return {
+    ok = true,
+    endpoint = registration.input_endpoints[1],
+    source_registration = registration.source_registration
+  }
 end
 
 local function create_fluid_input(spec, call_companion)
@@ -515,7 +524,11 @@ local function create_fluid_input(spec, call_companion)
   if registration == nil then
     return {ok = false, error = registration_error}
   end
-  return {ok = true, endpoint = registration.fluid_endpoints[1]}
+  return {
+    ok = true,
+    endpoint = registration.fluid_endpoints[1],
+    source_registration = registration.source_registration
+  }
 end
 
 local function create_ready_silo(spec)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 from collections import Counter
@@ -235,6 +236,19 @@ class FactorioBridge:
                 payload,
             )
         ]
+
+    def register_sources(self, registration: dict[str, Any]) -> dict[str, Any]:
+        canonical = json.dumps(
+            registration,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        key = "register-sources:" + hashlib.sha256(canonical.encode()).hexdigest()
+        return self.request(
+            "register_sources",
+            registration,
+            idempotency_key=key,
+        )
 
     def site_context(
         self,

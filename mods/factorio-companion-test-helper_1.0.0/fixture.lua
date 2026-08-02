@@ -229,16 +229,8 @@ function fixture.on_init()
 end
 
 function fixture.on_tick()
-  if storage.fixture_registered then
-    return
-  end
-  local result = remote.call(
-    "factorio_companion_test_helper",
-    "register_fixture",
-    storage.fixture
-  )
-  assert(result.ok, result.error or "fixture registration failed")
-  storage.fixture_registered = true
+  -- The Python harness registers source contracts through protocol v2 after
+  -- the server is ready. The helper owns only fixture-world construction.
 end
 
 return fixture

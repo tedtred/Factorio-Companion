@@ -2,6 +2,7 @@
 -- The ordered installers currently preserve the certified alpha behavior while
 -- context-owned repositories and services replace the shared runtime surface.
 require("fc.core")
+require("fc.source_registration")
 require("fc.observations")
 require("fc.bootstrap")
 require("fc.projections")

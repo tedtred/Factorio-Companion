@@ -190,6 +190,9 @@ class HeadlessScenario:
             bridge = self.bridge()
             try:
                 bridge.ping()
+                raw_fixture = bridge.rcon.execute("/fctest fixture {}")
+                fixture = json.loads(raw_fixture.strip())
+                self._register_source_contract(fixture, bridge)
                 return
             except Exception as exc:
                 last_error = str(exc)
@@ -225,9 +228,31 @@ class HeadlessScenario:
         bridge = self.bridge()
         try:
             raw = bridge.rcon.execute(f"/fctest {method} {encoded}")
+            result = json.loads(raw.strip())
+            self._register_source_contract(result, bridge)
         finally:
             bridge.close()
-        return json.loads(raw.strip())
+        return result
+
+    @staticmethod
+    def _register_source_contract(
+        result: dict[str, Any],
+        bridge: FactorioBridge,
+    ) -> None:
+        registration = result.get("source_registration")
+        if not isinstance(registration, dict) or not any(
+            registration.get(name)
+            for name in ("supplies", "inputs", "fluid_inputs")
+        ):
+            return
+        registered = bridge.register_sources(registration)
+        result["source_registration_result"] = registered
+        if result.get("endpoint") is not None:
+            endpoints = registered.get("input_endpoints") or registered.get(
+                "fluid_endpoints"
+            )
+            if endpoints:
+                result["endpoint"] = endpoints[0]
 
     def save_and_reload(self, name: str) -> None:
         save = self.save(name)

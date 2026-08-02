@@ -276,6 +276,7 @@ class ArchitectureContractTests(unittest.TestCase):
         forbidden = (
             "test_fixture_mutate",
             "test_mutate",
+            "test_register_fixture",
             "tick_fixture_intermediate_flow_repairs",
             "tick_fixture_rail_feeder_repairs",
             "instant_complete",
@@ -303,6 +304,25 @@ class ArchitectureContractTests(unittest.TestCase):
         )
         self.assertGreaterEqual(guard, 0)
         self.assertNotIn("test_mutate", lifecycle[guard : interface + 800])
+        adapter = lifecycle[interface : interface + 500]
+        self.assertIn("test_approve", adapter)
+        self.assertIn("test_approve_mission", adapter)
+        self.assertIn("test_report", adapter)
+        self.assertIn("test_cancel", adapter)
+        self.assertNotIn("test_register", adapter)
+        self.assertNotIn("test_spectator", adapter)
+        test_adapter = (PRODUCTION_MOD / "fc" / "test_adapter.lua").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("test_register_fixture", test_adapter)
+        helper_mutations = (
+            ROOT
+            / "mods"
+            / "factorio-companion-test-helper_1.0.0"
+            / "mutations.lua"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("test_register_fixture", helper_mutations)
+        self.assertIn("source_registration", helper_mutations)
 
     def test_lua_2_0_state_has_no_migration_chain(self):
         repository = (PRODUCTION_MOD / "fc" / "state_repository.lua").read_text(

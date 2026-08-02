@@ -30,6 +30,7 @@
     "preview_plan": {"kind": "mutation", "permission": "plan", "idempotent": true, "paginated": false},
     "publish_alert": {"kind": "mutation", "permission": "conversation", "idempotent": true, "paginated": false},
     "queue_research": {"kind": "mutation", "permission": "research", "idempotent": true, "paginated": false},
+    "register_sources": {"kind": "mutation", "permission": "plan", "idempotent": true, "paginated": false},
     "rail_networks": {"kind": "query", "permission": "read", "idempotent": true, "paginated": true},
     "rail_services": {"kind": "query", "permission": "read", "idempotent": true, "paginated": true},
     "resource_patches": {"kind": "query", "permission": "read", "idempotent": true, "paginated": true},

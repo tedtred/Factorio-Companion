@@ -495,6 +495,10 @@ register_bridge_operation(
   "fluid_inputs", "query", "read", bridge_fluid_inputs, true
 )
 register_bridge_operation(
+  "register_sources", "mutation", "plan",
+  mission_api.bridge_register_sources, false, true
+)
+register_bridge_operation(
   "site_context", "query", "read", bridge_site_context, true
 )
 register_bridge_operation(

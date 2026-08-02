@@ -5,20 +5,19 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
-from factorio_companion.models import Position
 from factorio_companion.capabilities.mining import MiningCapabilityPlanner
-from factorio_companion.headless import FRESH_TEST_MARKER_MOD
+from factorio_companion.headless import FRESH_TEST_MARKER_MOD, HeadlessScenario
+from factorio_companion.models import Position
 from scripts.run_headless_fresh_campaign import (
     assert_power_gate,
     final_result,
     fresh_scenario,
     parse_args,
     refresh_resume_mods,
-    resume_working_copy,
     resolve_artifact_dir,
+    resume_working_copy,
     supply_deficits,
 )
-
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -49,6 +48,30 @@ CONTROL += "\n" + (
 
 
 class FreshWorldHarnessTests(unittest.TestCase):
+    def test_fixture_sources_are_registered_through_protocol_v2(self):
+        class Bridge:
+            registrations = []
+
+            def register_sources(self, registration):
+                self.registrations.append(registration)
+                return {
+                    "ok": True,
+                    "input_endpoints": [{"id": "iron-source"}],
+                }
+
+        bridge = Bridge()
+        result = {
+            "endpoint": {"endpoint_id": "iron-source"},
+            "source_registration": {
+                "inputs": [{"endpoint_id": "iron-source"}],
+            },
+        }
+
+        HeadlessScenario._register_source_contract(result, bridge)
+
+        self.assertEqual(len(bridge.registrations), 1)
+        self.assertEqual(result["endpoint"], {"id": "iron-source"})
+
     def test_fresh_profile_is_base_only_and_disables_enemy_bases(self):
         mod_list = json.loads(
             (FIXTURES / "mod-list-fresh-base.json").read_text(

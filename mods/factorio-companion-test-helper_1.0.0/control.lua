@@ -181,7 +181,7 @@ local SPECTATOR_TRAIN = "fc_fixture_spectator_train"
 
 local function spectator_status()
   local ok, result = pcall(function()
-    return call_companion("test_spectator_status", {})
+    return call_companion("test_report", "")
   end)
   if not ok then
     return {ok = false, error = tostring(result)}
@@ -463,10 +463,13 @@ remote.add_interface("factorio_companion_test_helper", {
   end,
   register_fixture = function(spec)
     storage.fixture = spec
-    return call_companion("test_register_fixture", spec)
+    return {ok = true, source_registration = spec}
   end,
   fixture = function()
-    return storage.fixture or {}
+    return {
+      ok = true,
+      source_registration = storage.fixture or {}
+    }
   end,
   watch = function(spec)
     return enable_spectator_mode(spec)
@@ -501,6 +504,7 @@ commands.add_command("fctest", "Fixture-only RCON bridge.", function(command)
     watch = "watch",
     spectator_status = "spectator_status",
     fresh_status = "fresh_status",
+    fixture = "fixture",
     probe_inserters = "probe_inserter_directions",
     probe_miners = "probe_mining_directions",
     probe_assembler_inserters = "probe_assembler_inserter_connections"
@@ -527,6 +531,11 @@ commands.add_command("fctest", "Fixture-only RCON bridge.", function(command)
     result = spectator_status()
   elseif method == "fresh_status" then
     result = fresh_world_status()
+  elseif method == "fixture" then
+    result = {
+      ok = true,
+      source_registration = storage.fixture or {}
+    }
   elseif method == "probe_inserters" then
     result = probe_inserter_directions()
   elseif method == "probe_miners" then

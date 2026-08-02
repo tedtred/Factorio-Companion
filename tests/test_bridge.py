@@ -51,7 +51,7 @@ class BridgeTests(unittest.TestCase):
         )
         self.assertEqual(
             metrics.response_body_bytes,
-            len('{"ok":true,"events":[]}'.encode("utf-8")),
+            len(b'{"ok":true,"events":[]}'),
         )
         self.assertEqual(metrics.errors, 0)
 
@@ -86,6 +86,30 @@ class BridgeTests(unittest.TestCase):
         payload = json.loads(rcon.commands[0].removeprefix("/fcbridge "))
         self.assertEqual(payload["event_ids"], [2, 3])
         self.assertEqual(payload["idempotency_key"], "ack:2,3")
+
+    def test_registers_sources_through_an_idempotent_v2_operation(self):
+        rcon = FakeRcon()
+        registration = {
+            "force": "player",
+            "surface": "nauvis",
+            "inputs": [
+                {
+                    "endpoint_id": "iron-source",
+                    "item": "iron-plate",
+                    "rate_per_minute": 120,
+                    "unit_number": 42,
+                }
+            ],
+        }
+
+        FactorioBridge(rcon).register_sources(registration)
+
+        payload = json.loads(rcon.commands[0].removeprefix("/fcbridge "))
+        self.assertEqual(payload["action"], "register_sources")
+        self.assertEqual(payload["inputs"], registration["inputs"])
+        self.assertTrue(
+            payload["idempotency_key"].startswith("register-sources:")
+        )
 
     def test_collects_paginated_catalog(self):
         class CatalogRcon(FakeRcon):
