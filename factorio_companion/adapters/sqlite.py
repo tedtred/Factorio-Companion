@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from factorio_companion.domain.world import CatalogIdentity, CatalogSnapshot
+from factorio_companion.persistence.store import CompanionStateStore
 from factorio_companion.ports.catalog import CatalogSourcePort
 from factorio_companion.ports.conversation import ConversationTurn
-from factorio_companion.state_store import CompanionStateStore
 
 
 class SQLiteConversationAdapter:

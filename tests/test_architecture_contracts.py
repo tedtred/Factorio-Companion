@@ -28,6 +28,7 @@ COMPATIBILITY_FACADES = frozenset(
         PACKAGE / "compact_production.py",
         PACKAGE / "copilot_models.py",
         PACKAGE / "procedural_planner.py",
+        PACKAGE / "state_store.py",
         PACKAGE / "contracts" / "models" / "__init__.py",
         PACKAGE / "contracts" / "models" / "enums.py",
         PACKAGE / "contracts" / "models" / "factory.py",
@@ -269,10 +270,9 @@ class ArchitectureContractTests(unittest.TestCase):
         rendered = [" -> ".join(cycle) for cycle in cycles]
         self.assertEqual(rendered, [])
 
-    def test_state_store_is_a_thin_repository_facade(self):
-        facade = PACKAGE / "state_store.py"
-        source = facade.read_text(encoding="utf-8")
-        self.assertLessEqual(len(source.splitlines()), 150)
+    def test_persistence_store_composes_the_context_repositories(self):
+        owner = PACKAGE / "persistence" / "store.py"
+        source = owner.read_text(encoding="utf-8")
         self.assertNotIn("INSERT INTO", source)
         self.assertNotIn("SELECT ", source)
         self.assertNotIn("UPDATE ", source)
@@ -286,7 +286,7 @@ class ArchitectureContractTests(unittest.TestCase):
             "TraceRepository",
             "WorldCacheRepository",
         }
-        tree = ast.parse(source, filename=str(facade))
+        tree = ast.parse(source, filename=str(owner))
         constructed = {
             node.func.id
             for node in ast.walk(tree)

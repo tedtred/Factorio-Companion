@@ -32,7 +32,7 @@ from .foreman_tools import (
 )
 from .mission_planner import ResearchPlanError, TechnologyGraph
 from .mission_strategy import MissionStrategist, RuleBasedMissionStrategist
-from .state_store import CompanionStateStore
+from .persistence.store import CompanionStateStore
 
 LOGGER = logging.getLogger("factorio_companion.mission_reasoners")
 

@@ -17,7 +17,7 @@ from .foreman_tools import (
     ToolPermission,
 )
 from .models import BridgeEvent, BuildIntent, WorldSnapshot
-from .state_store import CompanionStateStore
+from .persistence.store import CompanionStateStore
 
 LOGGER = logging.getLogger("factorio_companion.reasoners")
 

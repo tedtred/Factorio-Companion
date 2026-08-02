@@ -28,8 +28,11 @@ from factorio_companion.foreman_tools import (
     ForemanToolSpec,
     ToolPermission,
 )
+from factorio_companion.persistence.store import (
+    CompanionStateStore,
+    FreshDatabaseRequired,
+)
 from factorio_companion.reasoners import OPENAI_OBSERVATION_TOOLS, create_reasoner
-from factorio_companion.state_store import CompanionStateStore, FreshDatabaseRequired
 
 LOGGER = logging.getLogger("factorio_companion")
 

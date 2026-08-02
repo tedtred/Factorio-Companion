@@ -12,7 +12,7 @@ from factorio_companion.domain.enums import (
 )
 
 from .models import PlayerSnapshot, WorldSnapshot
-from .state_store import CompanionStateStore
+from .persistence.store import CompanionStateStore
 
 
 @dataclass

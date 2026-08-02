@@ -15,11 +15,11 @@ from factorio_companion.domain.technology import (
 )
 from factorio_companion.domain.world import CatalogIdentity, CatalogSnapshot
 from factorio_companion.models import BridgeEvent, WorldSnapshot
+from factorio_companion.persistence.store import CompanionStateStore
 from factorio_companion.planning.kernel import ProceduralPlanner
 from factorio_companion.ports.mission import MissionPort
 from factorio_companion.ports.telemetry import TelemetryPort
 from factorio_companion.reasoners import ReasonerDecision
-from factorio_companion.state_store import CompanionStateStore
 
 
 class MissionRuntimePort(Protocol):

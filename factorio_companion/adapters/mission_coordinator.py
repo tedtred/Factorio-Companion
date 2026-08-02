@@ -41,10 +41,10 @@ from ..mission_blueprint import MissionBlueprintCompiler
 from ..mission_planner import ResearchPlanError
 from ..mission_strategy import MissionStrategist, RuleBasedMissionStrategist
 from ..models import BridgeEvent, WorldSnapshot
+from ..persistence.store import CompanionStateStore
 from ..planning.kernel import ProceduralPlanner
 from ..planning.types import MissingInputError
 from ..reasoners import ReasonerDecision
-from ..state_store import CompanionStateStore
 from .mission_services import (
     CompileMissionStage,
     DecorateMissionPlan,
