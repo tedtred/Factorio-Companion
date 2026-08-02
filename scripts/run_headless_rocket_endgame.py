@@ -10,7 +10,6 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from factorio_companion.bridge import BridgeError
 from factorio_companion.contracts import execution_id_for_plan
 from factorio_companion.copilot_models import MissionStage, MissionStatus
 from factorio_companion.capabilities.rocket_launch import RocketLaunchCapabilityPlanner
@@ -141,11 +140,14 @@ def main() -> int:
         ROOT / "artifacts" / "headless-rocket-endgame",
         args.keep_container,
     )
+    stage = "startup"
     try:
+        stage = "prepare"
         scenario.prepare()
         scenario.start(scenario.create_save())
         prepare_world(scenario)
         bridge = scenario.bridge()
+        stage = "compile-construction"
         construction_plan, mission = make_construction_plan(bridge)
         construction_stage = mission.stages[0]
         launch_stage = MissionStage(
@@ -192,6 +194,7 @@ def main() -> int:
         construction_task_id = execution_id_for_plan(
             construction_plan.to_dict()
         )
+        stage = "execute-construction"
         bridge, construction_restarts = drive_construction(
             scenario,
             construction_task_id,
@@ -220,6 +223,7 @@ def main() -> int:
                 "mission did not advance from silo construction to launch: "
                 f"{mission.to_dict()}"
             )
+        stage = "compile-launch"
         launch_stage = next(
             stage
             for stage in mission.stages
@@ -249,6 +253,7 @@ def main() -> int:
                 f"launch subplan was not auto-granted: {staged}"
             )
         launch_task_id = execution_id_for_plan(launch_plan.to_dict())
+        stage = "execute-launch"
         bridge, launch_restarts = drive_launch(
             scenario,
             launch_task_id,
@@ -261,6 +266,7 @@ def main() -> int:
             launch_task_id,
             launch_restarts,
         )
+        stage = "complete-mission"
         mission = drain_mission_transitions(
             bridge,
             mission.spec.id,
@@ -291,12 +297,15 @@ def main() -> int:
         )
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
-    except (
-        AssertionError,
-        BridgeError,
-        RuntimeError,
-        TimeoutError,
-    ) as exc:
+    except Exception as exc:
+        scenario.capture_failure(
+            exc,
+            stage=stage,
+            command=(
+                "python scripts/run_headless_rocket_endgame.py "
+                f"--timeout {args.timeout:g}"
+            ),
+        )
         print(
             f"headless rocket endgame scenario failed: {exc}",
             file=sys.stderr,

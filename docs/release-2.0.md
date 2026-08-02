@@ -145,3 +145,11 @@ force-owned silo. One physical worker committed exactly one typed launch action,
 the force launch statistic increased by one, service restart and save reload
 both passed, and replaying the completed package did not launch another rocket.
 Evidence is in `artifacts/headless-rocket-launch/result.json`.
+
+The composed rocket endgame was then certified under one unchanged mission
+grant. Silo construction completed and verified first; Factorio advanced the
+authoritative mission to a newly compiled launch revision; the approved launch
+completed; and the mission reached `complete` with the same envelope hash.
+Both stage results retained their independent immutable revision hashes and
+idempotent replay checks. Evidence is in
+`artifacts/headless-rocket-endgame/result.json`.
