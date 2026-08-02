@@ -10,7 +10,6 @@
     "factorio_companion/capabilities/fluid_chemistry.py": "behavior-preserving fluid-production and solid-route transactions",
     "factorio_companion/capabilities/mining.py": "behavior-preserving mining-field compiler transaction",
     "factorio_companion/capabilities/rocket_propellant.py": "behavior-preserving propellant compiler transaction",
-    "factorio_companion/capabilities/science_labs.py": "behavior-preserving science-lab compiler transaction",
     "factorio_companion/capabilities/smelting.py": "behavior-preserving smelting and input-route transactions",
     "factorio_companion/capabilities/sulfuric_electronics.py": "behavior-preserving sulfuric-electronics compiler transaction",
     "factorio_companion/fresh_bootstrap.py": "1.x bootstrap compiler decomposition debt",
