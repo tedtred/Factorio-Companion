@@ -6,13 +6,17 @@ import urllib.error
 import urllib.request
 from typing import Any, Callable
 
-from .copilot_models import (
+from factorio_companion.contracts.models.technology import (
     CapabilitySnapshot,
-    MissionState,
-    MissionStage,
-    PlanSketch,
     ResearchPlan,
     TechnologySpec,
+)
+from factorio_companion.contracts.models.mission import (
+    MissionStage,
+    MissionState,
+)
+from factorio_companion.contracts.models.topology import (
+    PlanSketch,
     TopologyBlock,
     TopologyFlow,
     ValidationIssue,

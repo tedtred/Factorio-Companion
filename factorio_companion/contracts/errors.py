@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from factorio_companion.copilot_models import ValidationIssue
+from factorio_companion.contracts.models.topology import ValidationIssue
 
 
 class MissionEngineError(RuntimeError):

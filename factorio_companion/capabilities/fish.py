@@ -4,17 +4,27 @@ import math
 from typing import Any
 
 from factorio_companion.contracts.errors import MissionStrategyRequired
-from factorio_companion.copilot_models import (
-    CapabilitySnapshot,
+from factorio_companion.contracts.models.enums import (
+    RiskLevel,
+)
+from factorio_companion.contracts.models.world import (
     GoalSpec,
+    RiskAssessment,
+)
+from factorio_companion.contracts.models.technology import (
+    CapabilitySnapshot,
+)
+from factorio_companion.contracts.models.mission import (
     MissionStage,
     MissionState,
+)
+from factorio_companion.contracts.models.topology import (
+    PlanSketch,
+    StrategyCandidate,
+)
+from factorio_companion.contracts.models.planning import (
     PlanAction,
     PlanRevision,
-    PlanSketch,
-    RiskAssessment,
-    RiskLevel,
-    StrategyCandidate,
     VerificationSpec,
 )
 from factorio_companion.models import Direction, Position, WorldSnapshot

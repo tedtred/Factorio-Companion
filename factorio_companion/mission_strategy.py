@@ -3,13 +3,17 @@ from __future__ import annotations
 from typing import Any, Protocol
 
 from .contracts.errors import MissionStrategyRequired
-from .copilot_models import (
+from factorio_companion.contracts.models.technology import (
     CapabilitySnapshot,
-    MissionStage,
-    MissionState,
-    PlanSketch,
     ResearchPlan,
     TechnologySpec,
+)
+from factorio_companion.contracts.models.mission import (
+    MissionStage,
+    MissionState,
+)
+from factorio_companion.contracts.models.topology import (
+    PlanSketch,
 )
 from .generic_production import GenericProductionCompiler
 from .mission_planner import TechnologyGraph

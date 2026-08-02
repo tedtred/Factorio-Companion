@@ -4,7 +4,9 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
-from factorio_companion.copilot_models import PlanAction
+from factorio_companion.contracts.models.planning import (
+    PlanAction,
+)
 from factorio_companion.models import Direction, Position
 from factorio_companion.planning.catalog import EntitySpec, MachineSpec
 

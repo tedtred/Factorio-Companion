@@ -4,7 +4,12 @@ import json
 from typing import Any, Protocol
 
 from factorio_companion.adapters.mission_coordinator import MissionCoordinator
-from factorio_companion.copilot_models import CapabilitySnapshot, MissionState
+from factorio_companion.contracts.models.technology import (
+    CapabilitySnapshot,
+)
+from factorio_companion.contracts.models.mission import (
+    MissionState,
+)
 from factorio_companion.domain.events import DurableEvent
 from factorio_companion.domain.mission import MissionStatus
 from factorio_companion.domain.world import CatalogIdentity, CatalogSnapshot

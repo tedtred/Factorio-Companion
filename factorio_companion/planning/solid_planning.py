@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from factorio_companion.copilot_models import (
+from factorio_companion.contracts.models.world import (
     GoalSpec,
-    InputAllocation,
     InputEndpoint,
+)
+from factorio_companion.contracts.models.planning import (
+    InputAllocation,
     PlanRevision,
     VerificationSpec,
 )

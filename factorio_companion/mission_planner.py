@@ -3,16 +3,24 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable, Protocol
 
-from .copilot_models import (
+from factorio_companion.contracts.models.enums import (
+    RiskLevel,
+)
+from factorio_companion.contracts.models.technology import (
     CapabilitySnapshot,
+    ResearchPlan,
+    TechnologySpec,
+)
+from factorio_companion.contracts.models.mission import (
     MissionEnvelope,
     MissionState,
-    PlanRevision,
+)
+from factorio_companion.contracts.models.topology import (
     PlanSketch,
-    ResearchPlan,
-    RiskLevel,
     StrategyCandidate,
-    TechnologySpec,
+)
+from factorio_companion.contracts.models.planning import (
+    PlanRevision,
 )
 
 

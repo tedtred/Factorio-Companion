@@ -17,21 +17,25 @@ from .blueprint_ir import (
     NativeBlueprintCodec,
     SparseSpatialIndex,
 )
-from .copilot_models import (
-    FluidAllocation,
+from factorio_companion.contracts.models.world import (
     FluidEndpoint,
+    GoalSpec,
+    InputEndpoint,
+    RiskAssessment,
+)
+from factorio_companion.contracts.models.factory import (
     GeometryTemplateInstance,
     GeometryTemplateSpec,
-    GoalSpec,
-    InputAllocation,
-    InputEndpoint,
     LayoutContract,
     LayoutScore,
+)
+from factorio_companion.contracts.models.planning import (
+    FluidAllocation,
+    InputAllocation,
     MaterialFlow,
     PlanAction,
     PlanRevision,
     ProductionBlock,
-    RiskAssessment,
     VerificationSpec,
 )
 from .models import Position

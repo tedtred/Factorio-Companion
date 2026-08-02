@@ -4,7 +4,12 @@ import hashlib
 from dataclasses import dataclass
 from typing import Iterable
 
-from .copilot_models import Alert, RiskLevel
+from factorio_companion.contracts.models.enums import (
+    RiskLevel,
+)
+from factorio_companion.contracts.models.runtime import (
+    Alert,
+)
 from .models import PlayerSnapshot, WorldSnapshot
 from .state_store import CompanionStateStore
 

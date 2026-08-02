@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-from .copilot_models import (
+from factorio_companion.contracts.models.enums import (
+    MissionStatus,
+)
+from factorio_companion.contracts.models.mission import (
     MissionEnvelope,
     MissionSpec,
     MissionStage,
     MissionState,
-    MissionStatus,
 )
 from .models import Position
 

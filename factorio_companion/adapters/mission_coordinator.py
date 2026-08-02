@@ -35,25 +35,37 @@ from ..contracts.errors import (
     MissionStrategyRequired,
     TopologyValidationError,
 )
-from ..copilot_models import (
-    ArchitectureQuote,
-    CapabilitySnapshot,
-    CatalogProfile,
+from factorio_companion.contracts.models.enums import (
     FactoryArchitecture,
+    MissionStatus,
+)
+from factorio_companion.contracts.models.world import (
     FluidEndpoint,
     InputEndpoint,
+    Observation,
+)
+from factorio_companion.contracts.models.technology import (
+    CapabilitySnapshot,
+    ResearchPlan,
+    TechnologySpec,
+)
+from factorio_companion.contracts.models.factory import (
+    ArchitectureQuote,
+    CatalogProfile,
+    ModuleTemplate,
+)
+from factorio_companion.contracts.models.mission import (
     MissionStage,
     MissionState,
-    MissionStatus,
-    ModuleTemplate,
-    Observation,
-    PlanRevision,
+)
+from factorio_companion.contracts.models.topology import (
     PlanSketch,
-    ResearchPlan,
     StrategyCandidate,
-    TechnologySpec,
     TopologyBlock,
     ValidationIssue,
+)
+from factorio_companion.contracts.models.planning import (
+    PlanRevision,
 )
 from ..factory_architecture import FactoryArchitecturePlanner, default_module_templates
 from ..generic_production import GenericProductionCompiler

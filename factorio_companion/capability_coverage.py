@@ -4,7 +4,12 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-from .copilot_models import CapabilityCoverage, TechnologySpec
+from factorio_companion.contracts.models.technology import (
+    TechnologySpec,
+)
+from factorio_companion.contracts.models.topology import (
+    CapabilityCoverage,
+)
 
 
 GENERIC_PRODUCTION_CAPABILITY = "generic-production-v1"

@@ -12,18 +12,26 @@ from .blueprint_ir import (
     BlueprintIR,
     BlueprintPort,
 )
-from .copilot_models import (
+from factorio_companion.contracts.models.enums import (
+    MissionStatus,
+)
+from factorio_companion.contracts.models.world import (
     GoalSpec,
     InputEndpoint,
+    RiskAssessment,
+)
+from factorio_companion.contracts.models.factory import (
     LayoutContract,
+)
+from factorio_companion.contracts.models.mission import (
     MissionEnvelope,
     MissionSpec,
     MissionStage,
     MissionState,
-    MissionStatus,
+)
+from factorio_companion.contracts.models.planning import (
     PlanAction,
     PlanRevision,
-    RiskAssessment,
     WorkPackage,
 )
 from .geometry_emitters import emit_port_connection

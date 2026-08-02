@@ -7,16 +7,20 @@ from collections.abc import Iterable
 from dataclasses import replace
 from typing import Any, Protocol
 
-from factorio_companion.copilot_models import (
+from factorio_companion.contracts.models.enums import (
+    RiskLevel,
+)
+from factorio_companion.contracts.models.world import (
     GoalSpec,
-    InputAllocation,
     InputEndpoint,
+    RiskAssessment,
+)
+from factorio_companion.contracts.models.planning import (
+    InputAllocation,
     MaterialFlow,
     PlanAction,
     PlanRevision,
     ProductionBlock,
-    RiskAssessment,
-    RiskLevel,
     VerificationSpec,
     VerificationTarget,
 )

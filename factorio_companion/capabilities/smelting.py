@@ -44,18 +44,28 @@ from factorio_companion.capabilities.site_support import (
     wire_chain_points as _wire_chain_points,
 )
 from factorio_companion.contracts.errors import MissionStrategyRequired
-from factorio_companion.copilot_models import (
-    CapabilitySnapshot,
+from factorio_companion.contracts.models.enums import (
+    RiskLevel,
+)
+from factorio_companion.contracts.models.world import (
     GoalSpec,
     InputEndpoint,
+    RiskAssessment,
+)
+from factorio_companion.contracts.models.technology import (
+    CapabilitySnapshot,
+)
+from factorio_companion.contracts.models.mission import (
     MissionStage,
     MissionState,
+)
+from factorio_companion.contracts.models.topology import (
+    PlanSketch,
+    StrategyCandidate,
+)
+from factorio_companion.contracts.models.planning import (
     PlanAction,
     PlanRevision,
-    PlanSketch,
-    RiskAssessment,
-    RiskLevel,
-    StrategyCandidate,
     VerificationSpec,
     VerificationTarget,
 )

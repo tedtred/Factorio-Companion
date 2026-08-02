@@ -7,13 +7,15 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterable
 
-from .copilot_models import (
+from factorio_companion.contracts.models.technology import (
+    TechnologySpec,
+)
+from factorio_companion.contracts.models.factory import (
     CatalogEntry,
     CatalogLedger,
     CatalogProfile,
     CatalogTarget,
     LegacyPrototypeMap,
-    TechnologySpec,
 )
 
 

@@ -5,10 +5,12 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable
 from typing import Any
 
-from factorio_companion.copilot_models import (
+from factorio_companion.contracts.models.world import (
     GoalSpec,
-    InputAllocation,
     InputEndpoint,
+)
+from factorio_companion.contracts.models.planning import (
+    InputAllocation,
     PlanAction,
 )
 from factorio_companion.geometry.routing import (

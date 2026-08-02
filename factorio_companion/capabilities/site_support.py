@@ -7,10 +7,14 @@ from dataclasses import replace
 from typing import Any
 
 from factorio_companion.contracts.errors import MissionStrategyRequired
-from factorio_companion.copilot_models import (
+from factorio_companion.contracts.models.technology import (
     CapabilitySnapshot,
+)
+from factorio_companion.contracts.models.mission import (
     MissionStage,
     MissionState,
+)
+from factorio_companion.contracts.models.planning import (
     PlanAction,
     PlanRevision,
 )

@@ -5,8 +5,10 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-from .copilot_models import (
+from factorio_companion.contracts.models.enums import (
     FactoryArchitecture,
+)
+from factorio_companion.contracts.models.factory import (
     RailNetworkSpec,
     RailService,
     RailStopContract,

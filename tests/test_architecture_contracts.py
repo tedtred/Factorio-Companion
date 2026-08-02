@@ -372,7 +372,11 @@ class ArchitectureContractTests(unittest.TestCase):
                     and node.value.value == 6
                 )
                 is_validated_decoder_value = (
-                    path == PACKAGE / "copilot_models.py"
+                    path
+                    in {
+                        PACKAGE / "copilot_models.py",
+                        PACKAGE / "contracts" / "models" / "planning.py",
+                    }
                     and isinstance(node.value, ast.Name)
                     and node.value.id == "revision_schema"
                 )

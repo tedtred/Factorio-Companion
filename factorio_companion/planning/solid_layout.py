@@ -4,10 +4,8 @@ import math
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from typing import Any
-from factorio_companion.copilot_models import (
-    GoalSpec, InputAllocation, InputEndpoint, MaterialFlow, PlanAction,
-    ProductionBlock,
-)
+from factorio_companion.contracts.models.planning import InputAllocation, MaterialFlow, PlanAction, ProductionBlock
+from factorio_companion.contracts.models.world import GoalSpec, InputEndpoint
 from factorio_companion.geometry.routing import (
     BeltRouteStep, belt_direction_offset, bounded_path, bounded_path_via,
     bounded_path_with_underground, bounded_wire_path, direction_between,

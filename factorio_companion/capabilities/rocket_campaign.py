@@ -3,7 +3,12 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import replace
 
-from ..copilot_models import MissionStage, TechnologySpec
+from factorio_companion.contracts.models.technology import (
+    TechnologySpec,
+)
+from factorio_companion.contracts.models.mission import (
+    MissionStage,
+)
 
 
 def construction_stage(

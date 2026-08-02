@@ -10,7 +10,9 @@ from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from typing import Any, Generic, Iterable, Iterator, TypeVar
 
-from .copilot_models import PlanRevision
+from factorio_companion.contracts.models.planning import (
+    PlanRevision,
+)
 from .models import Position
 from .planning.catalog import PrototypeCatalog
 

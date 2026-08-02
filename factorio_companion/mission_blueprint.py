@@ -13,16 +13,22 @@ from .capabilities.rocket_campaign import (
     rocket_campaign_stages,
 )
 from .contracts.errors import MissionEngineError
-from .copilot_models import (
-    CapabilitySnapshot,
+from factorio_companion.contracts.models.enums import (
     FactoryArchitecture,
+    MissionStatus,
+    RiskLevel,
+)
+from factorio_companion.contracts.models.technology import (
+    CapabilitySnapshot,
+    TechnologySpec,
+)
+from factorio_companion.contracts.models.mission import (
     MissionEnvelope,
     MissionSpec,
     MissionStage,
     MissionState,
-    MissionStatus,
-    RiskLevel,
-    TechnologySpec,
+)
+from factorio_companion.contracts.models.topology import (
     TopologyBlock,
     TopologyFlow,
 )

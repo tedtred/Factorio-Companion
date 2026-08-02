@@ -4,7 +4,10 @@ import math
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 
-from factorio_companion.copilot_models import PlanAction, WorkPackage
+from factorio_companion.contracts.models.planning import (
+    PlanAction,
+    WorkPackage,
+)
 from factorio_companion.geometry.routing import position_distance
 from factorio_companion.models import Position
 

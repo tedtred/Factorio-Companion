@@ -11,7 +11,9 @@ from .blueprint_ir import (
     BlueprintPort,
     SparseSpatialIndex,
 )
-from .copilot_models import GeometryTemplateInstance
+from factorio_companion.contracts.models.factory import (
+    GeometryTemplateInstance,
+)
 from .geometry_templates import (
     GeometryTemplateError,
     GeometryTemplateRegistry,

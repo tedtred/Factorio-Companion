@@ -102,13 +102,29 @@ def _public_symbols() -> dict[str, list[str]]:
     result: dict[str, list[str]] = {}
     for module in COMPATIBILITY_MODULES:
         path = ROOT / (module.replace(".", "/") + ".py")
+        tree = _tree(path)
+        declared_exports: list[str] | None = None
+        for node in tree.body:
+            if not isinstance(node, ast.Assign):
+                continue
+            if not any(
+                isinstance(target, ast.Name) and target.id == "__all__"
+                for target in node.targets
+            ):
+                continue
+            value = ast.literal_eval(node.value)
+            if isinstance(value, list) and all(
+                isinstance(name, str) for name in value
+            ):
+                declared_exports = value
+            break
         symbols = [
             node.name
-            for node in _tree(path).body
+            for node in tree.body
             if isinstance(node, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
             and not node.name.startswith("_")
         ]
-        result[module] = sorted(symbols)
+        result[module] = sorted(declared_exports or symbols)
     return result
 
 

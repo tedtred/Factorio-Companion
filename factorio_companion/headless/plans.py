@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from factorio_companion.bridge import FactorioBridge
-from factorio_companion.copilot_models import GoalSpec
+from factorio_companion.contracts.models.world import (
+    GoalSpec,
+)
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
 from factorio_companion.planning.catalog import PrototypeCatalog
 from factorio_companion.planning.kernel import ProceduralPlanner

@@ -10,19 +10,25 @@ from .compact_production import (
     COMPACT_MIXED_PLANNER_VERSION,
     CompactSolidProductionCompiler,
 )
-from .copilot_models import (
-    CapabilitySnapshot,
-    FluidAllocation,
+from factorio_companion.contracts.models.world import (
     FluidEndpoint,
     GoalSpec,
-    InputAllocation,
     InputEndpoint,
+    RiskAssessment,
+)
+from factorio_companion.contracts.models.technology import (
+    CapabilitySnapshot,
+)
+from factorio_companion.contracts.models.topology import (
+    PlanSketch,
+    ValidationIssue,
+)
+from factorio_companion.contracts.models.planning import (
+    FluidAllocation,
+    InputAllocation,
     MaterialFlow,
     PlanAction,
     PlanRevision,
-    PlanSketch,
-    RiskAssessment,
-    ValidationIssue,
     VerificationTarget,
 )
 from .foreman_tools import reject_geometry_payload

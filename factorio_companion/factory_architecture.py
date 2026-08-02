@@ -5,12 +5,16 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-from .copilot_models import (
-    ArchitectureQuote,
+from factorio_companion.contracts.models.enums import (
     FactoryArchitecture,
+)
+from factorio_companion.contracts.models.factory import (
+    ArchitectureQuote,
     ModuleInstance,
     ModulePort,
     ModuleTemplate,
+)
+from factorio_companion.contracts.models.topology import (
     TopologyBlock,
     TopologyFlow,
 )

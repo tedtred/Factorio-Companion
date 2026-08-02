@@ -15,17 +15,21 @@ from .compact_layout import (
     PackPort,
     PackedCandidate,
 )
-from .copilot_models import (
-    FluidAllocation,
+from factorio_companion.contracts.models.world import (
     FluidEndpoint,
-    GeometryTemplateInstance,
     GoalSpec,
-    InputAllocation,
     InputEndpoint,
+    RiskAssessment,
+)
+from factorio_companion.contracts.models.factory import (
+    GeometryTemplateInstance,
+)
+from factorio_companion.contracts.models.planning import (
+    FluidAllocation,
+    InputAllocation,
     MaterialFlow,
     PlanRevision,
     ProductionBlock,
-    RiskAssessment,
     VerificationSpec,
     VerificationTarget,
 )

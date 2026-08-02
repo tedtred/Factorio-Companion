@@ -6,14 +6,22 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
-from .copilot_models import (
-    Alert,
+from factorio_companion.contracts.models.world import (
+    Observation,
+)
+from factorio_companion.contracts.models.factory import (
     ArchitectureQuote,
     CatalogProfile,
-    Observation,
-    PlanRevision,
+)
+from factorio_companion.contracts.models.topology import (
     PlanSketch,
     StrategyCandidate,
+)
+from factorio_companion.contracts.models.planning import (
+    PlanRevision,
+)
+from factorio_companion.contracts.models.runtime import (
+    Alert,
 )
 from .domain.world import CatalogIdentity, CatalogSnapshot
 from .world_state import BootstrapState, SurveySector, WorldProfile

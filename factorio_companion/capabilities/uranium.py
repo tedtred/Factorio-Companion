@@ -11,14 +11,22 @@ from factorio_companion.capabilities.site_support import (
     select_pole_name,
 )
 from factorio_companion.contracts.errors import MissionStrategyRequired
-from factorio_companion.copilot_models import (
-    CapabilitySnapshot,
+from factorio_companion.contracts.models.world import (
     InputEndpoint,
+)
+from factorio_companion.contracts.models.technology import (
+    CapabilitySnapshot,
+)
+from factorio_companion.contracts.models.mission import (
     MissionStage,
     MissionState,
-    PlanRevision,
+)
+from factorio_companion.contracts.models.topology import (
     PlanSketch,
     StrategyCandidate,
+)
+from factorio_companion.contracts.models.planning import (
+    PlanRevision,
     VerificationSpec,
 )
 from factorio_companion.models import WorldSnapshot

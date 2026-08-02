@@ -3,7 +3,10 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable
 
-from factorio_companion.copilot_models import MaterialFlow, PlanAction
+from factorio_companion.contracts.models.planning import (
+    MaterialFlow,
+    PlanAction,
+)
 from factorio_companion.geometry.routing import (
     belt_direction_offset,
     direction_between,
