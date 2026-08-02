@@ -4,7 +4,14 @@ import re
 import unittest
 
 
-CONTROL = Path("mods/factorio-companion_1.0.0/control.lua").read_text(encoding="utf-8")
+MOD_ROOT = Path("mods/factorio-companion_1.0.0")
+CONTROL_ROOT = (MOD_ROOT / "control.lua").read_text(encoding="utf-8")
+CONTROL = CONTROL_ROOT + "\n" + "\n".join(
+    (MOD_ROOT / (module.replace(".", "/") + ".lua")).read_text(
+        encoding="utf-8"
+    )
+    for module in re.findall(r'require\("([^"]+)"\)', CONTROL_ROOT)
+)
 PRODUCTION_FIXTURE = Path(
     "mods/factorio-companion-test-helper_1.0.0/fixture.lua"
 ).read_text(encoding="utf-8")
@@ -178,14 +185,14 @@ class LuaStaticTests(unittest.TestCase):
             CONTROL,
         )
         supply_origin = CONTROL[
-            CONTROL.index("local function worker_supply_origin") :
-            CONTROL.index("local function worker_logistic_network")
+            CONTROL.index("function worker_supply_origin") :
+            CONTROL.index("function worker_logistic_network")
         ]
         self.assertIn(
             "WORKER_REACH_DISTANCE - WORKER_SUPPLY_ARRIVAL_DISTANCE - 0.5",
             supply_origin,
         )
-        self.assertIn("local WORKER_SUPPLY_ARRIVAL_DISTANCE = 2.5", CONTROL)
+        self.assertIn("WORKER_SUPPLY_ARRIVAL_DISTANCE = 2.5", CONTROL)
         self.assertIn("mission_api.finish_worker_movement", supply_trip)
         self.assertIn("source_positions[first].x + source_positions[second].x", CONTROL)
         self.assertIn(
@@ -199,15 +206,15 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn(
             "mission_api.worker_position_is_stable",
             CONTROL[
-                CONTROL.index("local function worker_supply_origin") :
-                CONTROL.index("local function worker_logistic_network")
+                CONTROL.index("function worker_supply_origin") :
+                CONTROL.index("function worker_logistic_network")
             ],
         )
 
     def test_worker_keeps_walking_while_a_physical_path_is_pending(self):
-        request_start = CONTROL.index("local function request_worker_path")
+        request_start = CONTROL.index("function request_worker_path")
         request_end = CONTROL.index(
-            "local function worker_retry_destination",
+            "function worker_retry_destination",
             request_start,
         )
         request_path = CONTROL[request_start:request_end]
@@ -262,7 +269,7 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("if #result >= 12 then", approaches)
 
     def test_distinct_worker_approaches_do_not_spend_the_repath_retry(self):
-        start = CONTROL.index("local function set_worker_destination")
+        start = CONTROL.index("function set_worker_destination")
         end = CONTROL.index(
             "mission_api.finish_worker_movement = function",
             start,
@@ -365,9 +372,9 @@ class LuaStaticTests(unittest.TestCase):
         )
 
     def test_worker_reaches_the_safe_tile_before_stopping_on_belts(self):
-        movement_start = CONTROL.index("local function tick_worker_movement")
+        movement_start = CONTROL.index("function tick_worker_movement")
         movement_end = CONTROL.index(
-            "local function handle_path_request_finished",
+            "function handle_path_request_finished",
             movement_start,
         )
         movement = CONTROL[movement_start:movement_end]
@@ -389,8 +396,8 @@ class LuaStaticTests(unittest.TestCase):
         )
         stable_position = CONTROL[stable_start:stable_end]
         self.assertIn("radius = 1", stable_position)
-        package_start = CONTROL.index("local function bridge_work_package_step")
-        package_end = CONTROL.index("local function bridge_secret", package_start)
+        package_start = CONTROL.index("function bridge_work_package_step")
+        package_end = CONTROL.index("function bridge_secret", package_start)
         package_step = CONTROL[package_start:package_end]
         self.assertGreaterEqual(
             package_step.count(
@@ -402,7 +409,7 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("record.stand_action_key == stand_key", package_step)
 
     def test_completed_package_worker_is_physically_redirected_from_builds(self):
-        start = CONTROL.index("local function worker_build_entity")
+        start = CONTROL.index("function worker_build_entity")
         end = CONTROL.index(
             "mission_api.worker_position_is_stable = function",
             start,
@@ -437,8 +444,8 @@ class LuaStaticTests(unittest.TestCase):
         stable_position = CONTROL[stable_start:stable_end]
         self.assertIn("if allow_belts == true then", stable_position)
 
-        package_start = CONTROL.index("local function bridge_work_package_step")
-        package_end = CONTROL.index("local function bridge_secret", package_start)
+        package_start = CONTROL.index("function bridge_work_package_step")
+        package_end = CONTROL.index("function bridge_secret", package_start)
         package_step = CONTROL[package_start:package_end]
         self.assertIn("local allow_belt_approach =", package_step)
         self.assertIn(
@@ -463,8 +470,8 @@ class LuaStaticTests(unittest.TestCase):
             "distance(fallback, build_position) >= stand_distance",
             standoff,
         )
-        package_start = CONTROL.index("local function bridge_work_package_step")
-        package_end = CONTROL.index("local function bridge_secret", package_start)
+        package_start = CONTROL.index("function bridge_work_package_step")
+        package_end = CONTROL.index("function bridge_secret", package_start)
         package_step = CONTROL[package_start:package_end]
         self.assertIn(
             "distance(worker.position, stand_position) > 0.5",
@@ -472,7 +479,7 @@ class LuaStaticTests(unittest.TestCase):
         )
 
     def test_plan_validation_ignores_movable_workers_but_not_obstructions(self):
-        start = CONTROL.index("local function can_place_entity_ghost")
+        start = CONTROL.index("function can_place_entity_ghost")
         end = CONTROL.index("clear_plan_preview = function", start)
         validation = CONTROL[start:end]
         self.assertIn(
@@ -678,7 +685,7 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn('if domain == "supply-stock" then', CONTROL)
 
     def test_schema_nine_campaigns_world_state_and_package_execution_are_present(self):
-        self.assertIn("local SCHEMA_VERSION = 9", CONTROL)
+        self.assertIn("SCHEMA_VERSION = 9", CONTROL)
         self.assertIn("state.catalog_profiles", CONTROL)
         self.assertIn("state.catalog_ledgers", CONTROL)
         self.assertIn("state.architecture_quotes", CONTROL)
@@ -709,9 +716,9 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("path_requested_tick = record.path_requested_tick", CONTROL)
         self.assertIn("last_progress_tick = record.last_progress_tick", CONTROL)
         self.assertIn('tostring(stage.kind or "") == "linked_mission"', CONTROL)
-        self.assertIn("local MAX_SITE_CONTEXT_ENTITIES = 30000", CONTROL)
-        self.assertIn("local MAX_PLAN_GHOSTS = 16384", CONTROL)
-        self.assertIn("local function validate_input_egress", CONTROL)
+        self.assertIn("MAX_SITE_CONTEXT_ENTITIES = 30000", CONTROL)
+        self.assertIn("MAX_PLAN_GHOSTS = 16384", CONTROL)
+        self.assertIn("function validate_input_egress", CONTROL)
         self.assertIn(
             '"input endpoint inserter egress is blocked"',
             CONTROL,
@@ -747,7 +754,7 @@ class LuaStaticTests(unittest.TestCase):
         )
         self.assertIn('if entity_name ~= "" then', CONTROL)
         self.assertIn(
-            "local MAX_SITE_CONTEXT_RESOURCE_SAMPLES_PER_NAME = 512",
+            "MAX_SITE_CONTEXT_RESOURCE_SAMPLES_PER_NAME = 512",
             CONTROL,
         )
         self.assertIn("blockers_truncated = blocker_total > #blockers", CONTROL)

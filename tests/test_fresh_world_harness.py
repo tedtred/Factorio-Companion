@@ -1,4 +1,5 @@
 import json
+import re
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -27,9 +28,15 @@ HELPER_CONTROL = (
     / "factorio-companion-test-helper_1.0.0"
     / "control.lua"
 ).read_text(encoding="utf-8")
-CONTROL = (
-    ROOT / "mods" / "factorio-companion_1.0.0" / "control.lua"
-).read_text(encoding="utf-8")
+PRODUCTION_MOD_ROOT = ROOT / "mods" / "factorio-companion_1.0.0"
+CONTROL_ROOT = (PRODUCTION_MOD_ROOT / "control.lua").read_text(encoding="utf-8")
+CONTROL = CONTROL_ROOT + "\n" + "\n".join(
+    (
+        PRODUCTION_MOD_ROOT
+        / (module.replace(".", "/") + ".lua")
+    ).read_text(encoding="utf-8")
+    for module in re.findall(r'require\("([^"]+)"\)', CONTROL_ROOT)
+)
 
 
 class FreshWorldHarnessTests(unittest.TestCase):
@@ -195,15 +202,13 @@ class FreshWorldHarnessTests(unittest.TestCase):
 
             refresh_resume_mods(scenario)
 
-            copied_control = (
-                scenario.mods
-                / "factorio-companion_1.0.0"
-                / "control.lua"
-            )
-            self.assertEqual(
-                copied_control.read_text(encoding="utf-8"),
-                CONTROL,
-            )
+            copied_mod = scenario.mods / "factorio-companion_1.0.0"
+            for source in sorted(PRODUCTION_MOD_ROOT.rglob("*.lua")):
+                copied = copied_mod / source.relative_to(PRODUCTION_MOD_ROOT)
+                self.assertEqual(
+                    copied.read_text(encoding="utf-8"),
+                    source.read_text(encoding="utf-8"),
+                )
             self.assertEqual(
                 checkpoint.read_bytes(),
                 b"authoritative-save",
