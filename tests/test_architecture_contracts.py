@@ -315,6 +315,8 @@ class ArchitectureContractTests(unittest.TestCase):
         self.assertIn("function mutations.dispatch", mutation_source)
         self.assertIn("prepare_campaign_area", mutation_source)
         self.assertIn("create_fluid_input", mutation_source)
+        self.assertIn("local function obstruct", mutation_source)
+        self.assertIn("local function mutate_worker_inventory", mutation_source)
 
     def test_synthetic_remote_adapter_is_helper_gated(self):
         lifecycle = (PRODUCTION_MOD / "fc" / "lifecycle.lua").read_text(

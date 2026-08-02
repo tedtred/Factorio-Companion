@@ -171,3 +171,11 @@ commits, restart and save reload recovery passed, accounting was exact, and no
 duplicates were created. The measured output was `90.0` concrete/min. This gate
 also bounds reusable surface-zone selection and fluid-port egress in shared
 domain services. Evidence is in `artifacts/headless-concrete/result.json`.
+
+The adverse execution suite passed with all fixture mutation confined to the
+test-helper mod. Overlapping plans queued without sharing reservations or
+workers; a post-approval obstruction blocked before material withdrawal; a
+full worker inventory left depot stock byte-for-byte unchanged; and cancelling
+after eight committed builds released assignments and reservations while
+retaining constructed entities. Evidence is in
+`artifacts/headless-extended/result.json`.

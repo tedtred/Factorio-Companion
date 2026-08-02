@@ -111,7 +111,25 @@ def test_post_approval_obstruction(
     obstruction = scenario.remote(
         TEST_INTERFACE,
         "mutate",
-        {"action": "obstruct", "task_id": task_id},
+        {
+            "action": "obstruct",
+            "task_id": task_id,
+            "surface": plan.goal.surface,
+            "force": plan.goal.force,
+            "candidates": [
+                {
+                    "action_id": action.id,
+                    "position": action.payload["position"],
+                    "item": action.payload.get(
+                        "item",
+                        action.payload.get("entity", ""),
+                    ),
+                    "entity": action.payload.get("entity", ""),
+                }
+                for action in plan.actions
+                if action.type == "build" and action.payload.get("position")
+            ][:64],
+        },
     )
     if not obstruction.get("ok"):
         raise AssertionError(f"could not insert fixture obstruction: {obstruction}")
@@ -156,9 +174,29 @@ def test_inventory_rollback_and_cancel(
     if not filled.get("ok"):
         raise AssertionError(f"could not fill package worker inventory: {filled}")
     package_id = plan.work_packages[0].id
-    waiting = bridge.work_package_step(task_id, package_id)
-    if waiting.get("status") != "working" or "inventory needs space" not in str(waiting.get("message")):
-        raise AssertionError(f"full worker did not remain resumable: {waiting}")
+    withdrawal_deadline = time.monotonic() + min(timeout, 30)
+    waiting = {}
+    while time.monotonic() < withdrawal_deadline:
+        waiting = bridge.work_package_step(task_id, package_id)
+        message = str(waiting.get("message", ""))
+        if (
+            waiting.get("status") == "working"
+            and "inventory needs space" in message
+        ):
+            break
+        if waiting.get("status") not in {"working", "pending"}:
+            raise AssertionError(
+                "full worker became non-resumable before withdrawal: "
+                f"{waiting.get('status')} {message}"
+            )
+        if depot_inventory(report(scenario, task_id)) != before:
+            raise AssertionError("depot changed while full worker returned")
+        time.sleep(0.015)
+    else:
+        raise TimeoutError(
+            "full worker did not reach a resumable withdrawal attempt: "
+            f"{waiting.get('message', '')}"
+        )
     after = depot_inventory(report(scenario, task_id))
     if after != before:
         raise AssertionError("full-inventory withdrawal changed the depot")
@@ -227,25 +265,40 @@ def main() -> int:
         ROOT / "artifacts" / "headless-extended",
         args.keep_container,
     )
+    stage = "startup"
     try:
+        stage = "prepare"
         scenario.prepare()
         scenario.start(scenario.create_save())
         bridge = scenario.bridge()
-        result = {
-            "overlap_queue": test_overlap_queue(scenario, bridge),
-            "post_approval_obstruction": test_post_approval_obstruction(scenario, bridge),
-            "inventory_and_cancel": test_inventory_rollback_and_cancel(
-                scenario,
-                bridge,
-                args.timeout,
-            ),
-        }
+        result = {}
+        stage = "overlap-queue"
+        result["overlap_queue"] = test_overlap_queue(scenario, bridge)
+        stage = "post-approval-obstruction"
+        result["post_approval_obstruction"] = test_post_approval_obstruction(
+            scenario,
+            bridge,
+        )
+        stage = "inventory-rollback-and-cancel"
+        result["inventory_and_cancel"] = test_inventory_rollback_and_cancel(
+            scenario,
+            bridge,
+            args.timeout,
+        )
         scenario.assert_clean_logs()
         result_path = scenario.artifact_dir / "result.json"
         result_path.write_text(json.dumps(result, indent=2, sort_keys=True), encoding="utf-8")
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     except Exception as exc:
+        scenario.capture_failure(
+            exc,
+            stage=stage,
+            command=(
+                "python scripts/run_headless_extended.py "
+                f"--timeout {args.timeout:g}"
+            ),
+        )
         print(f"extended headless scenarios failed: {exc}")
         return 1
     finally:

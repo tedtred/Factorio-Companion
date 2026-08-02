@@ -588,6 +588,111 @@ local function create_ready_silo(spec)
   }
 end
 
+local function obstruct(spec)
+  local surface = surface_for(spec.surface)
+  local force = force_for(spec.force)
+  local candidates = spec.candidates or {}
+  if type(candidates) ~= "table" or #candidates == 0 or
+    #candidates > MAX_POSITIONS then
+    return {ok = false, error = "obstruct requires 1 to 64 plan candidates"}
+  end
+  for _, candidate in ipairs(candidates) do
+    local target = position(candidate.position)
+    if target ~= nil and surface.can_place_entity({
+      name = "stone-wall",
+      position = target,
+      force = force
+    }) then
+      local entity = surface.create_entity({
+        name = "stone-wall",
+        position = target,
+        force = force,
+        raise_built = false
+      })
+      if entity ~= nil and entity.valid then
+        storage.test_obstructions = storage.test_obstructions or {}
+        table.insert(storage.test_obstructions, {
+          unit_number = entity.unit_number,
+          surface = entity.surface.name,
+          position = wire_position(entity.position)
+        })
+        return {
+          ok = true,
+          action_id = tostring(candidate.action_id or ""),
+          affected_item = tostring(candidate.item or candidate.entity or ""),
+          position = wire_position(entity.position)
+        }
+      end
+    end
+  end
+  return {ok = false, error = "no approved candidate accepted an obstruction"}
+end
+
+local function clear_obstructions()
+  local removed = 0
+  for _, record in ipairs(storage.test_obstructions or {}) do
+    local entity = game.get_entity_by_unit_number(
+      tonumber(record.unit_number)
+    )
+    if entity == nil or not entity.valid then
+      local surface = surface_for(record.surface)
+      entity = surface.find_entity("stone-wall", position(record.position))
+    end
+    if entity ~= nil and entity.valid and entity.name == "stone-wall" then
+      entity.destroy({raise_destroy = false})
+      removed = removed + 1
+    end
+  end
+  storage.test_obstructions = {}
+  return {ok = true, removed = removed}
+end
+
+local function mutate_worker_inventory(spec, call_companion)
+  local task_id = tostring(spec.task_id or "")
+  local report = call_companion("test_report", task_id)
+  if report == nil or report.ok ~= true then
+    return {ok = false, error = "fixture task report is unavailable"}
+  end
+  local record = nil
+  for _, candidate in pairs(report.workers or {}) do
+    if tostring(candidate.current_task or "") == task_id then
+      record = candidate
+      break
+    end
+  end
+  if record == nil then
+    return {ok = false, error = "task has no assigned package worker"}
+  end
+  local worker = game.get_entity_by_unit_number(tonumber(record.unit_number))
+  if worker == nil or not worker.valid or worker.type ~= "character" then
+    return {ok = false, error = "assigned package worker is unavailable"}
+  end
+  local inventory = worker.get_main_inventory()
+  if inventory == nil or not inventory.valid then
+    return {ok = false, error = "assigned package worker has no inventory"}
+  end
+  if tostring(spec.action or "") == "clear_worker" then
+    inventory.clear()
+    return {ok = true, worker_id = record.id, inventory = {}}
+  end
+  local wood = prototypes.item.wood
+  if wood == nil then
+    return {ok = false, error = "wood prototype is unavailable"}
+  end
+  local filled = 0
+  for index = 1, #inventory do
+    if inventory[index].set_stack({name = "wood", count = wood.stack_size}) then
+      filled = filled + 1
+    end
+  end
+  return {
+    ok = filled > 0,
+    error = filled > 0 and nil or "worker inventory could not be filled",
+    worker_id = record.id,
+    filled_slots = filled
+  }
+end
+
 local handlers = {
   prepare_campaign_area = prepare_campaign_area,
   set_water = set_water,
@@ -595,14 +700,18 @@ local handlers = {
   research_technologies = research_technologies,
   create_resources = create_resources,
   create_power_poles = create_power_poles,
-  create_ready_silo = create_ready_silo
+  create_ready_silo = create_ready_silo,
+  obstruct = obstruct,
+  clear_obstructions = clear_obstructions
 }
 
 local companion_handlers = {
   add_supply_items = add_supply_items,
   create_powered_depot = create_powered_depot,
   create_input = create_input,
-  create_fluid_input = create_fluid_input
+  create_fluid_input = create_fluid_input,
+  fill_worker = mutate_worker_inventory,
+  clear_worker = mutate_worker_inventory
 }
 
 function mutations.dispatch(spec, call_companion)
