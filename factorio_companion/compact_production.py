@@ -4728,7 +4728,7 @@ def _packing_tiles(ir: BlueprintIR) -> set[tuple[int, int]]:
     )
     if not external_output_margin:
         occupied.update(_output_service_tiles(ir))
-    occupied.update(_material_port_service_tiles(ir.ports))
+    occupied.update(_fluid_port_service_tiles(ir.ports))
     material_port_tiles = {
         _tile(port.position)
         for port in ir.ports

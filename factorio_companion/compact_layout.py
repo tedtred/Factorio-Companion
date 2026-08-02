@@ -771,20 +771,44 @@ def _evaluate_candidate(
             candidate.fingerprint,
             "candidate exceeds district bounds",
         )
-    occupied = {
-        (placement.x + tile_x, placement.y + tile_y)
+    occupied_by_block = {
+        placement.block_id: {
+            (placement.x + tile_x, placement.y + tile_y)
+            for tile_x, tile_y in block_by_id[
+                placement.block_id
+            ].shape(placement.rotation)
+        }
         for placement in values
-        for tile_x, tile_y in block_by_id[
-            placement.block_id
-        ].shape(placement.rotation)
     }
-    routable = {
-        (placement.x + tile_x, placement.y + tile_y)
+    routable_by_block = {
+        placement.block_id: {
+            (placement.x + tile_x, placement.y + tile_y)
+            for tile_x, tile_y in block_by_id[
+                placement.block_id
+            ].routing_shape(placement.rotation)
+        }
         for placement in values
-        for tile_x, tile_y in block_by_id[
-            placement.block_id
-        ].routing_shape(placement.rotation)
     }
+    for left in values:
+        for right in values:
+            if left.block_id >= right.block_id:
+                continue
+            if (
+                routable_by_block[left.block_id]
+                & occupied_by_block[right.block_id]
+                or routable_by_block[right.block_id]
+                & occupied_by_block[left.block_id]
+                or routable_by_block[left.block_id]
+                & routable_by_block[right.block_id]
+            ):
+                return _invalid_candidate(
+                    candidate,
+                    width,
+                    height,
+                    "candidate port clearances overlap block geometry",
+                )
+    occupied = set().union(*occupied_by_block.values())
+    routable = set().union(*routable_by_block.values())
     blocked = occupied - routable
     route_tiles = 0
     for flow in flows:
