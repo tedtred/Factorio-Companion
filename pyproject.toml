@@ -14,10 +14,35 @@ factorio-companion = "factorio_companion.service:main"
 
 [project.optional-dependencies]
 blueprint = ["factorio-draftsman==3.3.1"]
+dev = [
+    "mypy==1.17.1",
+    "ruff==0.12.7",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["factorio_companion*"]
 
 [tool.setuptools.package-data]
-factorio_companion = ["data/*.json", "data/blueprints/*.json"]
+factorio_companion = [
+    "data/*.json",
+    "data/blueprints/*.json",
+    "data/contracts/*.json",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = [
+    "factorio_companion/contracts",
+    "factorio_companion/domain",
+    "factorio_companion/application",
+    "factorio_companion/ports",
+]

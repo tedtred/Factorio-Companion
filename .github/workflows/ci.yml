@@ -8,6 +8,34 @@ on:
     - cron: "17 5 * * *"
 
 jobs:
+  architecture-quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install architecture development tools
+        run: pip install -e ".[dev]"
+      - name: Lint new architecture layers
+        run: >-
+          python -m ruff check
+          factorio_companion/contracts
+          factorio_companion/domain
+          factorio_companion/application
+          factorio_companion/ports
+          factorio_companion/adapters
+          factorio_companion/capabilities
+          factorio_companion/geometry
+          tests/test_architecture_contracts.py
+          tests/test_domain_actions.py
+          tests/test_domain_execution.py
+          tests/test_domain_mission.py
+      - name: Type-check new architecture layers
+        run: python -m mypy
+      - name: Enforce architecture contracts
+        run: python -m unittest tests.test_architecture_contracts -v
+
   unit:
     runs-on: ubuntu-latest
     steps:

@@ -1,0 +1,20 @@
+{
+  "large_modules": {
+    "factorio_companion/compact_production.py": "1.x planner awaiting Geometry context extraction",
+    "factorio_companion/copilot_models.py": "1.x transport models awaiting contract and domain split",
+    "factorio_companion/fresh_bootstrap.py": "1.x bootstrap capability awaiting extraction",
+    "factorio_companion/mission_engine.py": "1.x mission and capability monolith awaiting extraction",
+    "factorio_companion/procedural_planner.py": "1.x planning kernel awaiting extraction",
+    "factorio_companion/rail_planner.py": "1.x rail capability awaiting extraction"
+  },
+  "large_functions": {
+    "factorio_companion/compact_production.py": "1.x compact compiler decomposition debt",
+    "factorio_companion/fresh_bootstrap.py": "1.x bootstrap compiler decomposition debt",
+    "factorio_companion/generic_production.py": "1.x fluid attachment decomposition debt",
+    "factorio_companion/geometry_emitters.py": "1.x geometry emitter decomposition debt",
+    "factorio_companion/mission_engine.py": "1.x mission and capability monolith decomposition debt",
+    "factorio_companion/procedural_planner.py": "1.x planning kernel decomposition debt",
+    "factorio_companion/rail_planner.py": "1.x rail compiler decomposition debt",
+    "factorio_companion/service.py": "1.x dependency composition decomposition debt"
+  }
+}
