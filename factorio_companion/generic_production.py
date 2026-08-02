@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Iterable
 
 from .capability_coverage import generic_recipe_supported
-from .compact_production import (
+from .planning.compact import (
     COMPACT_MIXED_PLANNER_VERSION,
     CompactSolidProductionCompiler,
 )
@@ -29,6 +29,7 @@ from factorio_companion.contracts.models.planning import (
     MaterialFlow,
     PlanAction,
     PlanRevision,
+    VerificationSpec,
     VerificationTarget,
 )
 from .foreman_tools import reject_geometry_payload
@@ -583,30 +584,9 @@ class GenericProductionCompiler:
         goal: GoalSpec,
     ) -> PlanRevision:
         base = self._orient_fluid_machines(base, graph)
-        endpoints_by_fluid: dict[str, list[FluidEndpoint]] = defaultdict(list)
-        allocated_ids = {
-            allocation.endpoint_id
-            for allocation in allocations
-            if allocation.allocated_rate_per_minute > 0
-        }
-        for endpoint in endpoints:
-            if endpoint.id in allocated_ids:
-                endpoints_by_fluid[endpoint.fluid].append(endpoint)
-
         actions = list(base.actions)
-        machine_actions_by_recipe: dict[str, list[PlanAction]] = defaultdict(list)
-        for action in actions:
-            recipe = str(action.payload.get("recipe", ""))
-            if action.type == "build" and recipe:
-                machine_actions_by_recipe[recipe].append(action)
-        for values in machine_actions_by_recipe.values():
-            values.sort(
-                key=lambda action: (
-                    float(action.payload["position"]["y"]),
-                    float(action.payload["position"]["x"]),
-                    action.id,
-                )
-            )
+        endpoints_by_fluid = _allocated_fluid_endpoints(endpoints, allocations)
+        machine_actions_by_recipe = _machine_actions_by_recipe(actions)
 
         route_requests: list[FluidRouteRequest] = []
         route_source_ids: dict[str, str] = {}
@@ -804,22 +784,14 @@ class GenericProductionCompiler:
             )
             for block in base.production_blocks
         )
-        verification = base.verification
-        if verification is not None:
-            verification = replace(
-                verification,
-                contracts={
-                    **verification.contracts,
-                    "fluid_routes": [
-                        {
-                            "id": flow.id,
-                            "fluid": flow.item,
-                            "action_ids": list(flow.action_ids),
-                        }
-                        for flow in fluid_flows
-                    ],
-                },
-            )
+        verification = _with_fluid_route_contracts(
+            base.verification, fluid_flows
+        )
+        allocated_ids = {
+            allocation.endpoint_id
+            for allocation in allocations
+            if allocation.allocated_rate_per_minute > 0
+        }
         return replace(
             base,
             actions=tuple(actions),
@@ -1069,6 +1041,61 @@ class GenericProductionCompiler:
                 raise ValueError(
                     f"{recipe.name} has temperature mechanics"
                 )
+
+
+def _allocated_fluid_endpoints(
+    endpoints: tuple[FluidEndpoint, ...],
+    allocations: tuple[FluidAllocation, ...],
+) -> dict[str, list[FluidEndpoint]]:
+    allocated_ids = {
+        allocation.endpoint_id
+        for allocation in allocations
+        if allocation.allocated_rate_per_minute > 0
+    }
+    result: dict[str, list[FluidEndpoint]] = defaultdict(list)
+    for endpoint in endpoints:
+        if endpoint.id in allocated_ids:
+            result[endpoint.fluid].append(endpoint)
+    return result
+
+
+def _with_fluid_route_contracts(
+    verification: VerificationSpec | None,
+    fluid_flows: tuple[MaterialFlow, ...],
+) -> VerificationSpec | None:
+    if verification is None:
+        return None
+    return replace(
+        verification,
+        contracts={
+            **verification.contracts,
+            "fluid_routes": [
+                {
+                    "id": flow.id,
+                    "fluid": flow.item,
+                    "action_ids": list(flow.action_ids),
+                }
+                for flow in fluid_flows
+            ],
+        },
+    )
+
+
+def _machine_actions_by_recipe(
+    actions: list[PlanAction],
+) -> dict[str, list[PlanAction]]:
+    result: dict[str, list[PlanAction]] = defaultdict(list)
+    for action in actions:
+        recipe = str(action.payload.get("recipe", ""))
+        if action.type == "build" and recipe:
+            result[recipe].append(action)
+    for values in result.values():
+        values.sort(key=lambda action: (
+            float(action.payload["position"]["y"]),
+            float(action.payload["position"]["x"]),
+            action.id,
+        ))
+    return result
 
 
 def _port_clearance(

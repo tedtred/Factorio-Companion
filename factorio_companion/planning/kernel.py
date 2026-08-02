@@ -841,56 +841,11 @@ class ProceduralPlanner:
             recipe: str = "",
             depends_on: Iterable[str] = (),
         ) -> str:
-            position = Position(
-                math.floor(position.x) + 0.5, math.floor(position.y) + 0.5
+            return _append_red_science_action(
+                goal, actions, previews, required, occupied,
+                action_by_position, entity_by_position, entity, item,
+                position, direction, role, recipe, depends_on,
             )
-            key = position_tile(position)
-            if key in occupied:
-                if entity_by_position[key] != entity:
-                    raise ValueError(
-                        f"layout collision at {key[0]},{key[1]}: "
-                        f"{entity_by_position[key]} conflicts with {entity}"
-                    )
-                return action_by_position[key]
-            action_id = f"build-{len(actions)}-{entity}"
-            payload: dict[str, Any] = {
-                "entity": entity,
-                "item": item,
-                "position": position.to_dict(),
-                "direction": direction,
-                "owner_player": goal.player_index,
-            }
-            if recipe:
-                payload["recipe"] = recipe
-            actions.append(
-                PlanAction(
-                    id=action_id,
-                    type="build",
-                    description=f"Build {entity}"
-                    + (f" for {recipe}." if recipe else "."),
-                    payload=payload,
-                    preconditions=(
-                        "approved_revision",
-                        "reserved_area",
-                        "reserved_item",
-                    ),
-                    depends_on=tuple(depends_on),
-                    idempotency_key=f"{goal.id}:{action_id}",
-                )
-            )
-            previews.append(
-                {
-                    "name": entity,
-                    "position": position.to_dict(),
-                    "direction": direction,
-                    "role": role,
-                }
-            )
-            required[item] += 1
-            occupied.add(key)
-            action_by_position[key] = action_id
-            entity_by_position[key] = entity
-            return action_id
 
         node_by_recipe = {node.recipe.name: node for node in nodes}
         gear_node = node_by_recipe.get("iron-gear-wheel")
@@ -1688,6 +1643,66 @@ def select_anchor(goal: GoalSpec, snapshot: WorldSnapshot) -> Position:
         round((position.x + 16 + offset_x) / grid) * grid,
         round((position.y + offset_y) / grid) * grid,
     )
+
+
+def _append_red_science_action(
+    goal: GoalSpec,
+    actions: list[PlanAction],
+    previews: list[dict[str, Any]],
+    required: Counter[str],
+    occupied: set[tuple[int, int]],
+    action_by_position: dict[tuple[int, int], str],
+    entity_by_position: dict[tuple[int, int], str],
+    entity: str,
+    item: str,
+    position: Position,
+    direction: int,
+    role: str,
+    recipe: str = "",
+    depends_on: Iterable[str] = (),
+) -> str:
+    position = Position(
+        math.floor(position.x) + 0.5,
+        math.floor(position.y) + 0.5,
+    )
+    key = position_tile(position)
+    if key in occupied:
+        if entity_by_position[key] != entity:
+            raise ValueError(
+                f"layout collision at {key[0]},{key[1]}: "
+                f"{entity_by_position[key]} conflicts with {entity}"
+            )
+        return action_by_position[key]
+    action_id = f"build-{len(actions)}-{entity}"
+    payload: dict[str, Any] = {
+        "entity": entity,
+        "item": item,
+        "position": position.to_dict(),
+        "direction": direction,
+        "owner_player": goal.player_index,
+    }
+    if recipe:
+        payload["recipe"] = recipe
+    actions.append(PlanAction(
+        id=action_id,
+        type="build",
+        description=f"Build {entity}" + (f" for {recipe}." if recipe else "."),
+        payload=payload,
+        preconditions=("approved_revision", "reserved_area", "reserved_item"),
+        depends_on=tuple(depends_on),
+        idempotency_key=f"{goal.id}:{action_id}",
+    ))
+    previews.append({
+        "name": entity,
+        "position": position.to_dict(),
+        "direction": direction,
+        "role": role,
+    })
+    required[item] += 1
+    occupied.add(key)
+    action_by_position[key] = action_id
+    entity_by_position[key] = entity
+    return action_id
 
 
 def fallback_entity(target_item: str, surface: str) -> str:

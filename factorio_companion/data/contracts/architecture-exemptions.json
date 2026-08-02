@@ -2,8 +2,6 @@
   "large_modules": {
     "factorio_companion/capabilities/mining.py": "extracted mining transaction awaiting drill-field and collector service decomposition",
     "factorio_companion/capabilities/smelting.py": "extracted smelting transaction awaiting furnace-row and route service decomposition",
-    "factorio_companion/compact_production.py": "1.x planner awaiting Geometry context extraction",
-    "factorio_companion/copilot_models.py": "1.x transport models awaiting contract and domain split",
     "factorio_companion/fresh_bootstrap.py": "1.x bootstrap capability awaiting extraction",
     "factorio_companion/rail_planner.py": "1.x rail capability awaiting extraction"
   },
@@ -19,19 +17,11 @@
     "factorio_companion/capabilities/solid_assembly.py": "legacy output-contract registration transaction",
     "factorio_companion/capabilities/sulfuric_electronics.py": "behavior-preserving sulfuric-electronics compiler transaction",
     "factorio_companion/capabilities/water_assembly.py": "behavior-preserving water-fed compiler transaction",
-    "factorio_companion/compact_production.py": "1.x compact compiler decomposition debt",
     "factorio_companion/fresh_bootstrap.py": "1.x bootstrap compiler decomposition debt",
-    "factorio_companion/generic_production.py": "1.x fluid attachment decomposition debt",
-    "factorio_companion/geometry_emitters.py": "1.x geometry emitter decomposition debt",
-    "factorio_companion/geometry/fluid_routing.py": "behavior-preserving fluid router extraction; branch emission decomposition remains",
     "factorio_companion/geometry/routing.py": "bounded underground A-star state machine remains intentionally contiguous",
     "factorio_companion/adapters/mission_coordinator.py": "behavior-preserving mission coordination transactions",
     "factorio_companion/capabilities/rocket_campaign.py": "declarative rocket campaign stage catalog",
     "factorio_companion/mission_blueprint.py": "behavior-preserving legacy campaign stage catalog",
-    "factorio_companion/planning/kernel.py": "legacy red-science action emitter retained behind the planning facade",
-    "factorio_companion/planning/packages.py": "deterministic partition, ordering, manifest, and batching transaction",
-    "factorio_companion/planning/solid_layout.py": "behavior-preserving solid layout emitter extraction awaiting cell-service decomposition",
-    "factorio_companion/planning/solid_planning.py": "bounded candidate orchestration retained as one deterministic transaction",
     "factorio_companion/rail_planner.py": "1.x rail compiler decomposition debt",
     "factorio_companion/state_store.py": "1.x SQLite store awaiting context repository extraction"
   },

@@ -59,48 +59,12 @@ def connected_general_solid_plan(
         )
     planner._require_solid_entities(catalog, nodes)
 
-    compact_supported = all(
-        len(node.recipe.ingredients)
-        == sum(1 for ingredient in node.recipe.ingredients if ingredient.type == "item")
-        and 1 <= len(node.recipe.ingredients) <= 3
-        for node in nodes
+    compact = _compact_plan(
+        planner, goal, snapshot, catalog, anchor, revision, target_item,
+        target_rate, endpoints, allocations, nodes,
     )
-    if not goal.constraints.get("legacy_coordinate_planner") and compact_supported:
-        from factorio_companion.compact_production import (
-            CompactSolidProductionCompiler,
-        )
-
-        compiled_goal = GoalSpec(
-            **{
-                **goal.to_dict(),
-                "target_item": target_item,
-                "target_rate": target_rate,
-            }
-        )
-        estimated_power = sum(
-            node.machine_count * node.machine.energy_usage_kw for node in nodes
-        )
-        return CompactSolidProductionCompiler().compile(
-            compiled_goal,
-            snapshot,
-            catalog,
-            nodes,
-            endpoints,
-            allocations,
-            anchor,
-            revision,
-            verification_targets=planner._verification_targets(
-                target_item,
-                target_rate,
-                nodes,
-            ),
-            risk=planner._assess_risk(
-                compiled_goal,
-                [(node, anchor, 0) for node in nodes],
-                estimated_power,
-            ),
-            planner_workers=goal.constraints.get("planner_workers"),
-        )
+    if compact is not None:
+        return compact
 
     construction_bounds = goal.constraints.get("construction_bounds")
     site_blocker_values = tuple(goal.constraints.get("site_blockers") or ())
@@ -294,4 +258,59 @@ def connected_general_solid_plan(
         production_blocks=blocks,
         material_flows=flows,
         input_allocations=allocations,
+    )
+
+
+def _compact_plan(
+    planner: Any,
+    goal: GoalSpec,
+    snapshot: WorldSnapshot,
+    catalog: PrototypeCatalog,
+    anchor: Position,
+    revision: int,
+    target_item: str,
+    target_rate: float,
+    endpoints: tuple[InputEndpoint, ...],
+    allocations: tuple[InputAllocation, ...],
+    nodes: list[ProductionNode],
+) -> PlanRevision | None:
+    compact_supported = all(
+        len(node.recipe.ingredients)
+        == sum(
+            1 for ingredient in node.recipe.ingredients
+            if ingredient.type == "item"
+        )
+        and 1 <= len(node.recipe.ingredients) <= 3
+        for node in nodes
+    )
+    if goal.constraints.get("legacy_coordinate_planner") or not compact_supported:
+        return None
+    from factorio_companion.planning.compact import CompactSolidProductionCompiler
+
+    compiled_goal = GoalSpec(**{
+        **goal.to_dict(),
+        "target_item": target_item,
+        "target_rate": target_rate,
+    })
+    estimated_power = sum(
+        node.machine_count * node.machine.energy_usage_kw for node in nodes
+    )
+    return CompactSolidProductionCompiler().compile(
+        compiled_goal,
+        snapshot,
+        catalog,
+        nodes,
+        endpoints,
+        allocations,
+        anchor,
+        revision,
+        verification_targets=planner._verification_targets(
+            target_item, target_rate, nodes
+        ),
+        risk=planner._assess_risk(
+            compiled_goal,
+            [(node, anchor, 0) for node in nodes],
+            estimated_power,
+        ),
+        planner_workers=goal.constraints.get("planner_workers"),
     )

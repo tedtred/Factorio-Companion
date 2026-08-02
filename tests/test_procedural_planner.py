@@ -2780,8 +2780,8 @@ class ProceduralPlannerTests(unittest.TestCase):
             _validate_material_flows(actions, flows)
 
         with patch(
-            "factorio_companion.compact_production."
-            "_validate_material_flows",
+            "factorio_companion.planning.compact.candidate."
+            "validate_material_flows",
             side_effect=reject_first,
         ):
             plan = ProceduralPlanner(

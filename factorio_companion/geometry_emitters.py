@@ -245,6 +245,75 @@ def emit_machine_grid(
     row_capacity = max(1, int(machines_per_row))
     if count <= 0:
         raise GeometryTemplateError("machine grid requires a positive count")
+
+    instances, row_values = _emit_machine_grid_rows(
+        registry,
+        template_id,
+        grid_id,
+        catalog,
+        count=count,
+        row_capacity=row_capacity,
+        machine_spacing=machine_spacing,
+        row_spacing=row_spacing,
+        block_id=block_id,
+        recipe=recipe,
+        machine_name=machine_name,
+        substitutions=substitutions,
+        port_bindings=port_bindings,
+        inserter_counts=inserter_counts,
+        connect_output_rows=connect_output_rows,
+        capability_fingerprint=capability_fingerprint,
+    )
+    route_values, route_contracts, power_entities = (
+        _connect_machine_grid_rows(
+            grid_id,
+            row_values,
+            catalog,
+            block_id=block_id,
+            connect_output_rows=connect_output_rows,
+            capability_fingerprint=capability_fingerprint,
+        )
+    )
+    local = _assemble_machine_grid_ir(
+        grid_id,
+        template_id,
+        count,
+        row_values,
+        route_values,
+        power_entities,
+        connect_output_rows=connect_output_rows,
+        capability_fingerprint=capability_fingerprint,
+    )
+    local.validate(catalog).require()
+    return _transform_machine_grid(
+        local,
+        instances,
+        position,
+        rotation,
+        catalog,
+        route_contracts,
+    )
+
+
+def _emit_machine_grid_rows(
+    registry: GeometryTemplateRegistry,
+    template_id: str,
+    grid_id: str,
+    catalog: PrototypeCatalog,
+    *,
+    count: int,
+    row_capacity: int,
+    machine_spacing: int,
+    row_spacing: int,
+    block_id: str,
+    recipe: str,
+    machine_name: str,
+    substitutions: dict[str, str] | None,
+    port_bindings: dict[str, str] | None,
+    inserter_counts: dict[str, int] | None,
+    connect_output_rows: bool,
+    capability_fingerprint: str,
+) -> tuple[list[GeometryTemplateInstance], list[BlueprintIR]]:
     row_values: list[BlueprintIR] = []
     instances: list[GeometryTemplateInstance] = []
     remaining = count
@@ -320,6 +389,23 @@ def emit_machine_grid(
         row_values.append(row_ir)
         remaining -= row_count
         row_index += 1
+
+    return instances, row_values
+
+
+def _connect_machine_grid_rows(
+    grid_id: str,
+    row_values: list[BlueprintIR],
+    catalog: PrototypeCatalog,
+    *,
+    block_id: str,
+    connect_output_rows: bool,
+    capability_fingerprint: str,
+) -> tuple[
+    list[BlueprintIR],
+    list[dict[str, object]],
+    tuple[BlueprintEntity, ...],
+]:
 
     route_values: list[BlueprintIR] = []
     route_contracts: list[dict[str, object]] = []
@@ -516,6 +602,21 @@ def emit_machine_grid(
                 }
             )
 
+    return route_values, route_contracts, power_entities
+
+
+def _assemble_machine_grid_ir(
+    grid_id: str,
+    template_id: str,
+    count: int,
+    row_values: list[BlueprintIR],
+    route_values: list[BlueprintIR],
+    power_entities: tuple[BlueprintEntity, ...],
+    *,
+    connect_output_rows: bool,
+    capability_fingerprint: str,
+) -> BlueprintIR:
+
     entities = tuple(
         sorted(
             (
@@ -555,7 +656,21 @@ def emit_machine_grid(
         ports=tuple(sorted(ports, key=lambda value: value.id)),
         capability_fingerprint=capability_fingerprint,
     )
-    local.validate(catalog).require()
+    return local
+
+
+def _transform_machine_grid(
+    local: BlueprintIR,
+    instances: list[GeometryTemplateInstance],
+    position: Position,
+    rotation: int,
+    catalog: PrototypeCatalog,
+    route_contracts: list[dict[str, object]],
+) -> tuple[
+    tuple[GeometryTemplateInstance, ...],
+    BlueprintIR,
+    tuple[dict[str, object], ...],
+]:
     turns = int(rotation) % 4
     result = local.transformed(
         translation=position,
