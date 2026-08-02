@@ -113,3 +113,13 @@ underground pipe runs reduced the fluid package from `533` surface pipes and
 `314` supply batches in the diagnosed failure to `362` surface pipes, `44`
 pipe-to-ground entities, and `5` supply batches. Evidence is in
 `artifacts/headless-advanced-oil/result.json`.
+
+Sulfuric electronics was certified with `1,393` typed actions and two physical
+workers contributing `731` and `662` commits. The execution survived both
+service restart and save reload, retained exact material accounting and
+matching hashes, and created zero duplicates. It measured `14.99` batteries/min
+and `13.49` processing units/min. This gate also proved that fluid ports are
+resolved from the compiled machine rotation: the sulfur cell uses an east-facing
+chemical plant and its water and petroleum manifolds remained isolated and
+productive. Evidence is in
+`artifacts/headless-sulfuric-electronics/result.json`.

@@ -19,6 +19,12 @@ from factorio_companion.capabilities.site_support import (
     distance_squared as _distance_squared,
 )
 from factorio_companion.capabilities.site_support import (
+    mission_zone_boundary_tiles as _mission_zone_boundary_tiles,
+)
+from factorio_companion.capabilities.site_support import (
+    position_in_zone as _position_in_zone,
+)
+from factorio_companion.capabilities.site_support import (
     position_tile as _position_tile,
 )
 from factorio_companion.capabilities.site_support import (
@@ -144,11 +150,25 @@ class SulfuricElectronicsCapabilityPlanner:
             reasons.append(str(exc))
             return False, tuple(dict.fromkeys(reasons))
         context = self.snapshot.site_context or {}
-        if not context.get("power_poles"):
-            reasons.append("sulfuric electronics has no existing power anchor")
-        if not context.get("offshore_pump_placements"):
-            reasons.append("bounded survey has no offshore-pump placement")
-        wells = context.get("resource_samples_by_name", {}).get("crude-oil", [])
+        zone = self._approved_zone()
+        if not any(
+            _position_in_zone(Position.from_dict(value.get("position")), zone)
+            for value in context.get("power_poles", [])
+        ):
+            reasons.append("sulfuric electronics has no in-zone power anchor")
+        if not any(
+            _position_in_zone(Position.from_dict(value.get("position")), zone)
+            for value in context.get("offshore_pump_placements", [])
+        ):
+            reasons.append("bounded mission zone has no offshore-pump placement")
+        wells = [
+            value
+            for value in context.get("resource_samples_by_name", {}).get(
+                "crude-oil",
+                [],
+            )
+            if _position_in_zone(Position.from_dict(value.get("position")), zone)
+        ]
         if len(wells) < sizing["pumpjack_count"]:
             reasons.append(
                 f"bounded survey has {len(wells)} crude-oil wells; "
@@ -369,6 +389,7 @@ class SulfuricElectronicsCapabilityPlanner:
             sizing["item_inputs"],
         )
         context = self.snapshot.site_context or {}
+        zone = self._approved_zone()
         chest_name = select_chest_name(capabilities)
         pole_name = select_pole_name(capabilities)
         inserter_name = (
@@ -397,6 +418,7 @@ class SulfuricElectronicsCapabilityPlanner:
                 "crude-oil",
                 [],
             )
+            if _position_in_zone(Position.from_dict(value.get("position")), zone)
         ]
         resource_tiles = {_position_tile(value) for value in crude_points}
         leased_endpoints = [
@@ -586,6 +608,7 @@ class SulfuricElectronicsCapabilityPlanner:
                         position,
                         production_type="input",
                         prefer="north" if fluid == "petroleum-gas" else "south",
+                        direction=Direction.EAST,
                     )
                 )
 
@@ -879,7 +902,14 @@ class SulfuricElectronicsCapabilityPlanner:
 
         offshore_spec = self.catalog.entities["offshore-pump"]
         offshore_placement = min(
-            context.get("offshore_pump_placements", []),
+            (
+                value
+                for value in context.get("offshore_pump_placements", [])
+                if _position_in_zone(
+                    Position.from_dict(value.get("position")),
+                    zone,
+                )
+            ),
             key=lambda value: (
                 _distance_squared(
                     Position.from_dict(value.get("position")),
@@ -1135,6 +1165,7 @@ class SulfuricElectronicsCapabilityPlanner:
                         | occupied
                         | belt_tiles
                         | (water_tiles - water_escape)
+                        | _mission_zone_boundary_tiles(zone)
                     ),
                     underground_crossing_tiles=(
                         belt_tiles if "pipe-to-ground" in capabilities.entities else ()
@@ -1142,6 +1173,9 @@ class SulfuricElectronicsCapabilityPlanner:
                     owner_player=self.mission.spec.owner_player,
                     idempotency_prefix=(f"{self.mission.spec.id}:{self.stage.id}"),
                     fluid_priority=priority,
+                    compact_straight_runs=(
+                        "pipe-to-ground" in capabilities.entities
+                    ),
                 )
                 pipe_candidates.append(
                     (len(pipe_actions), priority, pipe_actions, route_ids)
@@ -1195,6 +1229,10 @@ class SulfuricElectronicsCapabilityPlanner:
             (
                 Position.from_dict(value.get("position"))
                 for value in context.get("power_poles", [])
+                if _position_in_zone(
+                    Position.from_dict(value.get("position")),
+                    zone,
+                )
             ),
             key=lambda value: (
                 min(_distance_squared(value, target) for target, _ in power_targets),
@@ -1211,6 +1249,22 @@ class SulfuricElectronicsCapabilityPlanner:
             belt_tiles,
             add_build,
         )
+
+        outside = [
+            action
+            for action in actions
+            if action.payload.get("position")
+            and not _position_in_zone(
+                Position.from_dict(action.payload["position"]),
+                zone,
+            )
+        ]
+        if outside:
+            position = Position.from_dict(outside[0].payload["position"])
+            raise MissionStrategyRequired(
+                "sulfuric-electronics geometry leaves the approved zone at "
+                f"{position.x:g},{position.y:g} ({outside[0].id})"
+            )
 
         packages = _make_work_packages(
             actions,
@@ -1295,3 +1349,11 @@ class SulfuricElectronicsCapabilityPlanner:
         )
         self._compiled[sketch.id] = plan
         return plan
+
+    def _approved_zone(self) -> dict[str, Any]:
+        for zone in self.mission.envelope.expansion_zones:
+            if str(zone.get("surface", "")) == "nauvis":
+                return dict(zone.get("area") or zone)
+        raise MissionStrategyRequired(
+            "sulfuric electronics requires an approved Nauvis expansion zone"
+        )
