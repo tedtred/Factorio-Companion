@@ -8,7 +8,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
-from .factory_skills import choose_skill
+from .domain.orders import choose_skill
 from .foreman_tools import (
     ForemanToolRegistry,
     ResponsesToolLoop,
@@ -281,7 +281,12 @@ class ReasonerDecision:
 
 
 class Reasoner(Protocol):
-    def decide(self, event: BridgeEvent, snapshot: WorldSnapshot, open_tasks: list) -> ReasonerDecision:
+    def decide(
+        self,
+        event: BridgeEvent,
+        snapshot: WorldSnapshot,
+        active_executions: list,
+    ) -> ReasonerDecision:
         ...
 
     def interpret_order(self, event: BridgeEvent, snapshot: WorldSnapshot) -> BuildIntent:
@@ -291,7 +296,12 @@ class Reasoner(Protocol):
 class RuleBasedReasoner:
     """Offline-safe reasoner used for development and tests."""
 
-    def decide(self, event: BridgeEvent, snapshot: WorldSnapshot, open_tasks: list | None = None) -> ReasonerDecision:
+    def decide(
+        self,
+        event: BridgeEvent,
+        snapshot: WorldSnapshot,
+        active_executions: list | None = None,
+    ) -> ReasonerDecision:
         text = str(event.payload.get("text", "")).strip()
         lowered = text.lower()
         if lowered in {"hello", "hi", "hey", "status"}:
@@ -383,7 +393,12 @@ class OpenAIReasoner:
         self.state_store = state_store
         self.max_tool_rounds = max_tool_rounds
 
-    def decide(self, event: BridgeEvent, snapshot: WorldSnapshot, open_tasks: list | None = None) -> ReasonerDecision:
+    def decide(
+        self,
+        event: BridgeEvent,
+        snapshot: WorldSnapshot,
+        active_executions: list | None = None,
+    ) -> ReasonerDecision:
         text = str(event.payload.get("text", ""))
         player_index = int(event.payload.get("player_index", 0))
         player = snapshot.player_for_event(event)
@@ -424,7 +439,10 @@ class OpenAIReasoner:
                         "player_index": player_index,
                         "force": force,
                         "surface": surface,
-                        "open_tasks": [_task_summary(task) for task in (open_tasks or [])],
+                        "active_executions": [
+                            _execution_summary(execution)
+                            for execution in (active_executions or [])
+                        ],
                         "memory": memories,
                         "recent_observations": observations,
                         "snapshot": _snapshot_summary(snapshot, player_index),
@@ -513,7 +531,12 @@ class UnconfiguredExternalReasoner:
     def __init__(self, provider_name: str):
         self.provider_name = provider_name
 
-    def decide(self, event: BridgeEvent, snapshot: WorldSnapshot, open_tasks: list | None = None) -> ReasonerDecision:
+    def decide(
+        self,
+        event: BridgeEvent,
+        snapshot: WorldSnapshot,
+        active_executions: list | None = None,
+    ) -> ReasonerDecision:
         raise RuntimeError(
             f"Reasoner provider '{self.provider_name}' is not configured. "
             "Use FC_REASONER=rule_based or FC_REASONER=openai with OPENAI_API_KEY."
@@ -528,12 +551,17 @@ class ResilientReasoner:
         self.primary = primary
         self.fallback = fallback or RuleBasedReasoner()
 
-    def decide(self, event: BridgeEvent, snapshot: WorldSnapshot, open_tasks: list | None = None) -> ReasonerDecision:
+    def decide(
+        self,
+        event: BridgeEvent,
+        snapshot: WorldSnapshot,
+        active_executions: list | None = None,
+    ) -> ReasonerDecision:
         try:
-            return self.primary.decide(event, snapshot, open_tasks or [])
+            return self.primary.decide(event, snapshot, active_executions or [])
         except Exception as exc:
             LOGGER.warning("Primary reasoner failed; using deterministic fallback: %s", exc)
-            return self.fallback.decide(event, snapshot, open_tasks or [])
+            return self.fallback.decide(event, snapshot, active_executions or [])
 
     def interpret_order(self, event: BridgeEvent, snapshot: WorldSnapshot) -> BuildIntent:
         try:
@@ -683,17 +711,17 @@ def _snapshot_summary(snapshot: WorldSnapshot, player_index: int) -> dict[str, A
         "power": snapshot.power,
         "machine_status": snapshot.machine_status,
         "workers": snapshot.workers,
-        "task_count": len(snapshot.tasks),
+        "execution_count": len(snapshot.executions),
     }
 
 
-def _task_summary(task: Any) -> dict[str, Any]:
-    if hasattr(task, "to_dict"):
-        data = task.to_dict()
-    elif isinstance(task, dict):
-        data = task
+def _execution_summary(execution: Any) -> dict[str, Any]:
+    if hasattr(execution, "to_dict"):
+        data = execution.to_dict()
+    elif isinstance(execution, dict):
+        data = execution
     else:
-        return {"value": str(task)}
+        return {"value": str(execution)}
     return {
         "id": data.get("id"),
         "title": data.get("title"),

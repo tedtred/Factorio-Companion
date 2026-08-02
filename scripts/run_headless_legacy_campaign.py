@@ -30,8 +30,12 @@ from factorio_companion.models import (
 )
 from factorio_companion.reasoners import ReasonerDecision
 from factorio_companion.state_store import CompanionStateStore
-from factorio_companion.tasks import StepType, TaskStatus
-from scripts.run_headless_60spm import (
+from factorio_companion.domain.execution import (
+    ExecutionPhase,
+    ExecutionState,
+    PackageStatus,
+)
+from factorio_companion.headless import (
     FIXTURES,
     PRODUCTION_MOD,
     TEST_HELPER_MOD,
@@ -303,30 +307,29 @@ def progress_key(
     mission_ids: tuple[str, ...],
     *,
     missions: list[MissionState] | None = None,
-    tasks: list[Any] | None = None,
+    executions: list[ExecutionState] | None = None,
 ) -> str:
     if missions is None:
         by_id = {mission.spec.id: mission for mission in bridge.missions()}
         missions = [by_id[mission_id] for mission_id in mission_ids]
-    if tasks is None:
-        tasks = bridge.tasks()
-    task_states = [
+    if executions is None:
+        executions = bridge.executions()
+    execution_states = [
         {
-            "id": task.id,
-            "status": task.status.value,
-            "step": task.current_step,
+            "id": execution.id,
+            "phase": execution.phase.value,
             "packages": [
                 {
-                    "id": package.get("id"),
-                    "status": package.get("status"),
-                    "batch": package.get("current_batch"),
-                    "action": package.get("current_action"),
+                    "id": package.id,
+                    "status": package.status.value,
+                    "batch": package.current_batch,
+                    "action": package.current_action,
                 }
-                for package in task.work_packages
+                for package in execution.packages
             ],
         }
-        for task in tasks
-        if task.mission_id in mission_ids
+        for execution in executions
+        if execution.mission_id in mission_ids
     ]
     return json.dumps(
         {
@@ -343,13 +346,16 @@ def progress_key(
                 }
                 for mission in missions
             ],
-            "tasks": task_states,
+            "executions": execution_states,
         },
         sort_keys=True,
     )
 
 
-def advance_campaign_task(bridge, task) -> int:
+def advance_campaign_execution(
+    bridge,
+    execution: ExecutionState,
+) -> int:
     latest_worker_progress_tick = 0
 
     def record_worker_progress(response: Any) -> None:
@@ -364,32 +370,23 @@ def advance_campaign_task(bridge, task) -> int:
             int(worker.get("last_progress_tick", 0) or 0),
         )
 
-    step = task.next_step()
-    if step is None:
-        return latest_worker_progress_tick
-    if step.type == StepType.EXECUTE_PACKAGES:
-        for package in task.work_packages:
-            if str(package.get("status", "pending")) != "complete":
-                previous_completed = int(
-                    package.get(
-                        "completed_action_count",
-                        package.get("current_action", 0),
-                    )
-                    or 0
-                )
+    if execution.phase == ExecutionPhase.EXECUTE_PACKAGES:
+        for package in execution.packages:
+            if package.status != PackageStatus.COMPLETE:
+                previous_completed = len(package.completed_action_ids)
                 for _ in range(WORK_PACKAGE_BURST):
                     response = bridge.work_package_step(
-                        task.id,
-                        str(package["id"]),
+                        execution.id,
+                        package.id,
                         compact=True,
                         max_actions=16,
                     )
                     record_worker_progress(response)
-                    canonical_task = response.get("task", {})
-                    if str(canonical_task.get("status", "")) == "blocked":
+                    canonical_execution = response.get("execution", {})
+                    if str(canonical_execution.get("phase", "")) == "blocked":
                         raise RuntimeError(
-                            f"task {task.id} blocked: "
-                            f"{canonical_task.get('blocker') or canonical_task.get('progress_note')}"
+                            f"execution {execution.id} blocked: "
+                            f"{canonical_execution.get('blocker') or canonical_execution.get('progress_note')}"
                         )
                     canonical_package = response.get("package") or {}
                     if str(canonical_package.get("status", "")) == "complete":
@@ -405,64 +402,45 @@ def advance_campaign_task(bridge, task) -> int:
                         break
                     previous_completed = completed
         return latest_worker_progress_tick
-    record_worker_progress(bridge.worker_step(task.id, step))
+    if not execution.packages:
+        raise RuntimeError(f"execution {execution.id} has no work package")
+    record_worker_progress(
+        bridge.work_package_step(execution.id, execution.packages[0].id)
+    )
     return latest_worker_progress_tick
 
 
-def task_progress_label(tasks: list[Any], mission_ids: tuple[str, ...]) -> str:
+def execution_progress_label(
+    executions: list[ExecutionState],
+    mission_ids: tuple[str, ...],
+) -> str:
     labels: list[str] = []
-    for task in tasks:
-        if task.mission_id not in mission_ids or task.status not in {
-            TaskStatus.ACTIVE,
-            TaskStatus.WORKING,
-        }:
+    for execution in executions:
+        if execution.mission_id not in mission_ids or execution.terminal:
             continue
         package_labels: list[str] = []
-        for package in task.work_packages:
-            completed = int(
-                package.get(
-                    "completed_action_count",
-                    sum(
-                        len(batch)
-                        for batch in (
-                            package.get("supply_batches") or []
-                        )[
-                            : int(package.get("current_batch", 0) or 0)
-                        ]
-                    )
-                    + int(package.get("current_action", 0) or 0),
-                )
-            )
-            total = int(
-                package.get(
-                    "action_count",
-                    len(package.get("action_ids") or []),
-                )
-            )
+        for package in execution.packages:
+            completed = len(package.completed_action_ids)
+            total = len(package.action_ids)
             package_labels.append(f"{completed}/{total}")
         packages = "+".join(package_labels)
         labels.append(
-            f"{task.mission_stage_id or task.id}:{packages or task.current_step}"
+            f"{execution.mission_stage_id or execution.id}:"
+            f"{packages or execution.phase.value}"
         )
     return ",".join(labels) or "idle"
 
 
 def committed_package_actions(
-    tasks: list[Any],
+    executions: list[ExecutionState],
     mission_ids: tuple[str, ...],
 ) -> int:
     committed = 0
-    for task in tasks:
-        if task.mission_id not in mission_ids:
+    for execution in executions:
+        if execution.mission_id not in mission_ids:
             continue
-        for package in task.work_packages:
-            if "completed_action_count" in package:
-                committed += int(package["completed_action_count"] or 0)
-                continue
-            batches = package.get("supply_batches") or []
-            current_batch = int(package.get("current_batch", 0) or 0)
-            committed += sum(len(batch) for batch in batches[:current_batch])
-            committed += int(package.get("current_action", 0) or 0)
+        for package in execution.packages:
+            committed += len(package.completed_action_ids)
     return committed
 
 
@@ -486,12 +464,12 @@ def drive_campaign(
     initial_missions = [
         initial_missions_by_id[mission_id] for mission_id in mission_ids
     ]
-    initial_tasks = bridge.tasks(runtime_summary=True)
+    initial_executions = bridge.executions()
     last_progress = progress_key(
         bridge,
         mission_ids,
         missions=initial_missions,
-        tasks=initial_tasks,
+        executions=initial_executions,
     )
     last_progress_at = time.monotonic()
     last_worker_progress_tick = 0
@@ -603,15 +581,11 @@ def drive_campaign(
                         f"Applied helper-gated stale-science recovery to {repair_key}.",
                         flush=True,
                     )
-        current_tasks = bridge.tasks(runtime_summary=True)
+        current_executions = bridge.executions()
         busy_missions = {
-            task.mission_id
-            for task in current_tasks
-            if task.status
-            in {
-                TaskStatus.ACTIVE,
-                TaskStatus.WORKING,
-            }
+            execution.mission_id
+            for execution in current_executions
+            if not execution.terminal
         }
         strategy_advanced = False
         for mission_id in active_ids:
@@ -634,28 +608,26 @@ def drive_campaign(
                     f"{advanced.blocker}"
                 )
         if strategy_advanced:
-            current_tasks = bridge.tasks(runtime_summary=True)
+            current_executions = bridge.executions()
 
         worker_progress_tick = 0
         committed_actions = committed_package_actions(
-            current_tasks,
+            current_executions,
             tuple(active_ids),
         )
-        for task in current_tasks:
-            if task.mission_id not in active_ids:
+        for execution in current_executions:
+            if execution.mission_id not in active_ids:
                 continue
-            if task.status == TaskStatus.BLOCKED:
+            if execution.phase == ExecutionPhase.BLOCKED:
                 raise RuntimeError(
-                    f"task {task.id} blocked: {task.blocker or task.progress_note}"
+                    f"execution {execution.id} blocked: "
+                    f"{execution.blocker or execution.progress_note}"
                 )
-            if task.status not in {
-                TaskStatus.ACTIVE,
-                TaskStatus.WORKING,
-            }:
+            if execution.terminal:
                 continue
             worker_progress_tick = max(
                 worker_progress_tick,
-                advance_campaign_task(bridge, task),
+                advance_campaign_execution(bridge, execution),
             )
 
         now = time.monotonic()
@@ -679,7 +651,7 @@ def drive_campaign(
             bridge,
             mission_ids,
             missions=missions,
-            tasks=current_tasks,
+            executions=current_executions,
         )
         if current_progress != last_progress:
             last_progress = current_progress
@@ -694,8 +666,8 @@ def drive_campaign(
                 {},
             )
             current = first_campaign_status(status)
-            task_label = task_progress_label(
-                current_tasks,
+            execution_label = execution_progress_label(
+                current_executions,
                 mission_ids,
             )
             path_label = (
@@ -717,15 +689,16 @@ def drive_campaign(
                     f"{current.get('catalog_total', 0)} "
                     f"workers={len(status.get('workers', []))} "
                     f"trains={len(status.get('trains', []))} "
-                    f"tasks={task_label} paths={path_label}"
+                    f"executions={execution_label} paths={path_label}"
                 ),
                 flush=True,
             )
             last_report_at = now
         if not service_restarted and any(
-            task.current_step > 1
-            for task in current_tasks
-            if task.mission_id == civilian_id
+            sum(len(package.completed_action_ids) for package in execution.packages)
+            > 1
+            for execution in current_executions
+            if execution.mission_id == civilian_id
         ):
             bridge.close()
             bridge = scenario.bridge()
@@ -793,13 +766,13 @@ def validate_completion(
     if status.final_launch_tick <= 0:
         failures.append("catalog ledger has no final proof launch")
     worker_ids: set[str] = set()
-    for task in bridge.tasks():
-        if task.mission_id not in {civilian_id, military_id}:
+    for execution in bridge.executions():
+        if execution.mission_id not in {civilian_id, military_id}:
             continue
-        for package in task.work_packages:
-            worker = str(package.get("assigned_worker", ""))
-            if worker:
-                worker_ids.add(worker)
+        for package in execution.packages:
+            worker_ids.update(package.worker_history)
+            if package.assigned_worker:
+                worker_ids.add(package.assigned_worker)
     if len(worker_ids) < 2:
         failures.append("both physical workers did not contribute")
     if failures:
@@ -1255,12 +1228,12 @@ def main() -> int:
         if args.repair_rail_wait_conditions:
             if not args.resume:
                 raise RuntimeError("--repair-rail-wait-conditions requires --resume")
-            rail_tasks = [
-                task
-                for task in bridge.tasks()
-                if task.mission_stage_id == "stage-067-remote-resource-rail"
+            rail_executions = [
+                execution
+                for execution in bridge.executions()
+                if execution.mission_stage_id == "stage-067-remote-resource-rail"
             ]
-            if len(rail_tasks) != 1:
+            if len(rail_executions) != 1:
                 raise RuntimeError(
                     "diagnostic rail repair requires exactly one rail task"
                 )
@@ -1268,12 +1241,12 @@ def main() -> int:
                 scenario,
                 {
                     "action": "repair_rail_wait_conditions",
-                    "task_id": rail_tasks[0].id,
+                    "task_id": rail_executions[0].id,
                 },
             )
             print(
                 "Applied helper-gated rail wait-condition repair to "
-                f"{rail_tasks[0].id}.",
+                f"{rail_executions[0].id}.",
                 flush=True,
             )
         if args.repair_stale_science and not args.resume:
@@ -1281,12 +1254,12 @@ def main() -> int:
         if args.repair_stale_power:
             if not args.resume:
                 raise RuntimeError("--repair-stale-power requires --resume")
-            power_tasks = [
-                task
-                for task in bridge.tasks()
-                if "no usable power" in (task.blocker or "")
+            power_executions = [
+                execution
+                for execution in bridge.executions()
+                if "no usable power" in (execution.blocker or "")
             ]
-            if len(power_tasks) != 1:
+            if len(power_executions) != 1:
                 raise RuntimeError(
                     "diagnostic power repair requires exactly one blocked power task"
                 )
@@ -1294,23 +1267,23 @@ def main() -> int:
                 scenario,
                 {
                     "action": "repair_stale_power_networks",
-                    "task_id": power_tasks[0].id,
+                    "task_id": power_executions[0].id,
                 },
             )
             print(
                 "Applied helper-gated stale power-network repair to "
-                f"{power_tasks[0].id}.",
+                f"{power_executions[0].id}.",
                 flush=True,
             )
         if args.repair_stale_output:
             if not args.resume:
                 raise RuntimeError("--repair-stale-output requires --resume")
-            output_tasks = [
-                task
-                for task in bridge.tasks()
-                if "output blocked" in (task.blocker or "")
+            output_executions = [
+                execution
+                for execution in bridge.executions()
+                if "output blocked" in (execution.blocker or "")
             ]
-            if len(output_tasks) != 1:
+            if len(output_executions) != 1:
                 raise RuntimeError(
                     "diagnostic output repair requires exactly one blocked "
                     "output task"
@@ -1319,12 +1292,12 @@ def main() -> int:
                 scenario,
                 {
                     "action": "repair_stale_output_buffers",
-                    "task_id": output_tasks[0].id,
+                    "task_id": output_executions[0].id,
                 },
             )
             print(
                 "Applied helper-gated stale output-buffer recovery to "
-                f"{output_tasks[0].id}.",
+                f"{output_executions[0].id}.",
                 flush=True,
             )
         if args.repair_inactive_flow_filters:
@@ -1332,12 +1305,12 @@ def main() -> int:
                 raise RuntimeError(
                     "--repair-inactive-flow-filters requires --resume"
                 )
-            flow_tasks = [
-                task
-                for task in bridge.tasks()
-                if (task.blocker or "").startswith("verification deadline:")
+            flow_executions = [
+                execution
+                for execution in bridge.executions()
+                if (execution.blocker or "").startswith("verification deadline:")
             ]
-            if len(flow_tasks) != 1:
+            if len(flow_executions) != 1:
                 raise RuntimeError(
                     "diagnostic flow-filter repair requires exactly one "
                     "deadline-blocked task"
@@ -1346,12 +1319,12 @@ def main() -> int:
                 scenario,
                 {
                     "action": "repair_inactive_flow_filters",
-                    "task_id": flow_tasks[0].id,
+                    "task_id": flow_executions[0].id,
                 },
             )
             print(
                 "Applied helper-gated material-flow filter recovery to "
-                f"{flow_tasks[0].id}.",
+                f"{flow_executions[0].id}.",
                 flush=True,
             )
         if args.retry_stale_verification:
@@ -1359,12 +1332,12 @@ def main() -> int:
                 raise RuntimeError(
                     "--retry-stale-verification requires --resume"
                 )
-            verification_tasks = [
-                task
-                for task in bridge.tasks()
-                if (task.blocker or "").startswith("verification deadline:")
+            verification_executions = [
+                execution
+                for execution in bridge.executions()
+                if (execution.blocker or "").startswith("verification deadline:")
             ]
-            if len(verification_tasks) != 1:
+            if len(verification_executions) != 1:
                 raise RuntimeError(
                     "diagnostic verification retry requires exactly one "
                     "deadline-blocked task"
@@ -1373,12 +1346,12 @@ def main() -> int:
                 scenario,
                 {
                     "action": "retry_stale_verification_window",
-                    "task_id": verification_tasks[0].id,
+                    "task_id": verification_executions[0].id,
                 },
             )
             print(
                 "Applied helper-gated verification-window retry to "
-                f"{verification_tasks[0].id}.",
+                f"{verification_executions[0].id}.",
                 flush=True,
             )
         if args.repair_stale_batch_supplies:
@@ -1397,21 +1370,23 @@ def main() -> int:
         if args.rollback_capacity_stage:
             if not args.resume:
                 raise RuntimeError("--rollback-capacity-stage requires --resume")
-            capacity_tasks = [
-                task
-                for task in bridge.tasks()
+            capacity_executions = [
+                execution
+                for execution in bridge.executions()
                 if (
-                    task.mission_stage_id == "stage-052-capacity-mining"
-                    and task.status
+                    execution.mission_stage_id == "stage-052-capacity-mining"
+                    and execution.phase
                     in (
-                        TaskStatus.ACTIVE,
-                        TaskStatus.WORKING,
-                        TaskStatus.BLOCKED,
-                        TaskStatus.COMPLETE,
+                        ExecutionPhase.INSPECT,
+                        ExecutionPhase.RESERVE,
+                        ExecutionPhase.EXECUTE_PACKAGES,
+                        ExecutionPhase.VERIFY,
+                        ExecutionPhase.BLOCKED,
+                        ExecutionPhase.COMPLETE,
                     )
                 )
             ]
-            if len(capacity_tasks) != 1:
+            if len(capacity_executions) != 1:
                 raise RuntimeError(
                     "capacity-stage rollback requires exactly one active, "
                     "working, or blocked stage-052 task"
@@ -1420,14 +1395,14 @@ def main() -> int:
                 scenario,
                 {
                     "action": "rollback_started_fixture_stage",
-                    "task_id": capacity_tasks[0].id,
+                    "task_id": capacity_executions[0].id,
                     "stage_id": "stage-052-capacity-mining",
                     "allow_completed": True,
                 },
             )
             print(
                 "Rolled back and refunded the partially executed diagnostic "
-                f"capacity-mining task {capacity_tasks[0].id}.",
+                f"capacity-mining execution {capacity_executions[0].id}.",
                 flush=True,
             )
         if args.rollback_science_lab_stage:
@@ -1435,26 +1410,26 @@ def main() -> int:
                 raise RuntimeError(
                     "--rollback-science-lab-stage requires --resume"
                 )
-            lab_tasks = [
-                task
-                for task in bridge.tasks()
+            lab_executions = [
+                execution
+                for execution in bridge.executions()
                 if (
-                    task.mission_stage_id
+                    execution.mission_stage_id
                     == "stage-065-logistic-science-pack-labs"
-                    and task.status == TaskStatus.COMPLETE
+                    and execution.phase == ExecutionPhase.COMPLETE
                 )
             ]
-            if len(lab_tasks) != 1:
+            if len(lab_executions) != 1:
                 raise RuntimeError(
                     "science-lab rollback requires exactly one completed "
                     "stage-065 task"
                 )
-            lab_task = lab_tasks[0]
+            lab_execution = lab_executions[0]
             rewind = mutate(
                 scenario,
                 {
                     "action": "rewind_unproductive_fixture_research",
-                    "task_id": lab_task.id,
+                    "task_id": lab_execution.id,
                     "research_stage_id": "stage-066-research-railway",
                 },
             )
@@ -1462,7 +1437,7 @@ def main() -> int:
                 scenario,
                 {
                     "action": "rollback_started_fixture_stage",
-                    "task_id": lab_task.id,
+                    "task_id": lab_execution.id,
                     "stage_id": "stage-065-logistic-science-pack-labs",
                     "allow_completed": True,
                 },
@@ -1473,7 +1448,7 @@ def main() -> int:
             }
             print(
                 "Rewound zero-progress railway research and rolled back "
-                f"diagnostic science-lab task {lab_task.id}.",
+                f"diagnostic science-lab execution {lab_execution.id}.",
                 flush=True,
             )
         if args.repair_stale_research_cache:
@@ -1589,20 +1564,22 @@ def main() -> int:
         if args.rollback_rail_stage:
             if not args.resume:
                 raise RuntimeError("--rollback-rail-stage requires --resume")
-            rail_tasks = [
-                task
-                for task in bridge.tasks()
+            rail_executions = [
+                execution
+                for execution in bridge.executions()
                 if (
-                    task.mission_stage_id == "stage-067-remote-resource-rail"
-                    and task.status
+                    execution.mission_stage_id == "stage-067-remote-resource-rail"
+                    and execution.phase
                     in (
-                        TaskStatus.ACTIVE,
-                        TaskStatus.WORKING,
-                        TaskStatus.BLOCKED,
+                        ExecutionPhase.INSPECT,
+                        ExecutionPhase.RESERVE,
+                        ExecutionPhase.EXECUTE_PACKAGES,
+                        ExecutionPhase.VERIFY,
+                        ExecutionPhase.BLOCKED,
                     )
                 )
             ]
-            if len(rail_tasks) != 1:
+            if len(rail_executions) != 1:
                 raise RuntimeError(
                     "rail-stage rollback requires exactly one active, "
                     "working, or blocked stage-067 task"
@@ -1611,13 +1588,13 @@ def main() -> int:
                 scenario,
                 {
                     "action": "rollback_started_fixture_stage",
-                    "task_id": rail_tasks[0].id,
+                    "task_id": rail_executions[0].id,
                     "stage_id": "stage-067-remote-resource-rail",
                 },
             )
             print(
                 "Rolled back and refunded the partial diagnostic rail task "
-                f"{rail_tasks[0].id}.",
+                f"{rail_executions[0].id}.",
                 flush=True,
             )
         if args.repair_orphan_rail_rollback:
@@ -1675,25 +1652,25 @@ def main() -> int:
                 raise RuntimeError(
                     "--repair-capacity-bootstrap requires --resume"
                 )
-            capacity_tasks = [
-                task
-                for task in bridge.tasks()
+            capacity_executions = [
+                execution
+                for execution in bridge.executions()
                 if (
-                    task.mission_stage_id == "stage-052-capacity-mining"
-                    and task.status == TaskStatus.BLOCKED
+                    execution.mission_stage_id == "stage-052-capacity-mining"
+                    and execution.phase == ExecutionPhase.BLOCKED
                 )
             ]
-            if len(capacity_tasks) > 1:
+            if len(capacity_executions) > 1:
                 raise RuntimeError(
                     "capacity-bootstrap repair found more than one blocked "
                     "stage-052 task"
                 )
-            if capacity_tasks:
+            if capacity_executions:
                 reset = mutate(
                     scenario,
                     {
                         "action": "reset_unstarted_blocked_stage",
-                        "task_id": capacity_tasks[0].id,
+                        "task_id": capacity_executions[0].id,
                     },
                 )
             else:
@@ -1800,16 +1777,16 @@ def main() -> int:
                 raise RuntimeError(
                     "--repair-stale-worker-path requires --resume"
                 )
-            path_tasks = [
-                task
-                for task in bridge.tasks()
+            path_executions = [
+                execution
+                for execution in bridge.executions()
                 if (
-                    "could not path" in (task.blocker or "")
-                    or "path request" in (task.blocker or "")
-                    or "remained stuck" in (task.blocker or "")
+                    "could not path" in (execution.blocker or "")
+                    or "path request" in (execution.blocker or "")
+                    or "remained stuck" in (execution.blocker or "")
                 )
             ]
-            if len(path_tasks) != 1:
+            if len(path_executions) != 1:
                 raise RuntimeError(
                     "diagnostic path repair requires exactly one blocked "
                     "worker-path task"
@@ -1818,12 +1795,12 @@ def main() -> int:
                 scenario,
                 {
                     "action": "repair_stale_worker_path",
-                    "task_id": path_tasks[0].id,
+                    "task_id": path_executions[0].id,
                 },
             )
             print(
                 "Applied helper-gated stale worker-path retry to "
-                f"{path_tasks[0].id}.",
+                f"{path_executions[0].id}.",
                 flush=True,
             )
         if args.repair_sealed_worker_access:
@@ -1831,15 +1808,15 @@ def main() -> int:
                 raise RuntimeError(
                     "--repair-sealed-worker-access requires --resume"
                 )
-            sealed_tasks = [
-                task
-                for task in bridge.tasks()
+            sealed_executions = [
+                execution
+                for execution in bridge.executions()
                 if (
-                    "could not path" in (task.blocker or "")
-                    or "no physical approach" in (task.blocker or "")
+                    "could not path" in (execution.blocker or "")
+                    or "no physical approach" in (execution.blocker or "")
                 )
             ]
-            if len(sealed_tasks) != 1:
+            if len(sealed_executions) != 1:
                 raise RuntimeError(
                     "diagnostic sealed-access repair requires exactly one "
                     "blocked worker-path task"
@@ -1853,13 +1830,13 @@ def main() -> int:
                     scenario,
                     {
                         "action": "repair_sealed_worker_access",
-                        "task_id": sealed_tasks[0].id,
+                        "task_id": sealed_executions[0].id,
                     },
                 )
             )
             print(
                 "Applied helper-gated sealed worker-access relocation to "
-                f"{sealed_tasks[0].id}.",
+                f"{sealed_executions[0].id}.",
                 flush=True,
             )
         if args.repair_sealed_input_endpoints:
@@ -1925,12 +1902,13 @@ def main() -> int:
                 raise RuntimeError(
                     "--repair-stale-intermediate-flow requires --resume"
                 )
-            intermediate_tasks = [
-                task
-                for task in bridge.tasks()
-                if "first deficient electronic-circuit" in (task.blocker or "")
+            intermediate_executions = [
+                execution
+                for execution in bridge.executions()
+                if "first deficient electronic-circuit"
+                in (execution.blocker or "")
             ]
-            if len(intermediate_tasks) != 1:
+            if len(intermediate_executions) != 1:
                 raise RuntimeError(
                     "diagnostic intermediate-flow repair requires exactly "
                     "one blocked electronic-circuit task"
@@ -1939,7 +1917,7 @@ def main() -> int:
                 scenario,
                 {
                     "action": "repair_stale_intermediate_flow",
-                    "task_id": intermediate_tasks[0].id,
+                    "task_id": intermediate_executions[0].id,
                     "item": "copper-cable",
                     "source_recipe": "copper-cable",
                     "target_recipe": "electronic-circuit",
@@ -1947,7 +1925,7 @@ def main() -> int:
             )
             print(
                 "Applied helper-gated stale intermediate-flow recovery to "
-                f"{intermediate_tasks[0].id}.",
+                f"{intermediate_executions[0].id}.",
                 flush=True,
             )
         if args.resume:

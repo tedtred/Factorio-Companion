@@ -11,6 +11,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from factorio_companion.bridge import BridgeError, FactorioBridge
+from factorio_companion.contracts import execution_id_for_plan
+from factorio_companion.headless import drive_execution
 from factorio_companion.copilot_models import (
     MissionEnvelope,
     MissionSpec,
@@ -23,8 +25,7 @@ from factorio_companion.mission_engine import (
 )
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
 from factorio_companion.procedural_planner import PrototypeCatalog
-from factorio_companion.tasks import StepType, TaskStatus
-from scripts.run_headless_60spm import HeadlessScenario
+from factorio_companion.headless import HeadlessScenario
 from scripts.run_headless_fluid import mutate
 
 
@@ -128,56 +129,15 @@ def drive(
     task_id: str,
     timeout: float,
 ) -> tuple[FactorioBridge, dict[str, bool]]:
-    bridge = scenario.bridge()
-    deadline = time.monotonic() + timeout
-    reconnected_service = False
-    reloaded_save = False
-    last_progress = 0.0
-    while time.monotonic() < deadline:
-        task = next(item for item in bridge.tasks() if item.id == task_id)
-        if task.status == TaskStatus.COMPLETE:
-            return bridge, {
-                "service_restart": reconnected_service,
-                "save_reload": reloaded_save,
-            }
-        if task.status == TaskStatus.BLOCKED:
-            raise RuntimeError(f"task blocked: {task.blocker or task.progress_note}")
-        step = task.next_step()
-        if step is None:
-            raise RuntimeError("launch task has no next step but is not complete")
-        now = time.monotonic()
-        if now - last_progress >= 3:
-            package = task.work_packages[0] if task.work_packages else {}
-            print(
-                f"{task.status.value} step={task.current_step} "
-                f"package={package.get('status', '-')}/"
-                f"{package.get('current_batch', 0)}:"
-                f"{package.get('current_action', 0)} | "
-                f"{task.progress_note}",
-                flush=True,
-            )
-            last_progress = now
-
-        if step.type == StepType.EXECUTE_PACKAGES:
-            package = task.work_packages[0]
-            bridge.work_package_step(task.id, str(package["id"]))
-            report = scenario.remote(
-                "factorio_companion_test_helper",
-                "report",
-                task_id,
-            )
-            if report.get("committed_actions") == 1 and not reloaded_save:
-                scenario.save_and_reload("fc-rocket-launch-in-flight")
-                bridge = scenario.bridge()
-                reloaded_save = True
-        else:
-            bridge.worker_step(task.id, step)
-            if step.type == StepType.INSPECT and not reconnected_service:
-                bridge = scenario.bridge()
-                reconnected_service = True
-        time.sleep(0.02)
-    raise TimeoutError(
-        f"rocket launch workflow did not complete within {timeout:g} seconds"
+    return drive_execution(
+        scenario,
+        task_id,
+        timeout,
+        True,
+        restart_after_actions=0,
+        reload_package="package-1",
+        reload_after_actions=1,
+        reload_save_name="fc-rocket-launch-in-flight",
     )
 
 
@@ -195,8 +155,10 @@ def assert_acceptance(
     )
     if not report.get("ok"):
         raise AssertionError(report.get("error", "fixture report failed"))
-    if report["task"]["status"] != "complete":
-        raise AssertionError(f"launch task did not complete: {report['task']}")
+    if report["execution"]["status"] != "complete":
+        raise AssertionError(
+            f"launch execution did not complete: {report['execution']}"
+        )
     if report["committed_actions"] != 1:
         raise AssertionError(
             f"expected one committed launch action, got {report['committed_actions']}"
@@ -205,8 +167,8 @@ def assert_acceptance(
         raise AssertionError("the force launch statistic did not increase")
     if report["plan"]["approved_revision_hash"] != plan.revision_hash:
         raise AssertionError("approved launch revision hash changed")
-    if report["task"]["revision_hash"] != plan.revision_hash:
-        raise AssertionError("launch task revision hash changed")
+    if report["execution"]["revision_hash"] != plan.revision_hash:
+        raise AssertionError("launch execution revision hash changed")
     if not all(restarts.values()):
         raise AssertionError(f"restart exercises were not reached: {restarts}")
 
@@ -228,7 +190,7 @@ def assert_acceptance(
         "revision_hash": plan.revision_hash,
         "worker_ids": sorted(report.get("committed_by_worker", {})),
         "rockets_launched": launched_before,
-        "progress_note": report["task"].get("progress_note", ""),
+        "progress_note": report["execution"].get("progress_note", ""),
         "restarts": restarts,
         "idempotent_replay": True,
     }
@@ -274,7 +236,7 @@ def main() -> int:
         if not approval.get("ok"):
             raise AssertionError(f"synthetic mission approval failed: {approval}")
         bridge.stage_plan(plan)
-        task_id = plan.to_task().id
+        task_id = execution_id_for_plan(plan.to_dict())
         bridge, restarts = drive(scenario, task_id, args.timeout)
         result = assert_acceptance(
             scenario,

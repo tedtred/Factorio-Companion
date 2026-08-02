@@ -299,8 +299,8 @@ function bridge_work_queue(payload)
   local state = ensure_storage()
   local records = {}
   local source = state.executions
-  for execution_id, task in pairs(source) do
-    local status = tostring(task.status or "")
+  for execution_id, execution in pairs(source) do
+    local status = tostring(execution.status or "")
     local include_terminal = payload.include_terminal == true or
       trim(payload.execution_id) ~= ""
     local is_active = status == "active" or status == "working" or
@@ -309,7 +309,7 @@ function bridge_work_queue(payload)
         trim(payload.execution_id) == tostring(execution_id)) and
       (trim(payload.status) == "" or trim(payload.status) == status) and
       (include_terminal or is_active) then
-      local summary = mission_api.runtime_task_summary(task)
+      local summary = mission_api.runtime_execution_summary(execution)
       summary.execution_id = execution_id
       table.insert(records, summary)
     end
@@ -348,7 +348,7 @@ function bridge_cancel_execution(payload)
     }
   end
   cancel_task_record(execution, "companion service", owner)
-  local summary = mission_api.runtime_task_summary(execution)
+  local summary = mission_api.runtime_execution_summary(execution)
   return {ok = true, execution = summary}
 end
 
@@ -378,7 +378,7 @@ function bridge_diagnostics(_payload)
   diagnostics.operations = bridge_registry.descriptors(false)
   diagnostics.execution = {
     active = active_executions,
-    total_records = task_count_by_status(),
+    total_records = execution_count_by_status(),
     executed_action_records = #sorted_keys(state.executed_actions),
     reservations = #sorted_keys(state.reservations)
   }
@@ -398,7 +398,7 @@ function bridge_work_package_burst(payload)
   local response = nil
   local committed_actions = 0
   local execution_id = tostring(
-    payload.execution_id or payload.task_id or ""
+    payload.execution_id or ""
   )
   for _ = 1, maximum_actions do
     local state = ensure_storage()
@@ -438,8 +438,9 @@ function bridge_bootstrap_step(payload)
   if payload.finalize == true then
     return mission_api.bridge_bootstrap_finalize(payload)
   end
-  if trim(payload.task_id) ~= "" and trim(payload.package_id) ~= "" then
-    local response = bridge_work_package_step(payload)
+  if trim(payload.execution_id) ~= "" and
+    trim(payload.package_id) ~= "" then
+    local response = bridge_work_package_burst(payload)
     local bootstrap_status = mission_api.bridge_bootstrap_status(payload)
     response.bootstrap_state = bootstrap_status.bootstrap_state
     return response

@@ -39,14 +39,13 @@ mission_api.work_package_response_compact = false
 
 function work_package_response(task, package, record, worker, status, message)
   local task_value = mission_api.work_package_response_compact and
-    mission_api.runtime_task_summary(task) or task
+    mission_api.runtime_execution_summary(task) or task
   return {
     ok = true,
     status = status,
     message = status ~= "blocked" and message or nil,
     error = status == "blocked" and message or nil,
     execution = task_value,
-    task = task_value,
     package = mission_api.work_package_response_compact and
       mission_api.runtime_work_package_summary(package) or package,
     worker = package_worker_summary(record, worker)
@@ -132,17 +131,13 @@ function all_packages_complete(task)
 end
 
 function block_work_package(task, package, record, message)
+  task.blocked_from_phase = task.phase or "execute_packages"
   package.status = "blocked"
   package.blocker = message
   task.status = "blocked"
+  task.phase = "blocked"
   task.blocker = message
   task.progress_note = message
-  local index = tonumber(task.current_step or 0) + 1
-  local step = task.steps and task.steps[index] or nil
-  if step ~= nil then
-    step.status = "blocked"
-    step.blocker = message
-  end
   if record ~= nil then
     record.status = "blocked"
     record.blocker = message
@@ -161,14 +156,13 @@ end
 
 function execution_phase_response(task, status, message)
   local value = mission_api.work_package_response_compact and
-    mission_api.runtime_task_summary(task) or task
+    mission_api.runtime_execution_summary(task) or task
   return {
     ok = true,
     status = status,
     message = status ~= "blocked" and message or nil,
     error = status == "blocked" and message or nil,
-    execution = value,
-    task = value
+    execution = value
   }
 end
 
@@ -182,20 +176,12 @@ function first_work_package(task)
 end
 
 function advance_execution_phase(state, task)
-  local step_index = tonumber(task.current_step or 0) + 1
-  local step = task.steps and task.steps[step_index] or nil
-  local phase = tostring(task.phase or "")
-  if phase == "" and step ~= nil then
-    phase = tostring(step.type or "")
-  end
-  if phase == "" then
-    phase = "inspect"
-  end
+  local phase = tostring(task.phase or "inspect")
   if phase == "execute_packages" then
     return nil
   end
 
-  local action = step and step.action or task.reservation or {}
+  local action = task.reservation or {}
   action.plan_id = action.plan_id or task.plan_id
   action.revision_hash = action.revision_hash or task.revision_hash
   local approved, approval_error = validate_task_approval(
@@ -204,6 +190,7 @@ function advance_execution_phase(state, task)
     action
   )
   if not approved then
+    task.blocked_from_phase = phase
     task.phase = "blocked"
     task.status = "blocked"
     task.blocker = approval_error
@@ -219,19 +206,7 @@ function advance_execution_phase(state, task)
       surface,
       force
     )
-    if step ~= nil then
-      local response = apply_task_result(
-        state,
-        task,
-        step,
-        nil,
-        ok and "complete" or "blocked",
-        message
-      )
-      task.phase = ok and "reserve" or "blocked"
-      response.execution = response.task
-      return response
-    end
+    task.blocked_from_phase = ok and nil or phase
     task.phase = ok and "reserve" or "blocked"
     task.status = ok and "active" or "blocked"
     task.blocker = ok and "" or message
@@ -243,7 +218,7 @@ function advance_execution_phase(state, task)
     )
   end
 
-  if phase == "reserve" or phase == "reserve_materials" then
+  if phase == "reserve" then
     local valid, message = validate_execution_preconditions(
       state,
       task,
@@ -251,6 +226,7 @@ function advance_execution_phase(state, task)
       force
     )
     if not valid then
+      task.blocked_from_phase = phase
       task.phase = "blocked"
       task.status = "blocked"
       task.blocker = message
@@ -282,6 +258,7 @@ function advance_execution_phase(state, task)
       ) == nil
       task.status = blocked and "blocked" or "working"
       task.phase = blocked and "blocked" or phase
+      task.blocked_from_phase = blocked and phase or nil
       task.blocker = blocked and worker_error or ""
       return execution_phase_response(
         task,
@@ -310,6 +287,7 @@ function advance_execution_phase(state, task)
       end
     end
     if not reserved then
+      task.blocked_from_phase = phase
       task.phase = "blocked"
       task.status = "blocked"
       task.blocker = reservation_or_error
@@ -321,19 +299,6 @@ function advance_execution_phase(state, task)
     end
     local complete_message =
       "reserved plan area, package workers, and supplied materials"
-    if step ~= nil then
-      local response = apply_task_result(
-        state,
-        task,
-        step,
-        record,
-        "complete",
-        complete_message
-      )
-      task.phase = "execute_packages"
-      response.execution = response.task
-      return response
-    end
     task.phase = "execute_packages"
     task.status = "active"
     task.progress_note = complete_message
@@ -342,23 +307,20 @@ function advance_execution_phase(state, task)
 
   if phase == "verify" then
     local status, message = verify_task_plan(state, task, surface, force)
-    if step ~= nil then
-      local response = apply_task_result(
+    if status == "complete" then
+      local paused, pause_error = pause_completed_batch_production(
         state,
-        task,
-        step,
-        nil,
-        status,
-        message
+        task
       )
-      task.phase = status == "complete" and "complete" or
-        (status == "blocked" and "blocked" or "verify")
-      response.execution = response.task
-      return response
+      if not paused then
+        status = "blocked"
+        message = pause_error
+      end
     end
     task.status = status == "complete" and "complete" or status
     task.phase = status == "complete" and "complete" or
       (status == "blocked" and "blocked" or "verify")
+    task.blocked_from_phase = status == "blocked" and "verify" or nil
     task.blocker = status == "blocked" and message or ""
     task.progress_note = message
     if status == "complete" then
@@ -380,6 +342,7 @@ function advance_execution_phase(state, task)
     return execution_phase_response(task, status, message)
   end
 
+  task.blocked_from_phase = phase
   task.phase = "blocked"
   task.status = "blocked"
   task.blocker = "unsupported execution phase: " .. phase
@@ -390,7 +353,7 @@ function bridge_work_package_step(payload)
   mission_api.work_package_response_compact = payload.compact == true
   local state = ensure_storage()
   local execution_id = tostring(
-    payload.execution_id or payload.task_id or ""
+    payload.execution_id or ""
   )
   local task = state.executions[execution_id]
   if task == nil then
@@ -405,7 +368,11 @@ function bridge_work_package_step(payload)
     return {ok = false, error = "work package not found: " .. tostring(payload.package_id)}
   end
   if task.status ~= "active" and task.status ~= "working" then
-    return {ok = false, error = "task is not active: " .. tostring(task.status), task = task}
+    return {
+      ok = false,
+      error = "execution is not active: " .. tostring(task.status),
+      execution = execution_summary(task)
+    }
   end
   local phase_response = advance_execution_phase(state, task)
   if phase_response ~= nil then
@@ -421,16 +388,14 @@ function bridge_work_package_step(payload)
       "work package already complete"
     )
   end
-  local step_index = tonumber(task.current_step or 0) + 1
-  local step = task.steps and task.steps[step_index] or {
-    id = task.id .. "-execute-packages",
-    type = "execute_packages",
-    action = {
+  local approved, approval_error = validate_task_approval(
+    state,
+    task,
+    {
       plan_id = task.plan_id,
       revision_hash = task.revision_hash
     }
-  }
-  local approved, approval_error = validate_task_approval(state, task, step.action or {})
+  )
   if not approved then
     block_work_package(task, package, nil, approval_error)
     return work_package_response(task, package, nil, nil, "blocked", approval_error)
@@ -491,30 +456,16 @@ function bridge_work_package_step(payload)
     end
     if all_packages_complete(task) then
       local message = "all work packages completed without duplicate mutations"
-      local response
-      if #(task.steps or {}) > 0 then
-        response = apply_task_result(
-          state,
-          task,
-          step,
-          nil,
-          "complete",
-          message
-        )
-      else
-        task.status = "active"
-        task.progress_note = message
-        response = {ok = true, task = task}
-      end
+      task.status = "active"
+      task.progress_note = message
       task.phase = "verify"
       local execution_value = mission_api.work_package_response_compact and
-        mission_api.runtime_task_summary(task) or task
+        mission_api.runtime_execution_summary(task) or task
       return {
-        ok = response.ok,
+        ok = true,
         status = "complete",
         message = message,
         execution = execution_value,
-        task = execution_value,
         package = mission_api.work_package_response_compact and
           mission_api.runtime_work_package_summary(package) or package,
         worker = package_worker_summary(record, worker)
@@ -1131,7 +1082,7 @@ function bridge_work_package_step(payload)
         phase = tostring(bootstrap.stage or ""),
         tick = game.tick,
         completed_action_id = action_id,
-        task_id = task.id,
+        execution_id = task.id,
         package_id = package.id
       }
       bootstrap.active_plan_id = plan.id
@@ -1142,7 +1093,7 @@ function bridge_work_package_step(payload)
   state.executed_actions[action_key] = {
     tick = game.tick,
     message = action_message,
-    task_id = task.id,
+    execution_id = task.id,
     package_id = package.id,
     revision_hash = task.revision_hash,
     action_id = action_id,

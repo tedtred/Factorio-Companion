@@ -23,17 +23,22 @@ from factorio_companion.models import (
 )
 from factorio_companion.reasoners import ReasonerDecision
 from factorio_companion.procedural_planner import PrototypeCatalog
-from factorio_companion.tasks import StepType, TaskStatus
+from factorio_companion.domain.execution import (
+    ExecutionPhase,
+    ExecutionState,
+    PackageProgress,
+    PackageStatus,
+)
 from scripts.run_headless_legacy_campaign import (
     STARTER_STOCK,
     WORK_PACKAGE_BURST,
-    advance_campaign_task,
+    advance_campaign_execution,
     campaign_resource_patches,
     committed_package_actions,
     factorio_client_command,
     progress_key,
     steam_library_paths_from_vdf,
-    task_progress_label,
+    execution_progress_label,
 )
 
 
@@ -205,7 +210,7 @@ class LegacyCampaignTests(unittest.TestCase):
                 calls.append((task_id, package_id, compact, max_actions))
                 completed = len(calls)
                 return {
-                    "task": {"status": "working"},
+                    "execution": {"phase": "execute_packages"},
                     "package": {
                         "status": "working",
                         "completed_action_count": completed,
@@ -213,21 +218,24 @@ class LegacyCampaignTests(unittest.TestCase):
                     "worker": {"last_progress_tick": completed},
                 }
 
-        task = SimpleNamespace(
-            id="task-1",
-            work_packages=(
-                {
-                    "id": "package-1",
-                    "status": "working",
-                    "completed_action_count": 0,
-                },
-            ),
-            next_step=lambda: SimpleNamespace(
-                type=StepType.EXECUTE_PACKAGES,
+        execution = ExecutionState(
+            id="execution-1",
+            plan_id="plan-1",
+            revision_hash="hash-1",
+            owner_player=1,
+            force="player",
+            surface="nauvis",
+            phase=ExecutionPhase.EXECUTE_PACKAGES,
+            packages=(
+                PackageProgress(
+                    id="package-1",
+                    action_ids=tuple(f"action-{value}" for value in range(16)),
+                    status=PackageStatus.WORKING,
+                ),
             ),
         )
 
-        progress_tick = advance_campaign_task(Bridge(), task)
+        progress_tick = advance_campaign_execution(Bridge(), execution)
 
         self.assertEqual(len(calls), WORK_PACKAGE_BURST)
         self.assertTrue(all(call[2] for call in calls))
@@ -743,65 +751,75 @@ class LegacyCampaignTests(unittest.TestCase):
                     },
                 }
 
-            def worker_step(self, task_id, step):
-                calls.append(("step", task_id, step.type.value))
-                return {}
-
-        task = SimpleNamespace(
-            id="task-1",
-            work_packages=(
-                {"id": "package-1", "status": "working"},
-                {"id": "package-2", "status": "pending"},
-                {"id": "package-3", "status": "complete"},
-            ),
-            next_step=lambda: SimpleNamespace(
-                type=StepType.EXECUTE_PACKAGES,
+        execution = ExecutionState(
+            id="execution-1",
+            plan_id="plan-1",
+            revision_hash="hash-1",
+            owner_player=1,
+            force="player",
+            surface="nauvis",
+            phase=ExecutionPhase.EXECUTE_PACKAGES,
+            packages=(
+                PackageProgress(
+                    "package-1", ("action-1",), status=PackageStatus.WORKING
+                ),
+                PackageProgress(
+                    "package-2", ("action-2",), status=PackageStatus.PENDING
+                ),
+                PackageProgress(
+                    "package-3",
+                    ("action-3",),
+                    completed_action_ids=("action-3",),
+                    status=PackageStatus.COMPLETE,
+                ),
             ),
         )
-        latest_progress_tick = advance_campaign_task(Bridge(), task)
+        latest_progress_tick = advance_campaign_execution(Bridge(), execution)
         self.assertEqual(
             calls,
             [
-                ("package", "task-1", "package-1", True, 16),
-                ("package", "task-1", "package-2", True, 16),
+                ("package", "execution-1", "package-1", True, 16),
+                ("package", "execution-1", "package-2", True, 16),
             ],
         )
         self.assertEqual(latest_progress_tick, 20)
 
-    def test_task_progress_label_reports_package_action_counts(self):
-        task = SimpleNamespace(
-            id="task-1",
+    def test_execution_progress_label_reports_package_action_counts(self):
+        execution = ExecutionState(
+            id="execution-1",
+            plan_id="plan-1",
+            revision_hash="hash-1",
+            owner_player=1,
+            force="player",
+            surface="nauvis",
+            phase=ExecutionPhase.EXECUTE_PACKAGES,
             mission_id="mission-1",
             mission_stage_id="stage-035-smelting",
-            status=TaskStatus.WORKING,
-            current_step=2,
-            work_packages=(
-                {
-                    "id": "package-1",
-                    "current_batch": 1,
-                    "current_action": 2,
-                    "action_ids": tuple(range(20)),
-                    "supply_batches": (
-                        tuple(range(10)),
-                        tuple(range(10, 20)),
-                    ),
-                },
-                {
-                    "id": "package-2",
-                    "current_batch": 0,
-                    "current_action": 8,
-                    "action_ids": tuple(range(10)),
-                    "supply_batches": (tuple(range(10)),),
-                },
+            packages=(
+                PackageProgress(
+                    "package-1",
+                    tuple(str(value) for value in range(20)),
+                    tuple(str(value) for value in range(12)),
+                    PackageStatus.WORKING,
+                    current_batch=1,
+                    current_action=2,
+                ),
+                PackageProgress(
+                    "package-2",
+                    tuple(str(value) for value in range(20, 30)),
+                    tuple(str(value) for value in range(20, 28)),
+                    PackageStatus.WORKING,
+                    current_action=8,
+                ),
             ),
         )
 
         self.assertEqual(
-            task_progress_label([task], ("mission-1",)),
+            execution_progress_label([execution], ("mission-1",)),
             "stage-035-smelting:12/20+8/10",
         )
         self.assertEqual(
-            committed_package_actions([task], ("mission-1",)),
+            committed_package_actions([execution], ("mission-1",)),
             20,
         )
 
@@ -812,18 +830,23 @@ class LegacyCampaignTests(unittest.TestCase):
             current_stage_id="stage-035-smelting",
             catalog_ledger=None,
         )
-        task = SimpleNamespace(
-            id="task-1",
+        execution = ExecutionState(
+            id="execution-1",
+            plan_id="plan-1",
+            revision_hash="hash-1",
+            owner_player=1,
+            force="player",
+            surface="nauvis",
+            phase=ExecutionPhase.EXECUTE_PACKAGES,
             mission_id="mission-1",
-            status=TaskStatus.WORKING,
-            current_step=2,
-            work_packages=(
-                {
-                    "id": "package-1",
-                    "status": "working",
-                    "current_batch": 1,
-                    "current_action": 2,
-                },
+            packages=(
+                PackageProgress(
+                    "package-1",
+                    ("action-1", "action-2"),
+                    status=PackageStatus.WORKING,
+                    current_batch=1,
+                    current_action=2,
+                ),
             ),
         )
 
@@ -831,7 +854,7 @@ class LegacyCampaignTests(unittest.TestCase):
             None,
             ("mission-1",),
             missions=[mission],
-            tasks=[task],
+            executions=[execution],
         )
 
         self.assertIn('"stage": "stage-035-smelting"', state)

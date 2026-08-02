@@ -16,7 +16,7 @@ mission_api.test_approve_plan = function(plan_id)
   if plan.status ~= "pending_approval" then
     return {ok = false, error = "plan is not pending approval"}
   end
-  local task = state.executions[plan.task_id]
+  local task = state.executions[plan.execution_id]
   if task == nil or task.revision_hash ~= plan.revision_hash then
     return {ok = false, error = "matching task revision is missing"}
   end
@@ -26,19 +26,24 @@ mission_api.test_approve_plan = function(plan_id)
   plan.approved_tick = game.tick
   plan.approved_revision_hash = plan.revision_hash
   task.status = "active"
+  task.phase = task.phase or "inspect"
   task.approved_by = plan.approved_by
   task.approved_by_index = 0
   task.approved_tick = game.tick
   task.progress_note = "Synthetic fixture approval granted."
   add_event("plan_approved", {
     plan_id = plan.id,
-    task_id = task.id,
+    execution_id = task.id,
     revision_hash = plan.revision_hash,
     protocol_version = 2,
     player_index = plan.target_player,
     synthetic = true
   })
-  return {ok = true, plan = plan_summary(plan), task = task_summary(task)}
+  return {
+    ok = true,
+    plan = plan_summary(plan),
+    execution = execution_summary(task)
+  }
 end
 
 mission_api.test_approve_mission = function(mission_id)
@@ -385,7 +390,7 @@ mission_api.test_fixture_report = function(task_id)
   return {
     ok = true,
     tick = game.tick,
-    task = task_summary(task),
+    execution = execution_summary(task),
     plan = plan_summary(plan),
     planned_actions = #(plan.actions or {}),
     planned_build_actions = planned_builds,

@@ -157,6 +157,38 @@ class ArchitectureContractTests(unittest.TestCase):
         }
         self.assertEqual(manifest["action_types"], expected)
 
+    def test_sequential_task_and_coordinate_planner_code_is_deleted(self):
+        obsolete_files = (
+            PACKAGE / "tasks.py",
+            PACKAGE / "task_engine.py",
+            PACKAGE / "factory_skills.py",
+            PACKAGE / "planner.py",
+        )
+        self.assertEqual(
+            [str(path.relative_to(ROOT)) for path in obsolete_files if path.exists()],
+            [],
+        )
+        forbidden_symbols = {
+            "CompanionTask",
+            "TaskStep",
+            "TaskEngine",
+            "BuildPlan",
+            "BlueSciencePlanner",
+            "to_task",
+            "worker_step",
+            "upsert_task",
+        }
+        failures = []
+        for path in python_files(PACKAGE):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ClassDef | ast.FunctionDef):
+                    if node.name in forbidden_symbols:
+                        failures.append(
+                            f"{path.relative_to(ROOT)}:{node.lineno}:{node.name}"
+                        )
+        self.assertEqual(failures, [])
+
     def test_lua_bridge_registry_matches_protocol_manifest(self):
         manifest = json.loads(
             (PACKAGE / "data" / "contracts" / "protocol-v2.json").read_text(

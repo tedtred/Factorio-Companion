@@ -131,8 +131,11 @@ class CompanionRuntime:
                     if value.status
                     in {
                         PackageStatus.PENDING,
+                        PackageStatus.QUEUED,
                         PackageStatus.ACTIVE,
+                        PackageStatus.WORKING,
                         PackageStatus.WAITING,
+                        PackageStatus.WAITING_SUPPLY,
                     }
                 ),
                 execution.packages[0] if execution.packages else None,

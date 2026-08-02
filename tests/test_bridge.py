@@ -10,6 +10,7 @@ from factorio_companion.copilot_models import (
     MissionStage,
     MissionState,
     ModuleTemplate,
+    PlanAction,
     PlanRevision,
 )
 
@@ -41,18 +42,21 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(payload["version"], 2)
         self.assertTrue(payload["request_id"].startswith("py-"))
 
-    def test_tasks_are_a_read_only_work_queue_projection(self):
+    def test_executions_are_a_read_only_work_queue_projection(self):
         class ExecutionRcon(FakeRcon):
             def execute(self, command: str) -> str:
                 self.commands.append(command)
                 return (
                     '{"ok":true,"work":[{"id":"execution-1",'
-                    '"status":"active","steps":[]}]}'
+                    '"plan_id":"plan-1","revision_hash":"hash-1",'
+                    '"owner_player":1,"force":"player","surface":"nauvis",'
+                    '"phase":"inspect","status":"active",'
+                    '"work_packages":[]}]}'
                 )
 
         rcon = ExecutionRcon()
         bridge = FactorioBridge(rcon)
-        self.assertEqual(bridge.tasks()[0].id, "execution-1")
+        self.assertEqual(bridge.executions()[0].id, "execution-1")
         payload = json.loads(rcon.commands[0].removeprefix("/fcbridge "))
         self.assertEqual(payload["action"], "work_queue")
         self.assertTrue(payload["include_terminal"])
@@ -85,21 +89,44 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual([item["name"] for item in catalog["recipes"]], ["a", "b"])
         self.assertEqual(catalog["machines"][0]["name"], "assembler")
 
-    def test_stage_plan_sends_revision_bound_task(self):
+    def test_stage_plan_sends_revision_bound_execution(self):
         class StageRcon(FakeRcon):
             def execute(self, command):
                 self.commands.append(command)
                 return '{"ok":true,"status":"pending_approval"}'
 
         goal = GoalSpec("goal-1", "power", "Power", 1, "player", "nauvis", 4)
-        plan = PlanRevision("plan-1", 1, goal, "Power", "summary", ())
+        plan = PlanRevision(
+            "plan-1",
+            1,
+            goal,
+            "Power",
+            "summary",
+            (
+                PlanAction(
+                    "build-1",
+                    "build",
+                    "Build a chest.",
+                    {
+                        "entity": "wooden-chest",
+                        "item": "wooden-chest",
+                        "position": {"x": 0, "y": 0},
+                        "direction": 0,
+                    },
+                    idempotency_key="plan-1:build-1",
+                ),
+            ),
+        )
         rcon = StageRcon()
         FactorioBridge(rcon).stage_plan(plan)
         payload = json.loads(rcon.commands[0].removeprefix("/fcbridge "))
         self.assertEqual(payload["action"], "stage_plan")
         self.assertEqual(
-            payload["plan"]["revision_hash"], payload["task"]["revision_hash"]
+            payload["plan"]["revision_hash"],
+            payload["execution"]["revision_hash"],
         )
+        self.assertEqual(payload["execution"]["phase"], "inspect")
+        self.assertNotIn("steps", payload["execution"])
         self.assertIn(payload["plan"]["revision_hash"], payload["idempotency_key"])
 
     def test_reads_inputs_and_advances_packages_without_request_cache(self):
@@ -129,18 +156,18 @@ class BridgeTests(unittest.TestCase):
         fluid = bridge.fluid_inputs("player", "nauvis")[0]
         self.assertEqual(fluid.fluid, "lubricant")
         self.assertEqual(fluid.connection_position.x, 5)
-        bridge.work_package_step("task-1", "package-1")
+        bridge.work_package_step("execution-1", "package-1")
         payload = json.loads(rcon.commands[-1].removeprefix("/fcbridge "))
         self.assertEqual(payload["action"], "work_package_step")
         self.assertNotIn("idempotency_key", payload)
         self.assertNotIn("compact", payload)
 
-        bridge.work_package_step("task-1", "package-1", compact=True)
+        bridge.work_package_step("execution-1", "package-1", compact=True)
         payload = json.loads(rcon.commands[-1].removeprefix("/fcbridge "))
         self.assertTrue(payload["compact"])
 
         bridge.work_package_step(
-            "task-1",
+            "execution-1",
             "package-1",
             compact=True,
             max_actions=16,
@@ -418,12 +445,13 @@ class BridgeTests(unittest.TestCase):
             1,
             "nauvis",
             "player",
-            task_id="task-1",
+            execution_id="execution-1",
             package_id="package-1",
             max_actions=64,
         )
         step = json.loads(rcon.commands[-1].removeprefix("/fcbridge "))
         self.assertEqual(step["max_actions"], 32)
+        self.assertEqual(step["execution_id"], "execution-1")
         self.assertNotIn("idempotency_key", step)
 
         bridge.bootstrap_step(

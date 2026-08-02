@@ -24,11 +24,11 @@ function worker_summaries()
   return result
 end
 
-function task_summaries()
+function execution_summaries()
   local state = ensure_storage()
   local result = {}
-  for _, task in pairs(state.executions) do
-    table.insert(result, task_summary(task))
+  for _, execution in pairs(state.executions) do
+    table.insert(result, execution_summary(execution))
   end
   return result
 end
@@ -90,7 +90,7 @@ function build_snapshot(payload)
     players = players,
     forces = forces,
     paused = ensure_storage().paused,
-    tasks = task_summaries(),
+    executions = execution_summaries(),
     supply_chests = supply_summaries(),
     input_endpoints = input_endpoint_summaries(nil, nil, nil),
     fluid_endpoints =

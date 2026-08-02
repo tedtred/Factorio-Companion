@@ -11,6 +11,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from factorio_companion.bridge import BridgeError, FactorioBridge
+from factorio_companion.contracts import execution_id_for_plan
 from factorio_companion.copilot_models import (
     MissionEnvelope,
     MissionSpec,
@@ -23,7 +24,7 @@ from factorio_companion.mission_engine import (
 )
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
 from factorio_companion.procedural_planner import PrototypeCatalog
-from scripts.run_headless_60spm import HeadlessScenario, assert_acceptance, drive
+from factorio_companion.headless import HeadlessScenario, assert_acceptance, drive
 from scripts.run_headless_fluid import mutate
 
 
@@ -218,7 +219,7 @@ def main() -> int:
         if not approval.get("ok"):
             raise AssertionError(f"synthetic mission approval failed: {approval}")
         bridge.stage_plan(plan)
-        task_id = plan.to_task().id
+        task_id = execution_id_for_plan(plan.to_dict())
         bridge, restarts = drive(
             scenario,
             task_id,

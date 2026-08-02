@@ -656,7 +656,7 @@ function register_command(name, help, handler)
 end
 
 function register_commands()
-  register_command(COMMAND_NAME, "Factorio Companion. Usage: /fc, /fc <message>, /fc status, /fc diagnostics, /fc missions, /fc mission approve|cancel|status <id>, /fc mission architecture <auto|hybrid-rail|rail-city-block|main-bus> [id], /fc mission catalog [id], /fc bootstrap start [--clear-wrecks] [mission-id]|status|cancel, /fc plans, /fc tasks, /fc approve <id>, /fc preview <plan-id>, /fc cancel <task-id>, /fc persona <style>, /fc input add|remove|list, /fc fluid add|remove|list, /fc supply add|remove|list, /fc worker status", handle_fc)
+  register_command(COMMAND_NAME, "Factorio Companion. Usage: /fc, /fc <message>, /fc status, /fc diagnostics, /fc missions, /fc mission approve|cancel|status <id>, /fc mission architecture <auto|hybrid-rail|rail-city-block|main-bus> [id], /fc mission catalog [id], /fc bootstrap start [--clear-wrecks] [mission-id]|status|cancel, /fc plans, /fc tasks, /fc approve <id>, /fc preview <plan-id>, /fc cancel <execution-id>, /fc persona <style>, /fc input add|remove|list, /fc fluid add|remove|list, /fc supply add|remove|list, /fc worker status", handle_fc)
   register_command(BRIDGE_COMMAND_NAME, "Private Factorio Companion RCON bridge.", handle_bridge)
 end
 

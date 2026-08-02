@@ -1,17 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import Enum
 from typing import Any
-
-
-class PlanStatus(str, Enum):
-    DRAFTED = "drafted"
-    PENDING_APPROVAL = "pending_approval"
-    APPROVED = "approved"
-    APPLIED = "applied"
-    DENIED = "denied"
-    BLOCKED = "blocked"
 
 
 class Direction:
@@ -92,7 +82,7 @@ class WorldSnapshot:
     surfaces: list[str] = field(default_factory=list)
     planets: list[str] = field(default_factory=list)
     paused: bool = False
-    tasks: list[dict[str, Any]] = field(default_factory=list)
+    executions: list[dict[str, Any]] = field(default_factory=list)
     supply_chests: dict[str, Any] = field(default_factory=dict)
     workers: dict[str, Any] = field(default_factory=dict)
     production: dict[str, Any] = field(default_factory=dict)
@@ -114,7 +104,7 @@ class WorldSnapshot:
             surfaces=[str(value) for value in data.get("surfaces", [])],
             planets=[str(value) for value in data.get("planets", [])],
             paused=bool(data.get("paused", False)),
-            tasks=[dict(value) for value in data.get("tasks", [])],
+            executions=[dict(value) for value in data.get("executions", [])],
             supply_chests=dict(data.get("supply_chests") or {}),
             workers=dict(data.get("workers") or {}),
             production=dict(data.get("production") or {}),
@@ -147,88 +137,6 @@ class BuildIntent:
     goal: str
     title: str
     rationale: str
-
-
-@dataclass(frozen=True)
-class EntityGhost:
-    name: str
-    position: Position
-    direction: int = Direction.NORTH
-    role: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "name": self.name,
-            "position": self.position.to_dict(),
-            "direction": self.direction,
-            "role": self.role,
-        }
-
-
-@dataclass(frozen=True)
-class TileGhost:
-    name: str
-    position: Position
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"name": self.name, "position": self.position.to_dict()}
-
-
-@dataclass(frozen=True)
-class MapTag:
-    text: str
-    position: Position
-    icon: dict[str, str] = field(default_factory=lambda: {"type": "virtual", "name": "signal-info"})
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"text": self.text, "position": self.position.to_dict(), "icon": self.icon}
-
-
-@dataclass(frozen=True)
-class MissingItem:
-    name: str
-    count: int
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"name": self.name, "count": self.count}
-
-
-@dataclass(frozen=True)
-class BuildPlan:
-    id: str
-    title: str
-    summary: str
-    target_player: int
-    force: str
-    surface: str
-    anchor: Position
-    entity_ghosts: list[EntityGhost]
-    tile_ghosts: list[TileGhost] = field(default_factory=list)
-    tags: list[MapTag] = field(default_factory=list)
-    missing_items: list[MissingItem] = field(default_factory=list)
-    prerequisites: list[str] = field(default_factory=list)
-    risks: list[str] = field(default_factory=list)
-    required_player_actions: list[str] = field(default_factory=list)
-    status: PlanStatus = PlanStatus.DRAFTED
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "id": self.id,
-            "title": self.title,
-            "summary": self.summary,
-            "target_player": self.target_player,
-            "force": self.force,
-            "surface": self.surface,
-            "anchor": self.anchor.to_dict(),
-            "entity_ghosts": [ghost.to_dict() for ghost in self.entity_ghosts],
-            "tile_ghosts": [ghost.to_dict() for ghost in self.tile_ghosts],
-            "tags": [tag.to_dict() for tag in self.tags],
-            "missing_items": [item.to_dict() for item in self.missing_items],
-            "prerequisites": list(self.prerequisites),
-            "risks": list(self.risks),
-            "required_player_actions": list(self.required_player_actions),
-            "status": self.status.value,
-        }
 
 
 def _inventory_from_dict(data: dict[str, Any]) -> dict[str, int]:

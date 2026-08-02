@@ -1,15 +1,17 @@
 local _ENV = require("fc.runtime_environment")
 
-mission_api.test_cancel_task = function(task_id)
+mission_api.test_cancel_execution = function(execution_id)
   if not mission_api.test_helper_enabled() then
     return {ok = false, error = "fixture cancellation is disabled without the test-helper mod"}
   end
-  local task = ensure_storage().tasks[tostring(task_id or "")]
-  if task == nil then
-    return {ok = false, error = "task not found"}
+  local execution = ensure_storage().executions[
+    tostring(execution_id or "")
+  ]
+  if execution == nil then
+    return {ok = false, error = "execution not found"}
   end
-  cancel_task_record(task, "factorio-companion-test-helper", 0)
-  return {ok = true, task = task_summary(task)}
+  cancel_task_record(execution, "factorio-companion-test-helper", 0)
+  return {ok = true, execution = execution_summary(execution)}
 end
 
 mission_api.test_spectator_status = function()
@@ -325,7 +327,7 @@ if mission_api.test_helper_enabled() then
     test_register_fixture = mission_api.test_register_fixture,
     test_report = mission_api.test_fixture_report,
     test_spectator_status = mission_api.test_spectator_status,
-    test_cancel = mission_api.test_cancel_task
+    test_cancel = mission_api.test_cancel_execution
   })
 end
 

@@ -4,6 +4,7 @@ import itertools
 import json
 from typing import Any, Protocol
 
+from .contracts import decode_execution, encode_compiled_execution
 from .copilot_models import (
     ArchitectureQuote,
     CapabilitySnapshot,
@@ -20,9 +21,9 @@ from .copilot_models import (
     ResearchPlan,
     TechnologySpec,
 )
-from .models import BridgeEvent, BuildPlan, WorldSnapshot
+from .domain.execution import ExecutionState
+from .models import BridgeEvent, WorldSnapshot
 from .rcon import RconClient, RconError
-from .tasks import CompanionTask, TaskStep
 from .world_state import (
     BootstrapState,
     ResourcePatch,
@@ -426,7 +427,7 @@ class FactorioBridge:
         surface: str,
         force: str,
         *,
-        task_id: str = "",
+        execution_id: str = "",
         package_id: str = "",
         finalize: bool = False,
         bootstrap_id: str = "",
@@ -441,8 +442,8 @@ class FactorioBridge:
             "surface": surface,
             "force": force,
         }
-        if task_id:
-            payload["task_id"] = task_id
+        if execution_id:
+            payload["execution_id"] = execution_id
         if package_id:
             payload["package_id"] = package_id
         if finalize:
@@ -684,27 +685,20 @@ class FactorioBridge:
         response = self._request({"action": "capabilities", "force": force})
         return CapabilitySnapshot.from_dict(dict(response.get("capabilities") or {}))
 
-    def propose(self, plan: BuildPlan) -> dict[str, Any]:
-        return self._request(
-            {"action": "propose", "plan": plan.to_dict()},
-            idempotency_key=f"legacy-plan:{plan.id}",
-        )
-
     def stage_plan(self, plan: PlanRevision) -> dict[str, Any]:
-        task = plan.to_task()
+        plan_wire = plan.to_dict()
+        execution = encode_compiled_execution(plan_wire)
         return self._request(
-            {"action": "stage_plan", "plan": plan.to_dict(), "task": task.to_dict()},
+            {
+                "action": "stage_plan",
+                "plan": plan_wire,
+                "execution": execution,
+            },
             idempotency_key=f"plan:{plan.plan_id}:{plan.revision_hash}",
         )
 
     def validate_plan(self, plan: PlanRevision) -> dict[str, Any]:
         return self._request({"action": "validate_plan", "plan": plan.to_dict()})
-
-    def apply(self, plan_id: str) -> dict[str, Any]:
-        return self._request(
-            {"action": "apply", "plan_id": plan_id},
-            idempotency_key=f"legacy-apply:{plan_id}",
-        )
 
     def plans(self) -> list[dict[str, Any]]:
         return self._collect_pages("plans", "plans", {"limit": 100})
@@ -809,39 +803,27 @@ class FactorioBridge:
             ),
         )
 
-    def tasks(
+    def executions(
         self,
         status: str | None = None,
         *,
-        runtime_summary: bool = False,
-    ) -> list[CompanionTask]:
-        payload: dict[str, Any] = {"include_terminal": True}
+        include_terminal: bool = True,
+    ) -> list[ExecutionState]:
+        payload: dict[str, Any] = {"include_terminal": include_terminal}
         if status:
             payload["status"] = status
         return [
-            CompanionTask.from_dict(task)
-            for task in self._collect_pages(
+            decode_execution(value)
+            for value in self._collect_pages(
                 "work_queue",
                 "work",
                 {**payload, "limit": 100},
             )
         ]
 
-    def worker_step(self, task_id: str, step: TaskStep) -> dict[str, Any]:
-        action_key = str(step.action.get("idempotency_key") or f"{task_id}:{step.id}")
-        return self._request(
-            {
-                "action": "work_package_step",
-                "execution_id": task_id,
-                "phase_only": True,
-                "compact": False,
-            },
-            idempotency_key=action_key,
-        )
-
     def work_package_step(
         self,
-        task_id: str,
+        execution_id: str,
         package_id: str,
         *,
         compact: bool = False,
@@ -849,7 +831,7 @@ class FactorioBridge:
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "action": "work_package_step",
-            "execution_id": task_id,
+            "execution_id": execution_id,
             "package_id": package_id,
         }
         if compact:

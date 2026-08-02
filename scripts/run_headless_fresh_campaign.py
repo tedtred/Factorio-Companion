@@ -21,6 +21,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from factorio_companion.bridge import FactorioBridge
+from factorio_companion.contracts import execution_id_for_plan
+from factorio_companion.domain.execution import ExecutionPhase, PackageStatus
+from factorio_companion.headless.execution import load_execution
 from factorio_companion.copilot_models import (
     MissionStage,
     MissionState,
@@ -67,8 +70,7 @@ from factorio_companion.procedural_planner import (
     PrototypeCatalog,
 )
 from factorio_companion.state_store import CompanionStateStore
-from factorio_companion.tasks import StepType, TaskStatus
-from scripts.run_headless_60spm import (
+from factorio_companion.headless import (
     FIXTURES,
     FRESH_TEST_MARKER_MOD,
     HeadlessScenario,
@@ -335,9 +337,9 @@ def assert_pristine_world(
             "fresh force contains pre-researched technologies"
         )
     snapshot = bridge.snapshot()
-    if snapshot.tasks or snapshot.workers or snapshot.supply_chests:
+    if snapshot.executions or snapshot.workers or snapshot.supply_chests:
         raise AssertionError(
-            "fresh save already contains tasks, workers, or depots"
+            "fresh save already contains executions, workers, or depots"
         )
     mutation = scenario.remote(
         "factorio_companion_test_helper",
@@ -396,32 +398,27 @@ def drive_plan(
 ) -> FactorioBridge:
     deadline = time.monotonic() + timeout
     last_report = 0.0
-    task_id = plan.to_task().id
+    execution_id = execution_id_for_plan(plan.to_dict())
     action_by_id = {value.id: value for value in plan.actions}
     while time.monotonic() < deadline:
-        task = next(
-            (value for value in bridge.tasks() if value.id == task_id),
-            None,
-        )
-        if task is None:
-            raise RuntimeError(f"task {task_id} disappeared")
-        if task.status == TaskStatus.COMPLETE:
+        execution = load_execution(bridge, execution_id)
+        if execution.phase == ExecutionPhase.COMPLETE:
             return bridge
-        if task.status in {TaskStatus.BLOCKED, TaskStatus.CANCELLED}:
+        if execution.phase in {
+            ExecutionPhase.BLOCKED,
+            ExecutionPhase.CANCELLED,
+        }:
             raise RuntimeError(
-                f"{task_id} {task.status.value}: "
-                f"{task.blocker or task.progress_note}"
+                f"{execution_id} {execution.phase.value}: "
+                f"{execution.blocker or execution.progress_note}"
             )
         now = time.monotonic()
         if now - last_report >= 5:
             bootstrap = bridge.bootstrap_status(1, "nauvis", "player")
             package_text = ", ".join(
-                (
-                    f"{value.get('id')}={value.get('status')}:"
-                    f"{value.get('completed_action_count', value.get('current_action', 0))}"
-                    f"/{value.get('action_count', len(value.get('action_ids', [])))}"
-                )
-                for value in task.work_packages
+                f"{package.id}={package.status.value}:"
+                f"{len(package.completed_action_ids)}/{len(package.action_ids)}"
+                for package in execution.packages
             )
             worker = bootstrap.worker_state if bootstrap else {}
             inventory = (
@@ -430,40 +427,24 @@ def drive_plan(
                 else {}
             )
             print(
-                f"[{plan.mission_stage_id}] {task.status.value} "
-                f"{package_text or task.current_step} "
+                f"[{plan.mission_stage_id}] {execution.phase.value} "
+                f"{package_text} "
                 f"worker={worker.get('position', {})} "
-                f"inventory={inventory} | {task.progress_note}",
+                f"inventory={inventory} | {execution.progress_note}",
                 flush=True,
             )
             last_report = now
-        step = task.next_step()
-        if step is None:
-            raise RuntimeError(f"{task_id} has no runnable step")
         package_completed = sum(
-            int(
-                value.get(
-                    "completed_action_count",
-                    value.get("current_action", 0),
-                )
-                or 0
-            )
-            for value in task.work_packages
+            len(package.completed_action_ids)
+            for package in execution.packages
         )
         package_total = sum(
-            int(
-                value.get(
-                    "action_count",
-                    len(value.get("action_ids", [])),
-                )
-                or 0
-            )
-            for value in task.work_packages
+            len(package.action_ids) for package in execution.packages
         )
         if (
             exercise_restarts
             and generic_package_restarts
-            and step.type == StepType.EXECUTE_PACKAGES
+            and execution.phase == ExecutionPhase.EXECUTE_PACKAGES
             and package_total > 0
             and not recovery["service_restart"]
             and package_completed >= max(1, package_total // 3)
@@ -475,7 +456,7 @@ def drive_plan(
         if (
             exercise_restarts
             and generic_package_restarts
-            and step.type == StepType.EXECUTE_PACKAGES
+            and execution.phase == ExecutionPhase.EXECUTE_PACKAGES
             and package_total > 0
             and not recovery["save_reload"]
             and package_completed >= max(2, package_total * 2 // 3)
@@ -487,28 +468,31 @@ def drive_plan(
             bridge = scenario.bridge()
             recovery["save_reload"] = True
             continue
-        current_action: PlanRevision | Any = None
-        if step.type == StepType.EXECUTE_PACKAGES:
-            package = next(
-                (
-                    value
-                    for value in task.work_packages
-                    if value.get("status") != "complete"
-                ),
-                None,
-            )
-            if package is not None:
-                batches = package.get("supply_batches") or [
-                    package.get("action_ids") or []
-                ]
-                batch_index = int(package.get("current_batch", 0) or 0)
-                action_index = int(package.get("current_action", 0) or 0)
-                if batch_index < len(batches):
-                    batch = batches[batch_index]
-                    if action_index < len(batch):
-                        current_action = action_by_id.get(
-                            str(batch[action_index])
-                        )
+        active_packages = tuple(
+            package
+            for package in execution.packages
+            if package.status
+            not in {
+                PackageStatus.COMPLETE,
+                PackageStatus.CANCELLED,
+                PackageStatus.BLOCKED,
+            }
+        )
+        current_action: Any = None
+        if execution.phase == ExecutionPhase.EXECUTE_PACKAGES:
+            for package in active_packages:
+                completed = set(package.completed_action_ids)
+                action_id = next(
+                    (
+                        value
+                        for value in package.action_ids
+                        if value not in completed
+                    ),
+                    "",
+                )
+                if action_id:
+                    current_action = action_by_id.get(action_id)
+                    break
         should_reload = (
             exercise_restarts
             and not recovery["save_reload"]
@@ -525,28 +509,25 @@ def drive_plan(
             bridge = scenario.bridge()
             recovery["save_reload"] = True
             continue
-        if step.type == StepType.EXECUTE_PACKAGES:
-            for package in task.work_packages:
-                if package.get("status") != "complete":
-                    response = bridge.bootstrap_step(
-                        1,
-                        "nauvis",
-                        "player",
-                        task_id=task.id,
-                        package_id=str(package["id"]),
-                        compact=True,
-                        max_actions=16,
-                    )
-                    if response.get("status") == "blocked":
-                        response_task = response.get("task") or {}
-                        worker_diagnostics = response.get("worker") or {}
-                        raise RuntimeError(
-                            f"{task_id} blocked: "
-                            f"{response.get('error') or response_task.get('blocker') or 'unknown package blocker'}; "
-                            f"worker={json.dumps(worker_diagnostics, sort_keys=True)}"
-                        )
-        else:
-            bridge.worker_step(task.id, step)
+        packages_to_advance = active_packages or execution.packages[:1]
+        for package in packages_to_advance:
+            response = bridge.bootstrap_step(
+                1,
+                "nauvis",
+                "player",
+                execution_id=execution.id,
+                package_id=package.id,
+                compact=True,
+                max_actions=16,
+            )
+            if response.get("status") == "blocked":
+                response_execution = response.get("execution") or {}
+                worker_diagnostics = response.get("worker") or {}
+                raise RuntimeError(
+                    f"{execution_id} blocked: "
+                    f"{response.get('error') or response_execution.get('blocker') or 'unknown package blocker'}; "
+                    f"worker={json.dumps(worker_diagnostics, sort_keys=True)}"
+                )
         if (
             exercise_restarts
             and not recovery["service_restart"]
@@ -557,9 +538,7 @@ def drive_plan(
             bridge = scenario.bridge()
             recovery["service_restart"] = True
         time.sleep(0.02)
-    raise TimeoutError(
-        f"{plan.plan_id} did not complete within {timeout:g} seconds"
-    )
+    raise TimeoutError(f"{plan.plan_id} did not complete within {timeout:g} seconds")
 
 
 def checkpoint(
@@ -1452,29 +1431,18 @@ def final_result(
         if bootstrap_mission_id
         else mission
     )
-    tasks = [
+    executions = [
         value
-        for value in bridge.tasks(runtime_summary=True)
+        for value in bridge.executions()
         if value.mission_id in mission_ids
     ]
     rates: dict[str, float] = {}
     contributing_workers: set[str] = set()
-    for task in tasks:
-        rates.update(
-            {
-                str(name): float(value)
-                for name, value in (
-                    task.verification_state.get("measured_rates") or {}
-                ).items()
-            }
-        )
-        for package in task.work_packages:
-            workers = [
-                str(value)
-                for value in package.get("worker_history", [])
-                if str(value)
-            ]
-            assigned_worker = str(package.get("assigned_worker", ""))
+    for execution in executions:
+        rates.update(dict(execution.measured_rates))
+        for package in execution.packages:
+            workers = list(package.worker_history)
+            assigned_worker = package.assigned_worker
             if assigned_worker:
                 workers.append(assigned_worker)
             contributing_workers.update(workers)

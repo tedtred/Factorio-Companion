@@ -1024,7 +1024,8 @@ mission_api.record_catalog_batch = function(state, mission, stage)
   end
   for _, plan_id in ipairs(stage.plan_ids or {}) do
     local plan = state.plans[tostring(plan_id)]
-    local task = plan and plan.task_id and state.executions[plan.task_id] or nil
+    local task = plan and plan.execution_id and
+      state.executions[plan.execution_id] or nil
     if plan ~= nil and task ~= nil and task.status == "complete" and
       not ledger.completed_plan_ids[tostring(plan_id)] then
       local quote = plan.mission_quote or {}
@@ -1284,18 +1285,17 @@ mission_api.bridge_step = function(payload)
     for _, plan_id in ipairs(stage.plan_ids or {}) do
       any_plan = true
       local plan = state.plans[tostring(plan_id)]
-      local task = plan and plan.task_id and state.executions[plan.task_id] or nil
+      local task = plan and plan.execution_id and
+        state.executions[plan.execution_id] or nil
       if plan == nil or task == nil then
         blocker = "Stage plan or task is missing: " .. tostring(plan_id)
         all_complete = false
       elseif task.status == "blocked" then
         local task_blocker =
           task.blocker or task.progress_note or "Stage task blocked."
-        local step_index = tonumber(task.current_step or 0) + 1
-        local current_step = task.steps and task.steps[step_index] or nil
+        local blocked_phase = tostring(task.blocked_from_phase or "")
         local resumable_supply_shortage =
-          current_step ~= nil and
-          tostring(current_step.type or "") == "reserve_materials" and
+          blocked_phase == "reserve" and
           string.find(
             tostring(task_blocker),
             "not enough unreserved ",
@@ -1303,8 +1303,7 @@ mission_api.bridge_step = function(payload)
             true
           ) == 1
         local resumable_power_wait = false
-        if current_step ~= nil and
-          tostring(current_step.type or "") == "verify" and
+        if blocked_phase == "verify" and
           string.find(
             tostring(task_blocker),
             "structural verification waiting for power:",
@@ -1334,8 +1333,8 @@ mission_api.bridge_step = function(payload)
           end
         end
         if resumable_supply_shortage or resumable_power_wait then
-          current_step.status = "pending"
-          current_step.blocker = ""
+          task.phase = blocked_phase
+          task.blocked_from_phase = nil
           task.status = "active"
           task.blocker = ""
           task.progress_note = resumable_power_wait and

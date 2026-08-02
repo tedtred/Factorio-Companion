@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from factorio_companion.models import Position
 from factorio_companion.capabilities.mining import MiningCapabilityPlanner
-from scripts.run_headless_60spm import FRESH_TEST_MARKER_MOD
+from factorio_companion.headless import FRESH_TEST_MARKER_MOD
 from scripts.run_headless_fresh_campaign import (
     assert_power_gate,
     final_result,
@@ -237,7 +237,7 @@ class FreshWorldHarnessTests(unittest.TestCase):
             )
 
     def test_runner_fails_fast_for_a_legacy_companion_save(self):
-        runner = Path("scripts/run_headless_60spm.py").read_text(
+        runner = Path("factorio_companion/headless/harness.py").read_text(
             encoding="utf-8"
         )
 
@@ -359,27 +359,25 @@ class FreshWorldHarnessTests(unittest.TestCase):
                 )
 
             @staticmethod
-            def tasks(**_kwargs):
+            def executions():
                 return [
                     SimpleNamespace(
                         mission_id="mission-1",
-                        verification_state={
-                            "measured_rates": {
-                                "iron-plate": 60,
-                                "copper-plate": 30,
-                                "coal": 30,
-                                "stone": 15,
-                            }
-                        },
-                        work_packages=[
-                            {
-                                "assigned_worker": "",
-                                "worker_history": ["worker-1"],
-                            },
-                            {
-                                "assigned_worker": "",
-                                "worker_history": ["worker-2"],
-                            },
+                        measured_rates=(
+                            ("iron-plate", 60),
+                            ("copper-plate", 30),
+                            ("coal", 30),
+                            ("stone", 15),
+                        ),
+                        packages=[
+                            SimpleNamespace(
+                                assigned_worker="",
+                                worker_history=("worker-1",),
+                            ),
+                            SimpleNamespace(
+                                assigned_worker="",
+                                worker_history=("worker-2",),
+                            ),
                         ],
                     )
                 ]

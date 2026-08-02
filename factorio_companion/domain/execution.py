@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
+from .actions import MaterialAmount
+
 
 class ExecutionPhase(StrEnum):
     INSPECT = "inspect"
@@ -16,8 +18,11 @@ class ExecutionPhase(StrEnum):
 
 class PackageStatus(StrEnum):
     PENDING = "pending"
+    QUEUED = "queued"
     ACTIVE = "active"
+    WORKING = "working"
     WAITING = "waiting_dependency"
+    WAITING_SUPPLY = "waiting_supply"
     COMPLETE = "complete"
     BLOCKED = "blocked"
     CANCELLED = "cancelled"
@@ -30,6 +35,10 @@ class PackageProgress:
     completed_action_ids: tuple[str, ...] = ()
     status: PackageStatus = PackageStatus.PENDING
     assigned_worker: str = ""
+    current_batch: int = 0
+    current_action: int = 0
+    blocker: str = ""
+    worker_history: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.id:
@@ -41,6 +50,10 @@ class PackageProgress:
         unknown = set(self.completed_action_ids) - set(self.action_ids)
         if unknown:
             raise ValueError("completed package actions must belong to the package")
+        if self.current_batch < 0 or self.current_action < 0:
+            raise ValueError("package progress cannot be negative")
+        if len(self.worker_history) != len(set(self.worker_history)):
+            raise ValueError("package worker history must be unique")
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +68,12 @@ class ExecutionState:
     packages: tuple[PackageProgress, ...] = ()
     reservation_id: str = ""
     blocker: str = ""
+    progress_note: str = ""
+    mission_id: str = ""
+    mission_stage_id: str = ""
+    mission_envelope_hash: str = ""
+    measured_rates: tuple[tuple[str, float], ...] = ()
+    required_items: tuple[MaterialAmount, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.id or not self.plan_id or not self.revision_hash:
@@ -67,6 +86,12 @@ class ExecutionState:
         )
         if len(action_ids) != len(set(action_ids)):
             raise ValueError("an action may belong to only one package")
+        rate_names = tuple(name for name, _ in self.measured_rates)
+        if len(rate_names) != len(set(rate_names)):
+            raise ValueError("execution measured-rate names must be unique")
+        material_names = tuple(value.name for value in self.required_items)
+        if len(material_names) != len(set(material_names)):
+            raise ValueError("execution required materials must be unique")
 
     @property
     def terminal(self) -> bool:

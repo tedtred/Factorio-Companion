@@ -1800,81 +1800,11 @@ function pause_completed_batch_production(state, task, fixture_force)
   task.batch_production_paused_entities = paused
   release_input_allocations(task)
   add_event("batch_production_paused", {
-    task_id = task.id,
+    execution_id = task.id,
     plan_id = task.plan_id,
     paused_entities = paused,
     player_index = task.owner_player or task.target_player
   })
   return true, nil
-end
-
-function apply_task_result(state, task, step, record, status, message)
-  local index = tonumber(task.current_step or 0) + 1
-  local stored_step = task.steps and task.steps[index] or nil
-  if stored_step ~= nil and stored_step.id ~= step.id then
-    return {ok = false, error = "step does not match the task's current step"}
-  end
-  stored_step = stored_step or step
-  if status == "complete" and index >= #(task.steps or {}) then
-    local paused, pause_error = pause_completed_batch_production(state, task)
-    if not paused then
-      status = "blocked"
-      message = pause_error
-    end
-  end
-  if status == "complete" then
-    stored_step.status = "complete"
-    stored_step.blocker = ""
-    task.current_step = index
-    task.blocker = ""
-    if task.current_step >= #(task.steps or {}) then
-      task.status = "complete"
-      task.progress_note = message or "Task complete."
-      release_task_reservation(task, "completed")
-      if record ~= nil then
-        record.status = "idle"
-        record.current_task = nil
-        record.destination = nil
-        unindex_worker_movement(record)
-      end
-      if release_task_workers ~= nil then
-        release_task_workers(task)
-      end
-      local plan = task.plan_id and state.plans[task.plan_id] or nil
-      if plan ~= nil and plan.revision_hash == task.revision_hash then
-        plan.status = "complete"
-        plan.completed_tick = game.tick
-      end
-      add_event("task_completed", {
-        task_id = task.id,
-        plan_id = task.plan_id,
-        player_index = task.owner_player or task.target_player
-      })
-    else
-      task.status = "active"
-      task.progress_note = message or "Step complete."
-    end
-  elseif status == "working" then
-    stored_step.status = "working"
-    task.status = "working"
-    task.progress_note = message or stored_step.description or "Working."
-  else
-    stored_step.status = "blocked"
-    stored_step.blocker = message or "Worker step blocked."
-    task.status = "blocked"
-    task.blocker = stored_step.blocker
-    task.progress_note = stored_step.blocker
-    if record ~= nil then
-      record.status = "blocked"
-    end
-  end
-  return {
-    ok = true,
-    status = status,
-    message = status ~= "blocked" and message or nil,
-    error = status == "blocked" and message or nil,
-    execution = task,
-    task = task
-  }
 end
 

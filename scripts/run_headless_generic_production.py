@@ -11,6 +11,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from factorio_companion.bridge import BridgeError, FactorioBridge
+from factorio_companion.contracts import execution_id_for_plan
 from factorio_companion.capability_coverage import (
     classify_capability_coverage,
 )
@@ -21,7 +22,7 @@ from factorio_companion.procedural_planner import (
     ProceduralPlanner,
     PrototypeCatalog,
 )
-from scripts.run_headless_60spm import (
+from factorio_companion.headless import (
     HeadlessScenario,
     assert_acceptance,
     drive,
@@ -288,7 +289,7 @@ def main() -> int:
             raise AssertionError(
                 f"synthetic fixture approval failed: {approval}"
             )
-        task_id = plan.to_task().id
+        task_id = execution_id_for_plan(plan.to_dict())
         stage = "construction"
         bridge, restarts = drive(
             scenario,
@@ -333,16 +334,13 @@ def main() -> int:
             capture_errors.append(f"save: {capture_error}")
         if bridge is not None:
             try:
-                task_state = [
-                    task.to_dict()
-                    for task in bridge.tasks(runtime_summary=True)
-                ]
-                (scenario.artifact_dir / "task-state.json").write_text(
+                task_state = bridge.work_queue()
+                (scenario.artifact_dir / "execution-state.json").write_text(
                     json.dumps(task_state, indent=2, sort_keys=True),
                     encoding="utf-8",
                 )
             except Exception as capture_error:
-                capture_errors.append(f"tasks: {capture_error}")
+                capture_errors.append(f"executions: {capture_error}")
             try:
                 factorio_plans = bridge.plans()
                 (scenario.artifact_dir / "factorio-plans.json").write_text(

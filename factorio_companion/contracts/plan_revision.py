@@ -99,6 +99,7 @@ def encode_execution(
         "status": _status_for_phase(execution.phase),
         "reservation_id": execution.reservation_id,
         "blocker": execution.blocker,
+        "progress_note": execution.progress_note,
         "title": plan.title if plan is not None else execution.id,
         "goal": plan.title if plan is not None else "",
         "required_items": (
@@ -121,6 +122,10 @@ def encode_execution(
                 "completed_action_ids": list(package.completed_action_ids),
                 "status": package.status.value,
                 "assigned_worker": package.assigned_worker,
+                "current_batch": package.current_batch,
+                "current_action": package.current_action,
+                "blocker": package.blocker,
+                "worker_history": list(package.worker_history),
                 "required_items": _materials(packages_by_id[package.id].required_items)
                 if package.id in packages_by_id
                 else {},
@@ -162,10 +167,18 @@ def decode_execution(value: Mapping[str, Any]) -> ExecutionState:
             ),
             status=PackageStatus(str(package.get("status", "pending"))),
             assigned_worker=str(package.get("assigned_worker", "")),
+            current_batch=int(package.get("current_batch", 0)),
+            current_action=int(package.get("current_action", 0)),
+            blocker=str(package.get("blocker", "")),
+            worker_history=tuple(
+                str(value) for value in package.get("worker_history", ())
+            ),
         )
         for package in _mapping_sequence(value.get("work_packages"))
     )
     phase_value = str(value.get("phase") or _phase_for_status(value.get("status")))
+    verification_state = _mapping(value.get("verification_state"))
+    measured_rates = _mapping(verification_state.get("measured_rates"))
     return ExecutionState(
         id=str(value.get("execution_id") or value.get("id") or ""),
         plan_id=str(value.get("plan_id", "")),
@@ -177,6 +190,19 @@ def decode_execution(value: Mapping[str, Any]) -> ExecutionState:
         packages=packages,
         reservation_id=str(value.get("reservation_id", "")),
         blocker=str(value.get("blocker", "")),
+        progress_note=str(value.get("progress_note", "")),
+        mission_id=str(value.get("mission_id", "")),
+        mission_stage_id=str(value.get("mission_stage_id", "")),
+        mission_envelope_hash=str(value.get("mission_envelope_hash", "")),
+        measured_rates=tuple(
+            (str(name), float(rate))
+            for name, rate in sorted(measured_rates.items())
+        ),
+        required_items=tuple(
+            MaterialAmount(str(name), int(amount))
+            for name, amount in sorted(_mapping(value.get("required_items")).items())
+            if int(amount) > 0
+        ),
     )
 
 
@@ -234,6 +260,10 @@ def _mapping_sequence(value: object) -> tuple[Mapping[str, Any], ...]:
     if not isinstance(value, list | tuple):
         return ()
     return tuple(item for item in value if isinstance(item, Mapping))
+
+
+def _mapping(value: object) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
 
 
 def _status_for_phase(phase: ExecutionPhase) -> str:

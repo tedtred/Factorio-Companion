@@ -116,7 +116,14 @@ class FakeMissionBridge:
             ]
         }
 
-    def stage_mission(self, mission, research_plans=()):
+    def stage_mission(
+        self,
+        mission,
+        research_plans=(),
+        *,
+        catalog_profile=None,
+        module_templates=(),
+    ):
         stored = MissionState.from_dict(
             {
                 **mission.to_dict(),

@@ -27,8 +27,12 @@ from factorio_companion.models import (
 )
 from factorio_companion.reasoners import ReasonerDecision
 from factorio_companion.state_store import CompanionStateStore
-from factorio_companion.tasks import CompanionTask, StepType, TaskStatus
-from scripts.run_headless_60spm import HeadlessScenario
+from factorio_companion.domain.execution import (
+    ExecutionPhase,
+    ExecutionState,
+)
+from factorio_companion.headless.execution import advance_execution, load_execution
+from factorio_companion.headless import HeadlessScenario
 from scripts.run_headless_fluid import mutate
 
 
@@ -139,98 +143,62 @@ def current_stage(mission: MissionState) -> MissionStage | None:
     )
 
 
-def stage_task(
+def stage_execution(
     bridge: FactorioBridge,
     mission_id: str,
     stage_id: str,
-) -> CompanionTask | None:
+) -> ExecutionState | None:
     matches = [
-        task
-        for task in bridge.tasks()
-        if task.mission_id == mission_id
-        and task.mission_stage_id == stage_id
-        and task.status != TaskStatus.CANCELLED
+        execution
+        for execution in bridge.executions()
+        if execution.mission_id == mission_id
+        and execution.mission_stage_id == stage_id
+        and execution.phase != ExecutionPhase.CANCELLED
     ]
     if not matches:
         return None
     if len(matches) != 1:
         raise AssertionError(
-            f"stage {stage_id} has {len(matches)} authoritative tasks"
+            f"stage {stage_id} has {len(matches)} authoritative executions"
         )
     return matches[0]
 
 
-def drive_verification(
+def drive_stage_execution(
     bridge: FactorioBridge,
-    task_id: str,
+    execution_id: str,
     timeout: float,
-) -> CompanionTask:
+) -> ExecutionState:
     deadline = time.monotonic() + timeout
     last_note = ""
     last_reported_at = 0.0
     while time.monotonic() < deadline:
-        task = next(item for item in bridge.tasks() if item.id == task_id)
-        if task.status == TaskStatus.COMPLETE:
-            return task
-        if task.status == TaskStatus.BLOCKED:
+        execution = load_execution(bridge, execution_id)
+        if execution.phase == ExecutionPhase.COMPLETE:
+            return execution
+        if execution.phase == ExecutionPhase.BLOCKED:
             raise RuntimeError(
-                f"{task.mission_stage_id} blocked: "
-                f"{task.blocker or task.progress_note}"
+                f"{execution.mission_stage_id} blocked: "
+                f"{execution.blocker or execution.progress_note}"
             )
-        step = task.next_step()
-        if step is None:
-            raise RuntimeError(
-                f"{task.mission_stage_id} has no current verification step"
-            )
-        if step.type != StepType.VERIFY:
-            raise RuntimeError(
-                f"fixture left {task.mission_stage_id} at {step.type.value}, "
-                "not verification"
-            )
-        bridge.worker_step(task.id, step)
+        if execution.phase == ExecutionPhase.CANCELLED:
+            raise RuntimeError(f"{execution.mission_stage_id} was cancelled")
+        advance_execution(bridge, execution)
         now = time.monotonic()
-        if task.progress_note != last_note and (
-            "measuring" in task.progress_note
-            or "warming" in task.progress_note
+        if execution.progress_note != last_note and (
+            "measuring" in execution.progress_note
+            or "warming" in execution.progress_note
         ) and now - last_reported_at >= 2:
             print(
-                f"  {task.mission_stage_id}: {task.progress_note}",
+                f"  {execution.mission_stage_id}: "
+                f"{execution.progress_note}",
                 flush=True,
             )
-            last_note = task.progress_note
+            last_note = execution.progress_note
             last_reported_at = now
         time.sleep(0.01)
     raise TimeoutError(
-        f"{task_id} did not verify within {timeout:g} seconds"
-    )
-
-
-def fast_forward_production_verification(
-    scenario: HeadlessScenario,
-    bridge: FactorioBridge,
-    task: CompanionTask,
-    timeout: float,
-) -> CompanionTask:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        result = mutate(
-            scenario,
-            {
-                "action": "instant_verify",
-                "task_id": task.id,
-            },
-        )
-        if result.get("ok"):
-            return next(item for item in bridge.tasks() if item.id == task.id)
-        if not result.get("pending"):
-            raise RuntimeError(
-                f"{task.mission_stage_id} fixture verification failed: "
-                f"{result.get('error', result)}"
-            )
-        time.sleep(0.05)
-    raise TimeoutError(
-        f"{task.id} fixture verification did not settle within "
-        f"{timeout:g} seconds"
+        f"{execution_id} did not complete within {timeout:g} seconds"
     )
 
 
@@ -238,24 +206,24 @@ def stage_record(
     scenario: HeadlessScenario,
     store: CompanionStateStore,
     stage: MissionStage,
-    task: CompanionTask,
+    execution: ExecutionState,
 ) -> dict[str, Any]:
     if not stage.plan_ids:
         raise AssertionError(f"{stage.id} completed without a plan")
     plan = store.load_plan(stage.plan_ids[-1])
     if plan is None:
         raise AssertionError(f"SQLite did not retain {stage.plan_ids[-1]}")
-    if plan.revision_hash != task.revision_hash:
+    if plan.revision_hash != execution.revision_hash:
         raise AssertionError(
-            f"{stage.id} plan/task hashes differ: "
-            f"{plan.revision_hash} != {task.revision_hash}"
+            f"{stage.id} plan/execution hashes differ: "
+            f"{plan.revision_hash} != {execution.revision_hash}"
         )
     if plan.mission_envelope_hash == "":
         raise AssertionError(f"{stage.id} has no mission envelope binding")
     report = scenario.remote(
         "factorio_companion_test_helper",
         "report",
-        task.id,
+        execution.id,
     )
     return {
         "stage_id": stage.id,
@@ -273,7 +241,7 @@ def stage_record(
             report.get("committed_by_worker", {})
         ),
         "measured_rates": dict(report.get("measured_rates", {})),
-        "progress_note": task.progress_note,
+        "progress_note": execution.progress_note,
     }
 
 
@@ -326,7 +294,6 @@ def run_campaign(
     scenario: HeadlessScenario,
     timeout: float,
     *,
-    live_production: bool = False,
     stop_after_stage: str = "",
 ) -> dict[str, Any]:
     bridge = scenario.bridge()
@@ -357,7 +324,7 @@ def run_campaign(
     )
     construction_results: list[dict[str, Any]] = []
     research_results: list[dict[str, Any]] = []
-    completed_task_ids: set[str] = set()
+    completed_execution_ids: set[str] = set()
     service_restart = False
     save_reload = False
     deadline = time.monotonic() + timeout
@@ -440,8 +407,8 @@ def run_campaign(
                     engine.advance_mission(mission_id)
                 continue
 
-            task = stage_task(bridge, mission_id, stage.id)
-            if task is None:
+            execution = stage_execution(bridge, mission_id, stage.id)
+            if execution is None:
                 if mission.status == MissionStatus.PAUSED_STRATEGY:
                     summary = store.mission_summary(mission_id) or {}
                     scenario.save("fc-rocket-campaign-planning-failure")
@@ -450,47 +417,21 @@ def run_campaign(
                         f"{summary.get('summary', mission.blocker)}"
                     )
                 continue
-            if task.status == TaskStatus.BLOCKED:
+            if execution.phase == ExecutionPhase.BLOCKED:
                 raise RuntimeError(
                     f"{stage.id} blocked: "
-                    f"{task.blocker or task.progress_note}"
+                    f"{execution.blocker or execution.progress_note}"
                 )
-            if task.id not in completed_task_ids:
-                next_step = task.next_step()
-                if (
-                    task.status != TaskStatus.COMPLETE
-                    and next_step is not None
-                    and next_step.type != StepType.VERIFY
-                ):
-                    result = mutate(
-                        scenario,
-                        {
-                            "action": "instant_complete",
-                            "task_id": task.id,
-                        },
-                    )
-                    if result.get("next_step") != "verify":
-                        raise AssertionError(
-                            f"{stage.id} fixture stopped at "
-                            f"{result.get('next_step')}"
-                        )
+            if execution.id not in completed_execution_ids:
                 verification_timeout = min(
                     240,
                     max(30, deadline - time.monotonic()),
                 )
-                if task.verification.get("targets") and not live_production:
-                    task = fast_forward_production_verification(
-                        scenario,
-                        bridge,
-                        task,
-                        verification_timeout,
-                    )
-                else:
-                    task = drive_verification(
-                        bridge,
-                        task.id,
-                        verification_timeout,
-                    )
+                execution = drive_stage_execution(
+                    bridge,
+                    execution.id,
+                    verification_timeout,
+                )
                 canonical = canonical_mission(bridge, mission_id)
                 canonical_stage = next(
                     value
@@ -502,11 +443,14 @@ def run_campaign(
                         scenario,
                         store,
                         canonical_stage,
-                        task,
+                        execution,
                     )
                 )
-                completed_task_ids.add(task.id)
-                print(f"  complete: {task.progress_note}", flush=True)
+                completed_execution_ids.add(execution.id)
+                print(
+                    f"  complete: {execution.progress_note}",
+                    flush=True,
+                )
 
                 if stop_after_stage == stage.id:
                     response = bridge.mission_step(mission_id)
@@ -554,7 +498,7 @@ def run_campaign(
                             "surfaces": list(planning_snapshot.surfaces),
                             "planets": list(planning_snapshot.planets),
                             "paused": planning_snapshot.paused,
-                            "tasks": list(planning_snapshot.tasks),
+                            "executions": list(planning_snapshot.executions),
                             "supply_chests": dict(
                                 planning_snapshot.supply_chests
                             ),
@@ -647,16 +591,16 @@ def run_campaign(
                     f"{record['stage_id']} lacks capability/hash binding"
                 )
         final_capabilities = bridge.capabilities("player")
-        launch_task = next(
-            task
-            for task in bridge.tasks()
-            if task.mission_id == mission_id
-            and task.mission_stage_id == "stage-150-rocket-launch"
+        launch_execution = next(
+            execution
+            for execution in bridge.executions()
+            if execution.mission_id == mission_id
+            and execution.mission_stage_id == "stage-150-rocket-launch"
         )
         launch_report = scenario.remote(
             "factorio_companion_test_helper",
             "report",
-            launch_task.id,
+            launch_execution.id,
         )
         if int(launch_report.get("rockets_launched", 0)) != 1:
             raise AssertionError(
@@ -669,14 +613,9 @@ def run_campaign(
         return {
             "scenario": "rocket-campaign-scripted-model",
             "fixture_mode": (
-                "authoritative mission/research/structural contracts with "
-                + (
-                    "live production windows and fixture-fast-forwarded "
-                    "construction travel"
-                    if live_production
-                    else "fixture-fast-forwarded construction travel and "
-                    "production windows"
-                )
+                "authoritative mission, physical construction, and live "
+                "verification; helper mutations only prepare the world and "
+                "complete approved research"
             ),
             "mission_id": mission_id,
             "mission_status": mission.status.value,
@@ -710,7 +649,7 @@ def run_campaign(
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Run the fixture-fast-forwarded, one-grant Nauvis rocket campaign."
+            "Run the physically executed, one-grant Nauvis rocket campaign."
         )
     )
     parser.add_argument(
@@ -720,14 +659,6 @@ def main() -> int:
     parser.add_argument("--rcon-port", type=int, default=27030)
     parser.add_argument("--timeout", type=float, default=1200)
     parser.add_argument("--keep-container", action="store_true")
-    parser.add_argument(
-        "--live-production",
-        action="store_true",
-        help=(
-            "Measure every production window live instead of relying on "
-            "the helper-only campaign fast-forward."
-        ),
-    )
     parser.add_argument(
         "--stop-after-stage",
         default="",
@@ -751,7 +682,6 @@ def main() -> int:
         result = run_campaign(
             scenario,
             args.timeout,
-            live_production=args.live_production,
             stop_after_stage=args.stop_after_stage,
         )
         result["fixture"] = fixture

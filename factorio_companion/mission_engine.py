@@ -4057,7 +4057,7 @@ class MissionEngine:
                         "surfaces": list(snapshot.surfaces),
                         "planets": list(snapshot.planets),
                         "paused": snapshot.paused,
-                        "tasks": list(snapshot.tasks),
+                        "executions": list(snapshot.executions),
                         "supply_chests": dict(snapshot.supply_chests),
                         "workers": dict(snapshot.workers),
                         "production": dict(snapshot.production),
@@ -4362,15 +4362,11 @@ class MissionEngine:
         catalog_profile: CatalogProfile | None = None,
         module_templates: tuple[ModuleTemplate, ...] = (),
     ) -> dict[str, Any]:
-        try:
-            return self.bridge.stage_mission(
-                mission,
-                catalog_profile=catalog_profile,
-                module_templates=module_templates,
-            )
-        except TypeError:
-            # Compatibility for protocol-v1 test doubles and older adapters.
-            return self.bridge.stage_mission(mission)
+        return self.bridge.stage_mission(
+            mission,
+            catalog_profile=catalog_profile,
+            module_templates=module_templates,
+        )
 
     def _campaign_profile(self, mission: MissionState) -> CatalogProfile:
         if self.state_store is not None:

@@ -285,19 +285,19 @@ function plan_count_by_status()
   return counts
 end
 
-function task_count_by_status()
+function execution_count_by_status()
   local state = ensure_storage()
   local counts = {}
-  for _, task in pairs(state.executions) do
-    local status = task.status or "unknown"
+  for _, execution in pairs(state.executions) do
+    local status = execution.status or "unknown"
     counts[status] = (counts[status] or 0) + 1
   end
   return counts
 end
 
-function task_summary(task)
+function execution_summary(execution)
   local state = ensure_storage()
-  for _, package in ipairs(task.work_packages or {}) do
+  for _, package in ipairs(execution.work_packages or {}) do
     local seen = {}
     local history = {}
     for _, worker_id in ipairs(package.worker_history or {}) do
@@ -308,7 +308,7 @@ function task_summary(task)
       end
     end
     for _, action_id in ipairs(package.action_ids or {}) do
-      local key = tostring(task.revision_hash or "") .. ":" ..
+      local key = tostring(execution.revision_hash or "") .. ":" ..
         tostring(action_id)
       local execution = state.executed_actions[key]
       local worker_id = execution and tostring(execution.worker_id or "") or ""
@@ -321,28 +321,27 @@ function task_summary(task)
     package.worker_history = history
   end
   return {
-    id = task.id,
-    title = task.title,
-    skill = task.skill,
-    status = task.status,
-    current_step = task.current_step,
-    step_count = #(task.steps or {}),
-    progress_note = task.progress_note,
-    blocker = task.blocker,
-    target_player = task.target_player,
-    force = task.force,
-    surface = task.surface,
-    plan_id = task.plan_id,
-    revision_hash = task.revision_hash,
-    owner_player = task.owner_player or task.target_player,
-    assigned_worker = task.assigned_worker,
-    reservation_id = task.reservation_id,
-    work_packages = task.work_packages or {},
-    verification = task.verification or {},
-    verification_state = task.verification_state or {},
-    mission_id = task.mission_id or "",
-    mission_stage_id = task.mission_stage_id or "",
-    mission_envelope_hash = task.mission_envelope_hash or ""
+    id = execution.id,
+    execution_id = execution.id,
+    title = execution.title,
+    status = execution.status,
+    phase = execution.phase,
+    progress_note = execution.progress_note,
+    blocker = execution.blocker,
+    target_player = execution.target_player,
+    force = execution.force,
+    surface = execution.surface,
+    plan_id = execution.plan_id,
+    revision_hash = execution.revision_hash,
+    owner_player = execution.owner_player or execution.target_player,
+    assigned_worker = execution.assigned_worker,
+    reservation_id = execution.reservation_id,
+    work_packages = execution.work_packages or {},
+    verification = execution.verification or {},
+    verification_state = execution.verification_state or {},
+    mission_id = execution.mission_id or "",
+    mission_stage_id = execution.mission_stage_id or "",
+    mission_envelope_hash = execution.mission_envelope_hash or ""
   }
 end
 
@@ -381,24 +380,12 @@ mission_api.runtime_work_package_summary = function(package)
   }
 end
 
-mission_api.runtime_task_summary = function(task)
-  local summary = task_summary(task)
-  summary.execution_id = task.id
-  summary.phase = task.phase or (function()
-    if task.status == "complete" then return "complete" end
-    if task.status == "blocked" then return "blocked" end
-    if task.status == "cancelled" then return "cancelled" end
-    if task.status == "awaiting_approval" then return "inspect" end
-    if tonumber(task.current_step or 0) >= 3 then return "verify" end
-    if tonumber(task.current_step or 0) >= 2 then return "execute_packages" end
-    if tonumber(task.current_step or 0) >= 1 then return "reserve" end
-    return "inspect"
-  end)()
-  summary.goal = task.goal or ""
-  summary.steps = task.steps or {}
-  summary.required_items = task.required_items or {}
+mission_api.runtime_execution_summary = function(execution)
+  local summary = execution_summary(execution)
+  summary.goal = execution.goal or ""
+  summary.required_items = execution.required_items or {}
   summary.work_packages = {}
-  for _, package in ipairs(task.work_packages or {}) do
+  for _, package in ipairs(execution.work_packages or {}) do
     table.insert(
       summary.work_packages,
       mission_api.runtime_work_package_summary(package)
@@ -407,22 +394,26 @@ mission_api.runtime_task_summary = function(task)
   return summary
 end
 
-function task_details_text(task)
-  if task == nil then
-    return "Task not found."
+function execution_details_text(execution)
+  if execution == nil then
+    return "Execution not found."
   end
-  local step_text = "no active step"
-  local index = tonumber(task.current_step or 0) + 1
-  if task.steps ~= nil and task.steps[index] ~= nil then
-    step_text = tostring(task.steps[index].description or task.steps[index].id)
+  local complete_packages = 0
+  for _, package in ipairs(execution.work_packages or {}) do
+    if package.status == "complete" then
+      complete_packages = complete_packages + 1
+    end
   end
-  return task.id .. " [" .. tostring(task.status) .. "] " .. tostring(task.title) ..
-    ". Step " .. tostring(task.current_step or 0) .. "/" .. tostring(#(task.steps or {})) ..
-    ": " .. step_text .. ". " .. tostring(task.progress_note or "")
+  return execution.id .. " [" .. tostring(execution.status) .. "] " ..
+    tostring(execution.title) .. ". Phase " ..
+    tostring(execution.phase or "inspect") .. "; packages " ..
+    tostring(complete_packages) .. "/" ..
+    tostring(#(execution.work_packages or {})) .. ". " ..
+    tostring(execution.progress_note or "")
 end
 
 function task_counts_text()
-  local counts = task_count_by_status()
+  local counts = execution_count_by_status()
   return "Tasks awaiting/active/working/blocked/complete: " ..
     tostring(counts.awaiting_approval or 0) .. "/" ..
     tostring(counts.active or 0) .. "/" ..
@@ -486,8 +477,8 @@ function approve_plan(player, plan_id)
   plan.approved_tick = game.tick
   plan.approved_revision_hash = plan.revision_hash
   local task = nil
-  if plan.protocol_version == 2 and plan.task_id ~= nil then
-    task = state.executions[plan.task_id]
+  if plan.protocol_version == 2 and plan.execution_id ~= nil then
+    task = state.executions[plan.execution_id]
     if task == nil or task.revision_hash ~= plan.revision_hash then
       plan.status = "blocked"
       plan.errors = {"matching task revision was not found"}
@@ -495,6 +486,7 @@ function approve_plan(player, plan_id)
       return
     end
     task.status = "active"
+    task.phase = task.phase or "inspect"
     task.approved_by = player.name
     task.approved_by_index = player.index
     task.approved_tick = game.tick
@@ -505,7 +497,7 @@ function approve_plan(player, plan_id)
   end
   add_event("plan_approved", {
     plan_id = plan_id,
-    task_id = task and task.id or nil,
+    execution_id = task and task.id or nil,
     revision_hash = plan.revision_hash,
     protocol_version = plan.protocol_version or 1,
     player_index = player.index,
@@ -541,9 +533,11 @@ function deny_plan(player, plan_id)
   if clear_plan_preview ~= nil then
     clear_plan_preview(player.index)
   end
-  if plan.task_id ~= nil and state.executions[plan.task_id] ~= nil then
-    local task = state.executions[plan.task_id]
+  if plan.execution_id ~= nil and
+    state.executions[plan.execution_id] ~= nil then
+    local task = state.executions[plan.execution_id]
     task.status = "cancelled"
+    task.phase = "cancelled"
     task.progress_note = "Plan rejected by " .. player.name .. "."
     if release_task_reservation ~= nil then
       release_task_reservation(task, "cancelled")
@@ -553,33 +547,6 @@ function deny_plan(player, plan_id)
     end
   end
   print_to_player(player, "Denied plan " .. plan_id .. ".")
-end
-
-function approve_task(player, task_id)
-  local state = ensure_storage()
-  local task = state.executions[task_id]
-  if task == nil then
-    return false
-  end
-  if task.status ~= "awaiting_approval" and task.status ~= "drafted" then
-    print_to_player(player, "Task " .. task_id .. " is " .. tostring(task.status) .. " and cannot be approved.")
-    return true
-  end
-  local owner = task.owner_player or task.target_player
-  if owner ~= nil and owner ~= 0 and owner ~= player.index and not player.admin then
-    print_to_player(player, "Only the task owner or a server administrator can approve " .. task_id .. ".")
-    return true
-  end
-  task.status = "active"
-  task.approved_by = player.name
-  task.approved_tick = game.tick
-  add_event("task_approved", {
-    task_id = task_id,
-    player_index = player.index,
-    player_name = player.name
-  })
-  print_to_player(player, "Approved task " .. task_id .. ". I will keep working until it completes or blocks.")
-  return true
 end
 
 function release_input_allocations(task)
@@ -636,7 +603,7 @@ end
 function release_unstarted_input_allocations(task)
   local state = ensure_storage()
   for _, record in pairs(state.executed_actions) do
-    if tostring(record.task_id or "") == tostring(task.id or "") then
+    if tostring(record.execution_id or "") == tostring(task.id or "") then
       return
     end
   end
@@ -647,6 +614,7 @@ function cancel_task_record(task, actor_name, actor_index)
   local state = ensure_storage()
   release_unstarted_input_allocations(task)
   task.status = "cancelled"
+  task.phase = "cancelled"
   task.progress_note = "Cancelled by " .. actor_name .. "."
   if release_task_reservation ~= nil then
     release_task_reservation(task, "cancelled")
@@ -679,8 +647,8 @@ function cancel_task_record(task, actor_name, actor_index)
         state.rail_deliveries[service_id] or {}
     end
   end
-  add_event("task_cancelled", {
-    task_id = task.id,
+  add_event("execution_cancelled", {
+    execution_id = task.id,
     player_index = actor_index,
     player_name = actor_name
   })
@@ -819,7 +787,8 @@ mission_api.cancel_record = function(mission, actor_name, actor_index)
   end
   for plan_id, _ in pairs(plan_ids) do
     local plan = state.plans[plan_id]
-    local task = plan and plan.task_id and state.executions[plan.task_id] or nil
+    local task = plan and plan.execution_id and
+      state.executions[plan.execution_id] or nil
     if task ~= nil and task.status ~= "complete" and task.status ~= "cancelled" then
       cancel_task_record(task, actor_name, actor_index)
     end
@@ -927,11 +896,11 @@ end
 
 function task_list_text()
   local state = ensure_storage()
-  local lines = {"Companion tasks:"}
+  local lines = {"Companion executions:"}
   local any = false
   for _, task in pairs(state.executions) do
     any = true
-    table.insert(lines, " - " .. task_details_text(task))
+    table.insert(lines, " - " .. execution_details_text(task))
   end
   if not any then
     table.insert(lines, " - none yet")
@@ -1392,10 +1361,7 @@ function handle_fc(command)
 
   if action == "approve" then
     if rest == "" then
-      print_to_player(player, "Usage: /fc approve <task-id|plan-id>")
-      return
-    end
-    if approve_task(player, rest) then
+      print_to_player(player, "Usage: /fc approve <plan-id>")
       return
     end
     approve_plan(player, rest)
@@ -1404,7 +1370,7 @@ function handle_fc(command)
 
   if action == "cancel" then
     if rest == "" then
-      print_to_player(player, "Usage: /fc cancel <task-id>")
+      print_to_player(player, "Usage: /fc cancel <execution-id>")
       return
     end
     cancel_task(player, rest)
@@ -1604,10 +1570,13 @@ function handle_fc(command)
 
   if action == "task" then
     if rest == "" then
-      print_to_player(player, "Usage: /fc task <task-id>")
+      print_to_player(player, "Usage: /fc task <execution-id>")
       return
     end
-    print_to_player(player, task_details_text(ensure_storage().tasks[rest]))
+    print_to_player(
+      player,
+      execution_details_text(ensure_storage().executions[rest])
+    )
     return
   end
 

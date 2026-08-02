@@ -5,25 +5,23 @@ import json
 import time
 from pathlib import Path
 
-from run_headless_60spm import (
+from factorio_companion.headless import (
     ROOT,
     HeadlessScenario,
     depot_inventory,
-    make_plan,
+    make_science_plan,
 )
 from factorio_companion.bridge import FactorioBridge
-from factorio_companion.tasks import StepType, TaskStatus
+from factorio_companion.contracts import execution_id_for_plan
+from factorio_companion.domain.execution import ExecutionPhase, PackageStatus
+from factorio_companion.headless.execution import load_execution
 
 
 TEST_INTERFACE = "factorio_companion_test_helper"
 
 
-def task_for(bridge: FactorioBridge, task_id: str):
-    return next(task for task in bridge.tasks() if task.id == task_id)
-
-
 def stage_and_approve(bridge: FactorioBridge, scenario: HeadlessScenario, event_id: int):
-    plan = make_plan(bridge, event_id)
+    plan = make_science_plan(bridge, event_id)
     validation = bridge.validate_plan(plan)
     if validation.get("status") != "valid":
         raise AssertionError(f"plan {plan.plan_id} failed validation: {validation}")
@@ -31,15 +29,23 @@ def stage_and_approve(bridge: FactorioBridge, scenario: HeadlessScenario, event_
     approval = scenario.remote(TEST_INTERFACE, "approve", plan.plan_id)
     if not approval.get("ok"):
         raise AssertionError(f"could not approve {plan.plan_id}: {approval}")
-    return plan, plan.to_task().id
+    return plan, execution_id_for_plan(plan.to_dict())
 
 
-def advance_current_step(bridge: FactorioBridge, task_id: str, expected: StepType):
-    task = task_for(bridge, task_id)
-    step = task.next_step()
-    if step is None or step.type != expected:
-        raise AssertionError(f"{task_id} expected {expected.value}, got {step}")
-    return bridge.worker_step(task_id, step)
+def advance_phase(
+    bridge: FactorioBridge,
+    execution_id: str,
+    expected: ExecutionPhase,
+) -> dict:
+    execution = load_execution(bridge, execution_id)
+    if execution.phase != expected:
+        raise AssertionError(
+            f"{execution_id} expected {expected.value}, got "
+            f"{execution.phase.value}"
+        )
+    if not execution.packages:
+        raise AssertionError(f"{execution_id} has no work packages")
+    return bridge.work_package_step(execution_id, execution.packages[0].id)
 
 
 def cancel(scenario: HeadlessScenario, task_id: str) -> dict:
@@ -62,13 +68,13 @@ def test_overlap_queue(scenario: HeadlessScenario, bridge: FactorioBridge) -> di
     if first.entity_previews != second.entity_previews:
         raise AssertionError("overlap fixture plans did not use identical build tiles")
 
-    advance_current_step(bridge, first_task, StepType.INSPECT)
-    reserved = advance_current_step(bridge, first_task, StepType.RESERVE_MATERIALS)
+    advance_phase(bridge, first_task, ExecutionPhase.INSPECT)
+    reserved = advance_phase(bridge, first_task, ExecutionPhase.RESERVE)
     if reserved.get("status") != "complete":
         raise AssertionError(f"first plan did not reserve resources: {reserved}")
 
-    advance_current_step(bridge, second_task, StepType.INSPECT)
-    queued = advance_current_step(bridge, second_task, StepType.RESERVE_MATERIALS)
+    advance_phase(bridge, second_task, ExecutionPhase.INSPECT)
+    queued = advance_phase(bridge, second_task, ExecutionPhase.RESERVE)
     if queued.get("status") != "working" or "queued behind" not in str(queued.get("message")):
         raise AssertionError(f"overlapping plan was not queued: {queued}")
 
@@ -78,7 +84,10 @@ def test_overlap_queue(scenario: HeadlessScenario, bridge: FactorioBridge) -> di
         raise AssertionError("first overlap plan did not own an active reservation")
     if second_report.get("reservation") is not None:
         raise AssertionError("queued overlap plan acquired a reservation")
-    if any(package.get("assigned_worker") for package in second_report["task"]["work_packages"]):
+    if any(
+        package.get("assigned_worker")
+        for package in second_report["execution"]["work_packages"]
+    ):
         raise AssertionError("queued overlap plan shared a package worker")
     if second_report["committed_actions"] != 0 or second_report["built_actions"] != 0:
         raise AssertionError("queued overlap plan mutated shared build tiles")
@@ -97,7 +106,7 @@ def test_post_approval_obstruction(
     bridge: FactorioBridge,
 ) -> dict:
     plan, task_id = stage_and_approve(bridge, scenario, 62001)
-    advance_current_step(bridge, task_id, StepType.INSPECT)
+    advance_phase(bridge, task_id, ExecutionPhase.INSPECT)
     before = depot_inventory(report(scenario, task_id))
     obstruction = scenario.remote(
         TEST_INTERFACE,
@@ -107,7 +116,7 @@ def test_post_approval_obstruction(
     if not obstruction.get("ok"):
         raise AssertionError(f"could not insert fixture obstruction: {obstruction}")
 
-    blocked = advance_current_step(bridge, task_id, StepType.RESERVE_MATERIALS)
+    blocked = advance_phase(bridge, task_id, ExecutionPhase.RESERVE)
     if blocked.get("status") != "blocked" or "new plan revision" not in str(blocked.get("error")):
         raise AssertionError(f"post-approval obstruction did not block revision: {blocked}")
     after = depot_inventory(report(scenario, task_id))
@@ -135,8 +144,8 @@ def test_inventory_rollback_and_cancel(
     timeout: float,
 ) -> dict:
     plan, task_id = stage_and_approve(bridge, scenario, 63001)
-    advance_current_step(bridge, task_id, StepType.INSPECT)
-    advance_current_step(bridge, task_id, StepType.RESERVE_MATERIALS)
+    advance_phase(bridge, task_id, ExecutionPhase.INSPECT)
+    advance_phase(bridge, task_id, ExecutionPhase.RESERVE)
     before = depot_inventory(report(scenario, task_id))
 
     filled = scenario.remote(
@@ -165,12 +174,15 @@ def test_inventory_rollback_and_cancel(
     deadline = time.monotonic() + timeout
     construction = report(scenario, task_id)
     while construction["committed_actions"] < 8 and time.monotonic() < deadline:
-        task = task_for(bridge, task_id)
-        if task.status == TaskStatus.BLOCKED:
-            raise AssertionError(f"construction blocked before cancellation: {task.blocker}")
-        for package in task.work_packages:
-            if package.get("status") != "complete":
-                bridge.work_package_step(task_id, str(package["id"]))
+        execution = load_execution(bridge, task_id)
+        if execution.phase == ExecutionPhase.BLOCKED:
+            raise AssertionError(
+                "construction blocked before cancellation: "
+                f"{execution.blocker}"
+            )
+        for package in execution.packages:
+            if package.status != PackageStatus.COMPLETE:
+                bridge.work_package_step(task_id, package.id)
         time.sleep(0.015)
         construction = report(scenario, task_id)
     if construction["committed_actions"] < 8:
@@ -178,8 +190,8 @@ def test_inventory_rollback_and_cancel(
 
     built_before = construction["built_actions"]
     cancelled = cancel(scenario, task_id)
-    if cancelled["task"]["status"] != "cancelled":
-        raise AssertionError(f"task did not cancel: {cancelled}")
+    if cancelled["execution"]["status"] != "cancelled":
+        raise AssertionError(f"execution did not cancel: {cancelled}")
     after_cancel = report(scenario, task_id)
     if after_cancel["built_actions"] != built_before:
         raise AssertionError("cancellation removed already-built entities")
@@ -190,7 +202,7 @@ def test_inventory_rollback_and_cancel(
             raise AssertionError(f"worker kept moving after cancellation: {worker}")
     if any(
         package.get("status") not in {"complete", "cancelled"}
-        for package in after_cancel["task"]["work_packages"]
+        for package in after_cancel["execution"]["work_packages"]
     ):
         raise AssertionError("cancellation left a package assigned")
     return {

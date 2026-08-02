@@ -12,6 +12,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from factorio_companion.bridge import BridgeError, FactorioBridge
+from factorio_companion.contracts import execution_id_for_plan
+from factorio_companion.domain.execution import ExecutionPhase
+from factorio_companion.headless.execution import advance_execution, load_execution
 from factorio_companion.copilot_models import (
     MissionEnvelope,
     MissionSpec,
@@ -24,8 +27,7 @@ from factorio_companion.mission_engine import (
 )
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
 from factorio_companion.procedural_planner import PrototypeCatalog
-from factorio_companion.tasks import StepType, TaskStatus
-from scripts.run_headless_60spm import (
+from factorio_companion.headless import (
     INITIAL_DEPOT,
     HeadlessScenario,
     depot_inventory,
@@ -175,23 +177,18 @@ def drive(
     reloaded_save = False
     last_progress_at = 0.0
     while time.monotonic() < deadline:
-        task = next(item for item in bridge.tasks() if item.id == task_id)
-        if task.status == TaskStatus.COMPLETE:
+        task = load_execution(bridge, task_id)
+        if task.phase == ExecutionPhase.COMPLETE:
             return bridge, {
                 "service_restart": restarted_service,
                 "save_reload": reloaded_save,
             }
-        if task.status == TaskStatus.BLOCKED:
+        if task.phase == ExecutionPhase.BLOCKED:
             raise RuntimeError(
                 f"task blocked: {task.blocker or task.progress_note}"
             )
-        step = task.next_step()
-        if step is None:
-            raise RuntimeError(
-                "rocket-construction task has no next step but is not complete"
-            )
         completed_actions = sum(
-            int(package.get("current_action", 0))
+            len(package.completed_action_ids)
             for package in task.work_packages
         )
         if (
@@ -204,7 +201,7 @@ def drive(
             continue
 
         report = None
-        if step.type == StepType.VERIFY:
+        if task.phase == ExecutionPhase.VERIFY:
             report = scenario.remote(
                 "factorio_companion_test_helper",
                 "report",
@@ -221,7 +218,7 @@ def drive(
                 and not reloaded_save
                 and 5 <= completed_parts
                 < int(
-                    report["task"]
+                    report["execution"]
                     .get("verification", {})
                     .get("contracts", {})
                     .get("required_parts", 100)
@@ -237,9 +234,8 @@ def drive(
         now = time.monotonic()
         if now - last_progress_at >= 5:
             package_progress = ", ".join(
-                f"{package.get('id')}:{package.get('status')}"
-                f"/{package.get('current_batch', 0)}:"
-                f"{package.get('current_action', 0)}"
+                f"{package.id}:{package.status.value}"
+                f"/{package.current_batch}:{package.current_action}"
                 for package in task.work_packages
             )
             parts = ""
@@ -249,27 +245,17 @@ def drive(
                     + str(report["rocket_silos"][0].get("rocket_parts", 0))
                 )
             print(
-                f"{task.status.value} step={task.current_step} "
+                f"{task.phase.value} "
                 f"{package_progress}{parts} | {task.progress_note}",
                 flush=True,
             )
             last_progress_at = now
 
         try:
-            if step.type == StepType.EXECUTE_PACKAGES:
-                for package in task.work_packages:
-                    if package.get("status") != "complete":
-                        bridge.work_package_step(
-                            task.id,
-                            str(package["id"]),
-                        )
-            else:
-                bridge.worker_step(task.id, step)
+            advance_execution(bridge, task)
         except BridgeError as exc:
-            refreshed = next(
-                item for item in bridge.tasks() if item.id == task_id
-            )
-            if refreshed.status == TaskStatus.BLOCKED:
+            refreshed = load_execution(bridge, task_id)
+            if refreshed.phase == ExecutionPhase.BLOCKED:
                 detail = (
                     refreshed.blocker
                     or refreshed.progress_note
@@ -302,13 +288,14 @@ def assert_acceptance(
         raise AssertionError(
             report.get("error", "fixture report failed")
         )
-    if report["task"]["status"] != "complete":
+    if report["execution"]["status"] != "complete":
         raise AssertionError(
-            f"rocket construction did not complete: {report['task']}"
+            "rocket construction did not complete: "
+            f"{report['execution']}"
         )
     if (
         report["plan"]["approved_revision_hash"] != plan.revision_hash
-        or report["task"]["revision_hash"] != plan.revision_hash
+        or report["execution"]["revision_hash"] != plan.revision_hash
     ):
         raise AssertionError("rocket-construction revision hash changed")
     if report["committed_actions"] != report["planned_actions"]:
@@ -408,7 +395,7 @@ def assert_acceptance(
         raise AssertionError(
             f"completed package replay mutated state: {before} -> {after}"
         )
-    note = str(report["task"].get("progress_note", ""))
+    note = str(report["execution"].get("progress_note", ""))
     if "verified" not in note:
         raise AssertionError(
             f"task did not report authoritative verification: {note}"
@@ -492,7 +479,7 @@ def main() -> int:
             raise AssertionError(
                 f"mission envelope did not grant subplan: {staged}"
             )
-        task_id = plan.to_task().id
+        task_id = execution_id_for_plan(plan.to_dict())
         bridge, restarts = drive(
             scenario,
             task_id,

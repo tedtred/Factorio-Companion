@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from factorio_companion.bridge import BridgeError, FactorioBridge
 from factorio_companion.config import Settings
-from factorio_companion.copilot_models import GoalSpec, PlanRevision
+from factorio_companion.copilot_models import GoalSpec, PlanAction, PlanRevision
 from factorio_companion.models import Position
 
 
@@ -55,7 +55,15 @@ class LiveBridgeTests(unittest.TestCase):
             ),
             title="Live gate check",
             summary="No-op plan used by the headless integration harness.",
-            actions=(),
+            actions=(
+                PlanAction(
+                    id=f"live-move-{suffix}",
+                    type="move_to",
+                    description="Exercise the approval gate.",
+                    payload={"position": {"x": 0, "y": 0}},
+                    idempotency_key=f"live-move-{suffix}",
+                ),
+            ),
             anchor=Position(0, 0),
         )
 
@@ -71,11 +79,13 @@ class LiveBridgeTests(unittest.TestCase):
         self.bridge.ack_events([event.id])
         self.assertNotIn(event.id, {item.id for item in self.bridge.poll()})
 
-        task = plan.to_task()
+        execution_id = str(first["execution"]["id"])
         with self.assertRaisesRegex(BridgeError, "not active"):
-            self.bridge.worker_step(task.id, task.steps[0])
-        stored = next(item for item in self.bridge.tasks() if item.id == task.id)
-        self.assertEqual(stored.status.value, "awaiting_approval")
+            self.bridge.work_package_step(execution_id, "package-1")
+        stored = next(
+            item for item in self.bridge.executions() if item.id == execution_id
+        )
+        self.assertEqual(stored.phase.value, "inspect")
 
 
 if __name__ == "__main__":

@@ -18,15 +18,15 @@ from factorio_companion.copilot_models import (
     MissionStatus,
 )
 from factorio_companion.capabilities.fish import FishGatheringCapabilityPlanner
+from factorio_companion.domain.execution import ExecutionPhase
+from factorio_companion.headless.execution import advance_execution
 from factorio_companion.mission_engine import (
     RuleBasedMissionStrategist,
 )
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
 from factorio_companion.procedural_planner import PrototypeCatalog
-from factorio_companion.tasks import TaskStatus
-from scripts.run_headless_60spm import HeadlessScenario
+from factorio_companion.headless import HeadlessScenario
 from scripts.run_headless_fluid import mutate
-from scripts.run_headless_legacy_campaign import advance_campaign_task
 
 
 def prepare_world(scenario: HeadlessScenario) -> None:
@@ -189,24 +189,27 @@ def stage_fish_plan(bridge, scenario: HeadlessScenario):
 def drive(bridge, plan_id: str, timeout: float) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        task = next(
+        execution = next(
             (
                 value
-                for value in bridge.tasks()
+                for value in bridge.executions()
                 if value.plan_id == plan_id
             ),
             None,
         )
-        if task is None:
-            raise RuntimeError("fish task disappeared")
-        if task.status == TaskStatus.COMPLETE:
+        if execution is None:
+            raise RuntimeError("fish execution disappeared")
+        if execution.phase == ExecutionPhase.COMPLETE:
             return
-        if task.status in {TaskStatus.BLOCKED, TaskStatus.CANCELLED}:
+        if execution.phase in {
+            ExecutionPhase.BLOCKED,
+            ExecutionPhase.CANCELLED,
+        }:
             raise RuntimeError(
-                f"fish task {task.status.value}: "
-                f"{task.blocker or task.progress_note}"
+                f"fish execution {execution.phase.value}: "
+                f"{execution.blocker or execution.progress_note}"
             )
-        advance_campaign_task(bridge, task)
+        advance_execution(bridge, execution)
         time.sleep(0.1)
     raise TimeoutError("fish gathering did not complete")
 

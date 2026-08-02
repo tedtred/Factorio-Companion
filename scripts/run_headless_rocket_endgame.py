@@ -11,6 +11,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from factorio_companion.bridge import BridgeError
+from factorio_companion.contracts import execution_id_for_plan
 from factorio_companion.copilot_models import MissionStage, MissionStatus
 from factorio_companion.capabilities.rocket_launch import RocketLaunchCapabilityPlanner
 from factorio_companion.mission_engine import (
@@ -18,7 +19,7 @@ from factorio_companion.mission_engine import (
 )
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
 from factorio_companion.procedural_planner import PrototypeCatalog
-from scripts.run_headless_60spm import HeadlessScenario
+from factorio_companion.headless import HeadlessScenario
 from scripts.run_headless_rocket_construction import (
     assert_acceptance as assert_construction,
 )
@@ -190,7 +191,9 @@ def main() -> int:
             raise AssertionError(
                 f"construction subplan was not auto-granted: {staged}"
             )
-        construction_task_id = construction_plan.to_task().id
+        construction_task_id = execution_id_for_plan(
+            construction_plan.to_dict()
+        )
         bridge, construction_restarts = drive_construction(
             scenario,
             construction_task_id,
@@ -247,7 +250,7 @@ def main() -> int:
             raise AssertionError(
                 f"launch subplan was not auto-granted: {staged}"
             )
-        launch_task_id = launch_plan.to_task().id
+        launch_task_id = execution_id_for_plan(launch_plan.to_dict())
         bridge, launch_restarts = drive_launch(
             scenario,
             launch_task_id,

@@ -17,7 +17,7 @@ function plan_summary(plan)
     tag_count = #(plan.tags or {}),
     summary = plan.summary,
     risk = plan.risk,
-    task_id = plan.task_id,
+    execution_id = plan.execution_id,
     approved_revision_hash = plan.approved_revision_hash
   }
 end
@@ -693,7 +693,7 @@ end
 function bridge_stage_plan(payload)
   local state = ensure_storage()
   local plan = payload.plan
-  local task = payload.execution or payload.task
+  local execution = payload.execution
   local ok, error_message = validate_plan_shape(plan)
   if not ok then
     return {ok = false, error = error_message}
@@ -701,19 +701,29 @@ function bridge_stage_plan(payload)
   if plan.revision_hash == nil or trim(plan.revision_hash) == "" then
     return {ok = false, error = "plan.revision_hash is required for protocol v2"}
   end
-  if type(task) ~= "table" or trim(task.id) == "" then
+  if type(execution) ~= "table" or trim(execution.id) == "" then
     return {
       ok = false,
       error = "execution is required for a staged protocol v2 plan"
     }
   end
-  if task.revision_hash ~= plan.revision_hash then
-    return {ok = false, error = "task revision hash does not match plan revision"}
+  if execution.revision_hash ~= plan.revision_hash then
+    return {
+      ok = false,
+      error = "execution revision hash does not match plan revision"
+    }
+  end
+  if tostring(execution.phase or "inspect") ~= "inspect" then
+    return {ok = false, error = "new execution must begin in inspect phase"}
+  end
+  if type(execution.work_packages) ~= "table" or
+    #(execution.work_packages or {}) == 0 then
+    return {ok = false, error = "execution requires at least one work package"}
   end
   local mission_context = nil
   if trim(plan.mission_id) ~= "" then
     local mission_ok, mission_error, context =
-      mission_api.validate_subplan(plan, task)
+      mission_api.validate_subplan(plan, execution)
     if not mission_ok then
       return {ok = false, error = mission_error}
     end
@@ -722,32 +732,35 @@ function bridge_stage_plan(payload)
 
   local existing = state.plans[plan.id]
   if existing ~= nil and existing.revision_hash == plan.revision_hash then
-    local existing_task = state.executions[existing.execution_id] or
-      state.executions[existing.task_id]
+    local existing_execution = state.executions[existing.execution_id]
     return {
       ok = true,
       plan = plan_summary(existing),
-      execution = existing_task and task_summary(existing_task) or nil,
-      task = existing_task and task_summary(existing_task) or nil
+      execution = existing_execution and
+        execution_summary(existing_execution) or nil
     }
   end
   if existing ~= nil and existing.status == "approved" then
-    local existing_task = state.executions[existing.task_id]
-    if existing_task ~= nil and tonumber(existing_task.current_step or 0) > 2 then
+    local existing_execution = state.executions[existing.execution_id]
+    if existing_execution ~= nil and
+      tostring(existing_execution.phase or "inspect") ~= "inspect" then
       return {
         ok = false,
         error = "the approved plan has started world mutations; cancel it and create a new goal instead"
       }
     end
-    if existing_task ~= nil then
-      release_unstarted_input_allocations(existing_task)
-      existing_task.status = "cancelled"
-      existing_task.progress_note = "Superseded by plan revision " .. tostring(plan.revision or "?") .. "."
+    if existing_execution ~= nil then
+      release_unstarted_input_allocations(existing_execution)
+      existing_execution.status = "cancelled"
+      existing_execution.phase = "cancelled"
+      existing_execution.progress_note =
+        "Superseded by plan revision " ..
+        tostring(plan.revision or "?") .. "."
       if release_task_reservation ~= nil then
-        release_task_reservation(existing_task, "superseded")
+        release_task_reservation(existing_execution, "superseded")
       end
       if release_task_workers ~= nil then
-        release_task_workers(existing_task)
+        release_task_workers(existing_execution)
       end
     end
     existing.status = "superseded"
@@ -758,19 +771,19 @@ function bridge_stage_plan(payload)
   plan.status = mission_context and "approved" or "pending_approval"
   plan.created_tick = game.tick
   plan.approved_revision_hash = mission_context and plan.revision_hash or nil
-  plan.task_id = task.id
-  plan.execution_id = task.id
-  task.status = mission_context and "active" or "awaiting_approval"
-  task.plan_id = plan.id
-  task.revision_hash = plan.revision_hash
-  task.owner_player = task.owner_player or task.target_player
-  task.progress_note = mission_context and
+  plan.execution_id = execution.id
+  execution.status = mission_context and "active" or "awaiting_approval"
+  execution.phase = "inspect"
+  execution.plan_id = plan.id
+  execution.revision_hash = plan.revision_hash
+  execution.owner_player = execution.owner_player or execution.target_player
+  execution.progress_note = mission_context and
     "Auto-granted inside the approved mission envelope." or
     "Waiting for plan approval."
-  task.work_packages = task.work_packages or {}
-  task.verification = task.verification or {}
-  task.verification_state = task.verification_state or {}
-  for _, package in ipairs(task.work_packages) do
+  execution.work_packages = execution.work_packages or {}
+  execution.verification = execution.verification or {}
+  execution.verification_state = execution.verification_state or {}
+  for _, package in ipairs(execution.work_packages) do
     package.status = package.status or "pending"
     package.assigned_worker = package.assigned_worker or ""
     package.worker_history = package.worker_history or {}
@@ -779,10 +792,9 @@ function bridge_stage_plan(payload)
     package.batch_supplied = package.batch_supplied or false
   end
   state.plans[plan.id] = plan
-  state.executions[task.id] = task
-  state.executions[task.id] = task
+  state.executions[execution.id] = execution
   if mission_context ~= nil then
-    mission_api.commit_subplan(mission_context, plan, task)
+    mission_api.commit_subplan(mission_context, plan, execution)
   end
 
   local rendered = render_plan_preview(plan)
@@ -792,14 +804,14 @@ function bridge_stage_plan(payload)
       stage_id = plan.mission_stage_id,
       envelope_hash = plan.mission_envelope_hash,
       plan_id = plan.id,
-      task_id = task.id,
+      execution_id = execution.id,
       revision_hash = plan.revision_hash,
       player_index = plan.target_player
     })
   else
     add_event("plan_pending_approval", {
       plan_id = plan.id,
-      task_id = task.id,
+      execution_id = execution.id,
       revision_hash = plan.revision_hash,
       protocol_version = 2,
       player_index = plan.target_player,
@@ -812,8 +824,7 @@ function bridge_stage_plan(payload)
     status = mission_context and "approved" or "pending_approval",
     rendered = rendered,
     plan = plan_summary(plan),
-    execution = task_summary(task),
-    task = task_summary(task)
+    execution = execution_summary(execution)
   }
 end
 

@@ -5,6 +5,7 @@ from .errors import (
     MissionStrategyRequired,
     TopologyValidationError,
 )
+from .compiled_execution import encode_compiled_execution, execution_id_for_plan
 from .mission import decode_mission, encode_mission
 from .plan_revision import (
     decode_execution,
@@ -30,7 +31,9 @@ __all__ = [
     "decode_execution",
     "decode_mission",
     "encode_action",
+    "encode_compiled_execution",
     "encode_execution",
     "encode_mission",
     "encode_plan_revision",
+    "execution_id_for_plan",
 ]

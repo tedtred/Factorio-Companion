@@ -1104,7 +1104,9 @@ mission_api.bridge_bootstrap_finalize = function(payload)
   end
   local contributing_workers = {}
   for _, committed in pairs(state.executed_actions or {}) do
-    local task = state.executions[tostring(committed.task_id or "")]
+    local task = state.executions[
+      tostring(committed.execution_id or "")
+    ]
     local worker_id = tostring(committed.worker_id or "")
     if task ~= nil and
       tostring(task.mission_id or "") == mission_id and

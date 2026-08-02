@@ -20,7 +20,7 @@ from factorio_companion.copilot_models import (
     WorkPackage,
 )
 from factorio_companion.models import Position
-from factorio_companion.tasks import StepType
+from factorio_companion.contracts import encode_compiled_execution
 
 
 class CopilotModelTests(unittest.TestCase):
@@ -180,7 +180,7 @@ class CopilotModelTests(unittest.TestCase):
         )
         self.assertNotEqual(plan.revision_hash, changed.revision_hash)
 
-    def test_plan_compiles_to_revision_bound_worker_task(self):
+    def test_plan_compiles_to_revision_bound_execution(self):
         plan = PlanRevision(
             plan_id="plan-1",
             revision=1,
@@ -202,21 +202,18 @@ class CopilotModelTests(unittest.TestCase):
             required_items={"assembling-machine-2": 1},
             anchor=Position(10, 20),
         )
-        task = plan.to_task()
-        self.assertEqual(task.plan_id, "plan-1")
-        self.assertEqual(task.revision_hash, plan.revision_hash)
-        self.assertEqual(task.owner_player, 2)
-        self.assertIn(StepType.RESERVE_MATERIALS, {step.type for step in task.steps})
-        self.assertIn(StepType.MOVE, {step.type for step in task.steps})
-        self.assertTrue(
-            all(
-                step.action.get("revision_hash") == plan.revision_hash
-                for step in task.steps
-                if step.type in {StepType.MOVE, StepType.BUILD, StepType.VERIFY}
-            )
+        execution = encode_compiled_execution(plan.to_dict())
+        self.assertEqual(execution["plan_id"], "plan-1")
+        self.assertEqual(execution["revision_hash"], plan.revision_hash)
+        self.assertEqual(execution["owner_player"], 2)
+        self.assertEqual(execution["phase"], "inspect")
+        self.assertNotIn("steps", execution)
+        self.assertEqual(
+            execution["work_packages"][0]["action_ids"],
+            ["build-1"],
         )
 
-    def test_fluid_registration_compiles_to_a_worker_step(self):
+    def test_fluid_registration_is_covered_by_an_execution_package(self):
         plan = PlanRevision(
             plan_id="plan-fluid",
             revision=1,
@@ -240,13 +237,13 @@ class CopilotModelTests(unittest.TestCase):
             anchor=Position(10, 20),
         )
 
-        task = plan.to_task()
+        execution = encode_compiled_execution(plan.to_dict())
 
-        self.assertIn(StepType.MOVE, {step.type for step in task.steps})
-        self.assertIn(
-            StepType.REGISTER_FLUID,
-            {step.type for step in task.steps},
+        self.assertEqual(
+            execution["work_packages"][0]["action_ids"],
+            ["register-lubricant"],
         )
+        self.assertEqual(plan.actions[0].type, "register_fluid")
 
     def test_package_plan_hash_and_lifecycle_bind_execution_contracts(self):
         endpoint = InputEndpoint(
@@ -286,15 +283,15 @@ class CopilotModelTests(unittest.TestCase):
             work_packages=(package,),
             verification=verification,
         )
-        task = plan.to_task()
+        execution = encode_compiled_execution(plan.to_dict())
+        self.assertEqual(execution["phase"], "inspect")
         self.assertEqual(
-            [step.type for step in task.steps],
-            [
-                StepType.INSPECT,
-                StepType.RESERVE_MATERIALS,
-                StepType.EXECUTE_PACKAGES,
-                StepType.VERIFY,
-            ],
+            execution["work_packages"][0]["id"],
+            "package-1",
+        )
+        self.assertEqual(
+            execution["verification"]["target_item"],
+            "automation-science-pack",
         )
         changed = PlanRevision(
             **{

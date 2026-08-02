@@ -26,8 +26,8 @@ from factorio_companion.models import (
 )
 from factorio_companion.reasoners import RuleBasedReasoner
 from factorio_companion.state_store import CompanionStateStore
-from factorio_companion.tasks import CompanionTask, TaskStatus
-from scripts.run_headless_60spm import (
+from factorio_companion.domain.execution import ExecutionPhase, ExecutionState
+from factorio_companion.headless import (
     HeadlessScenario,
     depot_inventory,
     drive,
@@ -187,20 +187,20 @@ def canonical_mission(
     )
 
 
-def construction_task(
+def construction_execution(
     bridge: FactorioBridge,
     mission_id: str,
-) -> CompanionTask | None:
+) -> ExecutionState | None:
     matches = [
-        task
-        for task in bridge.tasks()
-        if task.mission_id == mission_id
-        and task.mission_stage_id == "stage-020-north-ore-rail-outpost"
-        and task.status != TaskStatus.CANCELLED
+        execution
+        for execution in bridge.executions()
+        if execution.mission_id == mission_id
+        and execution.mission_stage_id == "stage-020-north-ore-rail-outpost"
+        and execution.phase != ExecutionPhase.CANCELLED
     ]
     if len(matches) > 1:
         raise AssertionError(
-            f"rail construction has {len(matches)} authoritative tasks"
+            f"rail construction has {len(matches)} authoritative executions"
         )
     return matches[0] if matches else None
 
@@ -251,7 +251,7 @@ def advance_to_construction(
     mission_id: str,
     *,
     expect_research: bool,
-) -> tuple[CompanionTask, list[dict[str, Any]]]:
+) -> tuple[ExecutionState, list[dict[str, Any]]]:
     research_results: list[dict[str, Any]] = []
     for _ in range(20):
         advanced = engine.advance_mission(mission_id)
@@ -273,13 +273,13 @@ def advance_to_construction(
             MissionStatus.CANCELLED,
         }:
             raise RuntimeError(f"mission {mission.status.value}: {mission.blocker}")
-        task = construction_task(bridge, mission_id)
-        if task is not None:
+        execution = construction_execution(bridge, mission_id)
+        if execution is not None:
             if expect_research and not research_results:
                 raise AssertionError(
                     "locked railway mission skipped its research stage"
                 )
-            return task, research_results
+            return execution, research_results
         stage = next(
             (value for value in mission.stages if value.id == mission.current_stage_id),
             None,
@@ -314,7 +314,7 @@ def advance_to_construction(
         time.sleep(0.02)
     mission = canonical_mission(bridge, mission_id)
     raise RuntimeError(
-        "mission did not produce a rail construction task: "
+        "mission did not produce a rail construction execution: "
         f"{mission.status.value} {mission.current_stage_id} {mission.blocker}"
     )
 
@@ -324,7 +324,7 @@ def assert_rail_acceptance(
     bridge: FactorioBridge,
     engine: MissionEngine,
     mission: MissionState,
-    task: CompanionTask,
+    execution: ExecutionState,
     initial_supplies: dict[str, int],
     restarts: dict[str, bool],
     research_results: list[dict[str, Any]],
@@ -334,13 +334,13 @@ def assert_rail_acceptance(
     report = scenario.remote(
         "factorio_companion_test_helper",
         "report",
-        task.id,
+        execution.id,
     )
     if not report.get("ok"):
         raise AssertionError(report.get("error", "fixture report failed"))
     plan_summary = dict(report.get("plan") or {})
-    task_summary = dict(report.get("task") or {})
-    revision_hash = str(task_summary.get("revision_hash", ""))
+    execution_summary = dict(report.get("execution") or {})
+    revision_hash = str(execution_summary.get("revision_hash", ""))
     if not revision_hash or any(
         str(value) != revision_hash
         for value in (
@@ -348,9 +348,11 @@ def assert_rail_acceptance(
             plan_summary.get("approved_revision_hash", ""),
         )
     ):
-        raise AssertionError("plan, approval, and task revision hashes do not match")
-    if task.mission_envelope_hash != mission.envelope.envelope_hash:
-        raise AssertionError("task escaped the approved mission envelope")
+        raise AssertionError(
+            "plan, approval, and execution revision hashes do not match"
+        )
+    if execution.mission_envelope_hash != mission.envelope.envelope_hash:
+        raise AssertionError("execution escaped the approved mission envelope")
     if report["committed_actions"] != report["planned_actions"]:
         raise AssertionError(
             f"committed {report['committed_actions']} of "
@@ -385,12 +387,12 @@ def assert_rail_acceptance(
             )
 
     remaining = depot_inventory(report)
-    for item, count in task.required_items.items():
-        expected = initial_supplies.get(item, 0) - int(count)
-        if remaining.get(item, 0) != expected:
+    for material in execution.required_items:
+        expected = initial_supplies.get(material.name, 0) - material.amount
+        if remaining.get(material.name, 0) != expected:
             raise AssertionError(
-                f"{item} accounting mismatch: expected {expected}, "
-                f"got {remaining.get(item, 0)}"
+                f"{material.name} accounting mismatch: expected {expected}, "
+                f"got {remaining.get(material.name, 0)}"
             )
 
     services = dict(report.get("rail_services") or {})
@@ -422,14 +424,14 @@ def assert_rail_acceptance(
         "duplicates": report["duplicate_entities"],
         "supplies": remaining,
     }
-    for package in task.work_packages:
-        replay = bridge.work_package_step(task.id, str(package["id"]))
+    for package in execution.packages:
+        replay = bridge.work_package_step(execution.id, package.id)
         if replay.get("status") != "complete":
             raise AssertionError(f"completed package replay failed: {replay}")
     replay_report = scenario.remote(
         "factorio_companion_test_helper",
         "report",
-        task.id,
+        execution.id,
     )
     after_replay = {
         "committed": replay_report["committed_actions"],
@@ -456,7 +458,7 @@ def assert_rail_acceptance(
         )
     if require_restarts and not all(restarts.values()):
         raise AssertionError(f"restart exercises were not reached: {restarts}")
-    note = str(task_summary.get("progress_note", ""))
+    note = str(execution_summary.get("progress_note", ""))
     if "verified" not in note:
         raise AssertionError(f"task did not report rail verification: {note}")
     return {
@@ -464,7 +466,7 @@ def assert_rail_acceptance(
         "prompt": PROMPT,
         "mission_id": mission.spec.id,
         "mission_status": canonical.status.value,
-        "task_id": task.id,
+        "execution_id": execution.id,
         "revision_hash": revision_hash,
         "envelope_hash": mission.envelope.envelope_hash,
         "planned_actions": report["planned_actions"],
@@ -548,26 +550,32 @@ def main() -> int:
         )
         if not approval.get("ok"):
             raise AssertionError(f"synthetic mission approval failed: {approval}")
-        task, research_results = advance_to_construction(
+        execution, research_results = advance_to_construction(
             scenario,
             bridge,
             engine,
             mission.spec.id,
             expect_research=args.technology == "locked",
         )
-        (scenario.artifact_dir / "task.json").write_text(
-            json.dumps(task.to_dict(), indent=2, sort_keys=True),
+        execution_wire = next(
+            value
+            for value in bridge.work_queue()
+            if str(value.get("execution_id") or value.get("id"))
+            == execution.id
+        )
+        (scenario.artifact_dir / "execution.json").write_text(
+            json.dumps(execution_wire, indent=2, sort_keys=True),
             encoding="utf-8",
         )
         before = scenario.remote(
             "factorio_companion_test_helper",
             "report",
-            task.id,
+            execution.id,
         )
         initial_supplies = depot_inventory(before)
         bridge, restarts = drive(
             scenario,
-            task.id,
+            execution.id,
             args.timeout,
             exercise_restarts=not args.skip_restarts,
         )
@@ -581,7 +589,7 @@ def main() -> int:
             bridge,
             engine,
             mission,
-            task,
+            execution,
             initial_supplies,
             restarts,
             research_results,
