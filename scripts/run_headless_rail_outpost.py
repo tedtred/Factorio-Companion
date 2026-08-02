@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
 
 from factorio_companion.bridge import BridgeError, FactorioBridge
 from factorio_companion.copilot_models import (
+    MissionStage,
     MissionStageStatus,
     MissionState,
     MissionStatus,
@@ -179,6 +180,49 @@ def construction_execution(
     return matches[0] if matches else None
 
 
+def complete_research_stage(
+    scenario: HeadlessScenario,
+    bridge: FactorioBridge,
+    engine: MissionCoordinator,
+    mission: MissionState,
+    stage: MissionStage,
+) -> dict[str, Any]:
+    capabilities = bridge.capabilities(mission.spec.force)
+    research_plan = engine.strategist.research_plan(
+        mission,
+        stage,
+        capabilities,
+        tuple(bridge.technologies(mission.spec.force)),
+    )
+    if (
+        stage.research_plan_id
+        and stage.research_plan_id != research_plan.id
+    ):
+        raise AssertionError(
+            "authoritative research plan does not match the deterministic strategy"
+        )
+    completed = mutate(
+        scenario,
+        {
+            "action": "research_technologies",
+            "force": mission.spec.force,
+            "technologies": list(research_plan.technologies),
+        },
+    )
+    after = bridge.capabilities(mission.spec.force).fingerprint
+    if capabilities.fingerprint == after:
+        raise AssertionError(
+            "railway research did not refresh the capability fingerprint"
+        )
+    return {
+        "stage_id": stage.id,
+        "research_plan_id": research_plan.id,
+        "technologies": list(completed.get("technologies", [])),
+        "capability_before": capabilities.fingerprint,
+        "capability_after": after,
+    }
+
+
 def stage_prompt_mission(
     bridge: FactorioBridge,
     engine: MissionCoordinator,
@@ -263,28 +307,15 @@ def advance_to_construction(
             and stage.kind == "research"
             and stage.status == MissionStageStatus.RESEARCHING
         ):
-            before = bridge.capabilities("player").fingerprint
-            completed = mutate(
-                scenario,
-                {
-                    "action": "complete_mission_research",
-                    "mission_id": mission_id,
-                    "stage_id": stage.id,
-                },
-            )
-            after = bridge.capabilities("player").fingerprint
             research_results.append(
-                {
-                    "stage_id": stage.id,
-                    "technologies": list(completed.get("technologies", [])),
-                    "capability_before": before,
-                    "capability_after": after,
-                }
-            )
-            if before == after:
-                raise AssertionError(
-                    "railway research did not refresh the capability fingerprint"
+                complete_research_stage(
+                    scenario,
+                    bridge,
+                    engine,
+                    mission,
+                    stage,
                 )
+            )
         time.sleep(0.02)
     mission = canonical_mission(bridge, mission_id)
     raise RuntimeError(

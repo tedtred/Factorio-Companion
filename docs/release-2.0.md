@@ -86,3 +86,10 @@ deliveries each at `896.39` copper ore/min and `789.76` iron ore/min against a
 `720` ore/min minimum. The execution survived both a Python service restart and
 a Factorio save reload. Its machine-readable result is
 `artifacts/headless-rail-outpost-unlocked/result.json`.
+
+The locked-technology variant also passed. Its deterministic research closure
+was `engine`, `railway`, and `automated-rail-transportation`; completing that
+typed plan changed the live capability fingerprint before any rail plan was
+compiled. The resulting two-service build again completed with exact accounting
+and zero duplicates. Evidence is in
+`artifacts/headless-rail-outpost-locked/result.json`.
