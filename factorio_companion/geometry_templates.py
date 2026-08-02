@@ -35,10 +35,8 @@ from .copilot_models import (
     VerificationSpec,
 )
 from .models import Position
-from .procedural_planner import (
-    PrototypeCatalog,
-    _make_work_packages,
-)
+from .planning.catalog import PrototypeCatalog
+from .planning.packages import make_work_packages as _make_work_packages
 
 
 TEMPLATE_MANIFEST_SCHEMA = 1
@@ -860,3 +858,7 @@ def _port_id_for_template_role(role: str) -> str:
     if role.startswith("fluid-input-"):
         return role
     return ""
+
+
+entity_dimensions = _entity_dimensions
+placement_item = _placement_item

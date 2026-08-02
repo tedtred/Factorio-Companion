@@ -19,16 +19,16 @@ from .copilot_models import (
     VerificationSpec,
 )
 from .models import Direction, Position, WorldSnapshot
-from .procedural_planner import (
+from .geometry.routing import (
     BeltRouteStep,
-    PrototypeCatalog,
-    _bounded_path_to_any,
-    _bounded_path_with_underground,
-    _bounded_path_with_underground_to_any,
-    _bounded_wire_path,
-    _make_work_packages,
-    _underground_tunnel_occupancy,
+    bounded_path_to_any as _bounded_path_to_any,
+    bounded_path_with_underground as _bounded_path_with_underground,
+    bounded_path_with_underground_to_any as _bounded_path_with_underground_to_any,
+    bounded_wire_path as _bounded_wire_path,
+    underground_tunnel_occupancy as _underground_tunnel_occupancy,
 )
+from .planning.catalog import PrototypeCatalog
+from .planning.packages import make_work_packages as _make_work_packages
 
 
 class RailPlanningError(ValueError):

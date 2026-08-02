@@ -15,14 +15,14 @@ from .copilot_models import GeometryTemplateInstance
 from .geometry_templates import (
     GeometryTemplateError,
     GeometryTemplateRegistry,
-    _entity_dimensions,
-    _placement_item,
+    entity_dimensions as _entity_dimensions,
+    placement_item as _placement_item,
 )
 from .models import Position
-from .procedural_planner import (
-    PrototypeCatalog,
-    _bounded_path_with_underground,
+from .geometry.routing import (
+    bounded_path_with_underground as _bounded_path_with_underground,
 )
+from .planning.catalog import PrototypeCatalog
 
 
 DEFAULT_ROUTE_NODE_LIMIT = 4096
@@ -1441,3 +1441,7 @@ def _rotate_bounds(
         "right": max(value.x for value in rotated) + translation.x,
         "bottom": max(value.y for value in rotated) + translation.y,
     }
+
+
+occupied_tiles = _occupied_tiles
+underground_belts_available = _underground_belts_available

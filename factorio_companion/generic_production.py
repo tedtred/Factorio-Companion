@@ -27,18 +27,19 @@ from .copilot_models import (
 )
 from .foreman_tools import reject_geometry_payload
 from .models import Direction, Position, WorldSnapshot
-from .procedural_planner import (
+from .geometry.fluid_routing import (
     FluidRouteRequest,
-    ProductionNode,
-    PrototypeCatalog,
-    RecipeSpec,
     compile_fluid_pipe_routes,
     fluid_connection_points,
-    _make_work_packages,
-    _select_anchor,
-    _site_blocker_tiles,
-    _tile,
 )
+from .geometry.routing import (
+    position_tile as _tile,
+    site_blocker_tiles as _site_blocker_tiles,
+)
+from .planning.catalog import PrototypeCatalog, RecipeSpec
+from .planning.kernel import ProceduralPlanner, select_anchor as _select_anchor
+from .planning.packages import make_work_packages as _make_work_packages
+from .planning.types import ProductionNode
 
 
 @dataclass(frozen=True)
@@ -455,7 +456,7 @@ class GenericProductionCompiler:
         )
         if graph.fluid_requirements:
             self._require_mixed_graph_compilable(graph)
-            item_allocations = self.procedural_planner._allocate_inputs(
+            item_allocations = self.procedural_planner.allocate_inputs(
                 item_endpoint_values,
                 graph.item_requirements,
             )

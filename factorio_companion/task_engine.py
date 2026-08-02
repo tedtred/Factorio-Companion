@@ -8,7 +8,9 @@ from .compact_production import COMPACT_MIXED_PLANNER_VERSION
 from .factory_skills import create_factory_task
 from .generic_production import GenericProductionCompiler
 from .models import BridgeEvent, WorldSnapshot
-from .procedural_planner import MissingInputError, ProceduralPlanner, PrototypeCatalog
+from .planning.catalog import PrototypeCatalog
+from .planning.kernel import ProceduralPlanner
+from .planning.types import MissingInputError
 from .reasoners import Reasoner, ReasonerDecision
 from .state_store import CompanionStateStore
 from .tasks import CompanionTask, StepStatus, StepType, TaskStatus

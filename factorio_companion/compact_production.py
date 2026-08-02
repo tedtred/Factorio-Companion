@@ -30,8 +30,8 @@ from .copilot_models import (
     VerificationTarget,
 )
 from .geometry_emitters import (
-    _occupied_tiles,
-    _underground_belts_available,
+    occupied_tiles as _occupied_tiles,
+    underground_belts_available as _underground_belts_available,
     emit_machine_grid,
     emit_port_connection,
 )
@@ -42,20 +42,24 @@ from .geometry_templates import (
     make_layout_contract,
 )
 from .models import Direction, Position, WorldSnapshot
-from .procedural_planner import (
+from .geometry.fluid_routing import (
     FluidRouteRequest,
-    MachineSpec,
-    ProductionNode,
-    PrototypeCatalog,
-    RecipeIngredient,
     compile_fluid_pipe_routes,
-    _bounded_wire_path,
-    _material_flow_verification_timing,
-    _site_blocker_tiles,
-    _validate_action_dependencies,
-    _validate_dedicated_belt_connections,
-    _validate_material_flows,
     fluid_connection_points,
+)
+from .geometry.routing import (
+    bounded_wire_path as _bounded_wire_path,
+    site_blocker_tiles as _site_blocker_tiles,
+)
+from .planning.catalog import MachineSpec, PrototypeCatalog, RecipeIngredient
+from .planning.packages import (
+    validate_action_dependencies as _validate_action_dependencies,
+)
+from .planning.types import ProductionNode
+from .planning.validation import (
+    material_flow_verification_timing as _material_flow_verification_timing,
+    validate_dedicated_belt_connections as _validate_dedicated_belt_connections,
+    validate_material_flows as _validate_material_flows,
 )
 
 

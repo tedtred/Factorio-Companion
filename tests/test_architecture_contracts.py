@@ -17,6 +17,7 @@ NEW_LAYERS = (
     PACKAGE / "adapters",
     PACKAGE / "capabilities",
     PACKAGE / "geometry",
+    PACKAGE / "planning",
 )
 
 
@@ -51,17 +52,35 @@ class ArchitectureContractTests(unittest.TestCase):
 
     def test_new_layers_do_not_import_private_cross_module_symbols(self):
         failures = []
-        for directory in NEW_LAYERS:
-            for path in python_files(directory):
-                tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-                for node in ast.walk(tree):
-                    if not isinstance(node, ast.ImportFrom):
-                        continue
-                    for alias in node.names:
-                        if alias.name.startswith("_"):
-                            failures.append(
-                                f"{path.relative_to(ROOT)}:{node.lineno}:{alias.name}"
-                            )
+        for path in python_files(PACKAGE):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.ImportFrom):
+                    continue
+                for alias in node.names:
+                    if alias.name.startswith("_"):
+                        failures.append(
+                            f"{path.relative_to(ROOT)}:{node.lineno}:{alias.name}"
+                        )
+        self.assertEqual(failures, [])
+
+    def test_procedural_planner_is_only_a_compatibility_facade(self):
+        facade = PACKAGE / "procedural_planner.py"
+        self.assertLessEqual(
+            len(facade.read_text(encoding="utf-8").splitlines()),
+            150,
+        )
+        failures = []
+        for path in python_files(PACKAGE):
+            if path == facade:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module in {
+                    "procedural_planner",
+                    "factorio_companion.procedural_planner",
+                }:
+                    failures.append(f"{path.relative_to(ROOT)}:{node.lineno}")
         self.assertEqual(failures, [])
 
     def test_domain_models_do_not_use_untyped_wire_dictionaries(self):

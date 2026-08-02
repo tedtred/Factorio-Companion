@@ -57,24 +57,26 @@ from .mission_planner import (
     should_replan,
 )
 from .models import BridgeEvent, Direction, Position, WorldSnapshot
-from .procedural_planner import (
+from .geometry.fluid_routing import (
     FluidRouteRequest,
-    BeltRouteStep,
-    MissingInputError,
-    ProceduralPlanner,
-    PrototypeCatalog,
-    _bounded_path,
-    _bounded_path_with_underground,
-    _bounded_path_to_any,
-    _bounded_wire_path,
-    _direction_between,
-    _make_work_packages,
-    _maximum_route_tiles,
-    _underground_tunnel_occupancy,
     compile_fluid_pipe_routes,
-    emit_belt_route_steps,
     fluid_connection_points,
 )
+from .geometry.routing import (
+    BeltRouteStep,
+    bounded_path as _bounded_path,
+    bounded_path_to_any as _bounded_path_to_any,
+    bounded_path_with_underground as _bounded_path_with_underground,
+    bounded_wire_path as _bounded_wire_path,
+    direction_between as _direction_between,
+    emit_belt_route_steps,
+    maximum_route_tiles as _maximum_route_tiles,
+    underground_tunnel_occupancy as _underground_tunnel_occupancy,
+)
+from .planning.catalog import PrototypeCatalog
+from .planning.kernel import ProceduralPlanner
+from .planning.packages import make_work_packages as _make_work_packages
+from .planning.types import MissingInputError
 from .rail_planner import RailOutpostCapabilityPlanner
 from .rail_network import RailNetworkPlanner, RailServiceRequest
 from .reasoners import ReasonerDecision
@@ -3604,7 +3606,7 @@ class UraniumProcessingCapabilityPlanner:
         if not (self.snapshot.site_context or {}).get("power_poles"):
             reasons.append("uranium processing has no existing power anchor")
         try:
-            ProceduralPlanner._allocate_inputs(
+            ProceduralPlanner.allocate_inputs(
                 self._ore_endpoints(),
                 {"uranium-ore": self._ore_rate()},
             )
@@ -8300,7 +8302,7 @@ class SmeltingCapabilityPlanner:
             if endpoint_has_open_extraction(endpoint)
         )
         allocations = tuple(
-            ProceduralPlanner._allocate_inputs(
+            ProceduralPlanner.allocate_inputs(
                 allocatable_endpoints,
                 requirements,
             )
@@ -10035,7 +10037,7 @@ class FluidChemistryCapabilityPlanner:
         if cached is not None:
             return cached
         sizing = self._sizing()
-        allocations = ProceduralPlanner._allocate_inputs(
+        allocations = ProceduralPlanner.allocate_inputs(
             self._endpoints(),
             sizing["item_inputs"],
         )
@@ -12014,7 +12016,7 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
             reasons.append("no currently placeable inserter is available")
         try:
             sizing = self._electronics_sizing()
-            ProceduralPlanner._allocate_inputs(
+            ProceduralPlanner.allocate_inputs(
                 self._endpoints(),
                 sizing["item_inputs"],
             )
@@ -12252,7 +12254,7 @@ class SulfuricElectronicsCapabilityPlanner(FluidChemistryCapabilityPlanner):
         if cached is not None:
             return cached
         sizing = self._electronics_sizing()
-        allocations = ProceduralPlanner._allocate_inputs(
+        allocations = ProceduralPlanner.allocate_inputs(
             self._endpoints(),
             sizing["item_inputs"],
         )
@@ -13468,7 +13470,7 @@ class WaterFedAssemblyCapabilityPlanner(SulfuricElectronicsCapabilityPlanner):
             reasons.append("the water-fed assembly compiler supports Nauvis only")
         try:
             sizing = self._water_sizing()
-            ProceduralPlanner._allocate_inputs(
+            ProceduralPlanner.allocate_inputs(
                 self._endpoints(),
                 sizing["item_inputs"],
             )
@@ -13632,7 +13634,7 @@ class WaterFedAssemblyCapabilityPlanner(SulfuricElectronicsCapabilityPlanner):
         if cached is not None:
             return cached
         sizing = self._water_sizing()
-        allocations = ProceduralPlanner._allocate_inputs(
+        allocations = ProceduralPlanner.allocate_inputs(
             self._endpoints(),
             sizing["item_inputs"],
         )
@@ -14251,7 +14253,7 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
             else {}
         )
         try:
-            ProceduralPlanner._allocate_inputs(self._endpoints(), requirements)
+            ProceduralPlanner.allocate_inputs(self._endpoints(), requirements)
         except MissingInputError as exc:
             reasons.append(str(exc))
         return not reasons, tuple(dict.fromkeys(reasons))
@@ -14324,7 +14326,7 @@ class AdvancedOilComponentsCapabilityPlanner(WaterFedAssemblyCapabilityPlanner):
             for ingredient in engine_recipe.ingredients
             if ingredient.type == "item"
         }
-        allocations = ProceduralPlanner._allocate_inputs(
+        allocations = ProceduralPlanner.allocate_inputs(
             self._endpoints(),
             item_requirements,
         )
@@ -16276,7 +16278,7 @@ class RocketConstructionCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner
             reasons.append("the rocket-construction compiler supports Nauvis only")
         try:
             recipe, machine, requirements, _ = self._sizing()
-            ProceduralPlanner._allocate_inputs(
+            ProceduralPlanner.allocate_inputs(
                 self._endpoints(),
                 requirements,
             )
@@ -16399,7 +16401,7 @@ class RocketConstructionCapabilityPlanner(AdvancedOilComponentsCapabilityPlanner
         if cached is not None:
             return cached
         recipe, machine, requirements, part_rate = self._sizing()
-        allocations = ProceduralPlanner._allocate_inputs(
+        allocations = ProceduralPlanner.allocate_inputs(
             self._endpoints(),
             requirements,
         )

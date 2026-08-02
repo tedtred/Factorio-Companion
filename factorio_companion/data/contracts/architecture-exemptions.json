@@ -4,7 +4,6 @@
     "factorio_companion/copilot_models.py": "1.x transport models awaiting contract and domain split",
     "factorio_companion/fresh_bootstrap.py": "1.x bootstrap capability awaiting extraction",
     "factorio_companion/mission_engine.py": "1.x mission and capability monolith awaiting extraction",
-    "factorio_companion/procedural_planner.py": "1.x planning kernel awaiting extraction",
     "factorio_companion/rail_planner.py": "1.x rail capability awaiting extraction"
   },
   "large_functions": {
@@ -12,8 +11,13 @@
     "factorio_companion/fresh_bootstrap.py": "1.x bootstrap compiler decomposition debt",
     "factorio_companion/generic_production.py": "1.x fluid attachment decomposition debt",
     "factorio_companion/geometry_emitters.py": "1.x geometry emitter decomposition debt",
+    "factorio_companion/geometry/fluid_routing.py": "behavior-preserving fluid router extraction; branch emission decomposition remains",
+    "factorio_companion/geometry/routing.py": "bounded underground A-star state machine remains intentionally contiguous",
     "factorio_companion/mission_engine.py": "1.x mission and capability monolith decomposition debt",
-    "factorio_companion/procedural_planner.py": "1.x planning kernel decomposition debt",
+    "factorio_companion/planning/kernel.py": "legacy red-science action emitter retained behind the planning facade",
+    "factorio_companion/planning/packages.py": "deterministic partition, ordering, manifest, and batching transaction",
+    "factorio_companion/planning/solid_layout.py": "behavior-preserving solid layout emitter extraction awaiting cell-service decomposition",
+    "factorio_companion/planning/solid_planning.py": "bounded candidate orchestration retained as one deterministic transaction",
     "factorio_companion/rail_planner.py": "1.x rail compiler decomposition debt",
     "factorio_companion/state_store.py": "1.x SQLite store awaiting context repository extraction"
   },

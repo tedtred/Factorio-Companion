@@ -12,7 +12,7 @@ from typing import Any, Generic, Iterable, Iterator, TypeVar
 
 from .copilot_models import PlanRevision
 from .models import Position
-from .procedural_planner import PrototypeCatalog
+from .planning.catalog import PrototypeCatalog
 
 
 BLUEPRINT_EXCHANGE_VERSION = "0"

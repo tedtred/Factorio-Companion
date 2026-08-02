@@ -34,11 +34,8 @@ from .geometry_templates import (
     make_layout_contract,
 )
 from .models import Direction, Position
-from .procedural_planner import (
-    PrototypeCatalog,
-    RecipeSpec,
-    fluid_connection_points,
-)
+from .geometry.fluid_routing import fluid_connection_points
+from .planning.catalog import PrototypeCatalog, RecipeSpec
 from .world_state import ResourcePatch, SurveySector
 
 
