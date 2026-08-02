@@ -7,7 +7,6 @@
   },
   "large_functions": {
     "factorio_companion/capabilities/advanced_oil.py": "behavior-preserving advanced-oil IR transaction",
-    "factorio_companion/capabilities/fluid_chemistry.py": "behavior-preserving fluid-production and solid-route transactions",
     "factorio_companion/capabilities/mining.py": "behavior-preserving mining-field compiler transaction",
     "factorio_companion/capabilities/rocket_propellant.py": "behavior-preserving propellant compiler transaction",
     "factorio_companion/capabilities/smelting.py": "behavior-preserving smelting and input-route transactions",
