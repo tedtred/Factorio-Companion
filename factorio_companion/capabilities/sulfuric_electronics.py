@@ -13,6 +13,12 @@ from factorio_companion.capabilities.site_support import (
     append_managed_fluid_outputs as _append_managed_fluid_outputs,
 )
 from factorio_companion.capabilities.site_support import (
+    approved_surface_zone,
+    select_chest_name,
+    select_pole_name,
+    verify_production_rates,
+)
+from factorio_companion.capabilities.site_support import (
     area_for_previews as _area_for_previews,
 )
 from factorio_companion.capabilities.site_support import (
@@ -29,11 +35,6 @@ from factorio_companion.capabilities.site_support import (
 )
 from factorio_companion.capabilities.site_support import (
     preview_area as _preview_area,
-)
-from factorio_companion.capabilities.site_support import (
-    select_chest_name,
-    select_pole_name,
-    verify_production_rates,
 )
 from factorio_companion.capabilities.site_support import (
     site_water_tiles as _site_water_tiles,
@@ -150,7 +151,7 @@ class SulfuricElectronicsCapabilityPlanner:
             reasons.append(str(exc))
             return False, tuple(dict.fromkeys(reasons))
         context = self.snapshot.site_context or {}
-        zone = self._approved_zone()
+        zone = approved_surface_zone(self.mission, "nauvis")
         if not any(
             _position_in_zone(Position.from_dict(value.get("position")), zone)
             for value in context.get("power_poles", [])
@@ -389,7 +390,7 @@ class SulfuricElectronicsCapabilityPlanner:
             sizing["item_inputs"],
         )
         context = self.snapshot.site_context or {}
-        zone = self._approved_zone()
+        zone = approved_surface_zone(self.mission, "nauvis")
         chest_name = select_chest_name(capabilities)
         pole_name = select_pole_name(capabilities)
         inserter_name = (
@@ -1349,11 +1350,3 @@ class SulfuricElectronicsCapabilityPlanner:
         )
         self._compiled[sketch.id] = plan
         return plan
-
-    def _approved_zone(self) -> dict[str, Any]:
-        for zone in self.mission.envelope.expansion_zones:
-            if str(zone.get("surface", "")) == "nauvis":
-                return dict(zone.get("area") or zone)
-        raise MissionStrategyRequired(
-            "sulfuric electronics requires an approved Nauvis expansion zone"
-        )

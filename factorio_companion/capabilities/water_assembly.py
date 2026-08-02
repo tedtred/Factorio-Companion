@@ -8,21 +8,28 @@ from factorio_companion.capabilities.production_infrastructure import (
     ProductionInfrastructure,
 )
 from factorio_companion.capabilities.site_support import (
+    approved_surface_zone,
+    select_chest_name,
+    select_pole_name,
+    verify_production_rates,
+)
+from factorio_companion.capabilities.site_support import (
     area_for_previews as _area_for_previews,
 )
 from factorio_companion.capabilities.site_support import (
     distance_squared as _distance_squared,
 )
 from factorio_companion.capabilities.site_support import (
+    mission_zone_boundary_tiles as _mission_zone_boundary_tiles,
+)
+from factorio_companion.capabilities.site_support import (
+    position_in_zone as _position_in_zone,
+)
+from factorio_companion.capabilities.site_support import (
     position_tile as _position_tile,
 )
 from factorio_companion.capabilities.site_support import (
     preview_area as _preview_area,
-)
-from factorio_companion.capabilities.site_support import (
-    select_chest_name,
-    select_pole_name,
-    verify_production_rates,
 )
 from factorio_companion.capabilities.site_support import (
     site_water_tiles as _site_water_tiles,
@@ -102,6 +109,7 @@ class WaterFedAssemblyCapabilityPlanner:
             sizing["machine"].name,
             "offshore-pump",
             "pipe",
+            "pipe-to-ground",
             "transport-belt",
         ):
             if entity not in capabilities.entities:
@@ -130,10 +138,17 @@ class WaterFedAssemblyCapabilityPlanner:
         if not select_pole_name(capabilities):
             reasons.append("no currently placeable electric pole is available")
         context = self.snapshot.site_context or {}
-        if not context.get("offshore_pump_placements"):
-            reasons.append("bounded survey has no offshore-pump placement")
-        if not context.get("power_poles"):
-            reasons.append("water-fed assembly has no existing power anchor")
+        zone = approved_surface_zone(self.mission, "nauvis")
+        if not any(
+            _position_in_zone(Position.from_dict(value.get("position")), zone)
+            for value in context.get("offshore_pump_placements", [])
+        ):
+            reasons.append("bounded mission zone has no offshore-pump placement")
+        if not any(
+            _position_in_zone(Position.from_dict(value.get("position")), zone)
+            for value in context.get("power_poles", [])
+        ):
+            reasons.append("water-fed assembly has no in-zone power anchor")
         return not reasons, tuple(dict.fromkeys(reasons))
 
     def quote(
@@ -258,6 +273,7 @@ class WaterFedAssemblyCapabilityPlanner:
             sizing["item_inputs"],
         )
         context = self.snapshot.site_context or {}
+        zone = approved_surface_zone(self.mission, "nauvis")
         chest_name = select_chest_name(capabilities)
         pole_name = select_pole_name(capabilities)
         inserter_name = (
@@ -516,11 +532,11 @@ class WaterFedAssemblyCapabilityPlanner:
 
         machine_water_ports: dict[
             str,
-            tuple[Position, tuple[Position, ...]],
+            tuple[Position, int, tuple[Position, ...]],
         ] = {}
         for output_item, position, machine_action in machine_positions:
             recipe = sizing["recipes"][output_item]
-            port, _ = self.infrastructure.recipe_fluid_connection(
+            port, port_direction = self.infrastructure.recipe_fluid_connection(
                 sizing["machine"],
                 recipe,
                 "water",
@@ -531,10 +547,10 @@ class WaterFedAssemblyCapabilityPlanner:
             )
             machine_water_ports[machine_action] = (
                 port,
-                tuple(
-                    port.offset(distance, 0)
-                    for distance in range(1, 15)
-                    if _position_tile(port.offset(distance, 0)) not in belt_tiles
+                port_direction,
+                self.infrastructure.port_clearance(
+                    port,
+                    port_direction,
                 ),
             )
         used_inputs = self.infrastructure.route_registered_items(
@@ -545,7 +561,7 @@ class WaterFedAssemblyCapabilityPlanner:
             | endpoint_tiles
             | {
                 _position_tile(position)
-                for port, clearance in machine_water_ports.values()
+                for port, _direction, clearance in machine_water_ports.values()
                 for position in (port, *clearance)
             },
             occupied,
@@ -555,7 +571,14 @@ class WaterFedAssemblyCapabilityPlanner:
         )
 
         offshore_spec = min(
-            context.get("offshore_pump_placements", []),
+            (
+                value
+                for value in context.get("offshore_pump_placements", [])
+                if _position_in_zone(
+                    Position.from_dict(value.get("position")),
+                    zone,
+                )
+            ),
             key=lambda value: (
                 _distance_squared(
                     Position.from_dict(value.get("position")),
@@ -580,19 +603,23 @@ class WaterFedAssemblyCapabilityPlanner:
             raise MissionStrategyRequired(
                 "the live catalog has no offshore-pump metadata"
             )
-        water_source, _ = self.infrastructure.entity_fluid_connection(
-            offshore_entity,
-            offshore_position,
-            offshore_direction,
-            "output",
-            "nearest",
+        water_source, water_source_direction = (
+            self.infrastructure.entity_fluid_connection(
+                offshore_entity,
+                offshore_position,
+                offshore_direction,
+                "output",
+                "nearest",
+            )
         )
         fluid_requests: list[FluidRouteRequest] = []
         for index, (output_item, _position, machine_action) in enumerate(
             machine_positions,
             start=1,
         ):
-            port, _ = machine_water_ports[machine_action]
+            port, _port_direction, target_clearance = machine_water_ports[
+                machine_action
+            ]
             fluid_requests.append(
                 FluidRouteRequest(
                     id=f"water-{output_item}-{index:02d}",
@@ -602,17 +629,39 @@ class WaterFedAssemblyCapabilityPlanner:
                     source_dependency=offshore_action,
                     target_dependency=machine_action,
                     block_id=f"water-{output_item}-{index:02d}",
+                    source_clearance=self.infrastructure.port_clearance(
+                        water_source,
+                        water_source_direction,
+                    ),
+                    target_clearance=target_clearance,
                 )
             )
+        water_escape = {
+            _position_tile(position)
+            for position in (
+                water_source,
+                *self.infrastructure.port_clearance(
+                    water_source,
+                    water_source_direction,
+                ),
+            )
+        }
         try:
             pipe_actions, route_action_ids = compile_fluid_pipe_routes(
                 fluid_requests,
-                blocked_tiles=blocked_world | occupied | belt_tiles,
+                blocked_tiles=(
+                    blocked_world
+                    | occupied
+                    | belt_tiles
+                    | (water_tiles - water_escape)
+                    | _mission_zone_boundary_tiles(zone)
+                ),
                 underground_crossing_tiles=belt_tiles,
                 owner_player=self.mission.spec.owner_player,
                 idempotency_prefix=f"{self.mission.spec.id}:{self.stage.id}",
                 action_id_prefix="water-pipe",
                 fluid_priority=("water",),
+                compact_straight_runs=True,
             )
         except ValueError as exc:
             raise MissionStrategyRequired(str(exc)) from exc
@@ -665,6 +714,10 @@ class WaterFedAssemblyCapabilityPlanner:
             (
                 Position.from_dict(value.get("position"))
                 for value in context.get("power_poles", [])
+                if _position_in_zone(
+                    Position.from_dict(value.get("position")),
+                    zone,
+                )
             ),
             key=lambda value: (
                 min(_distance_squared(value, target) for target, _ in power_targets),
@@ -681,6 +734,22 @@ class WaterFedAssemblyCapabilityPlanner:
             belt_tiles,
             add_build,
         )
+
+        outside = [
+            action
+            for action in actions
+            if action.payload.get("position")
+            and not _position_in_zone(
+                Position.from_dict(action.payload["position"]),
+                zone,
+            )
+        ]
+        if outside:
+            position = Position.from_dict(outside[0].payload["position"])
+            raise MissionStrategyRequired(
+                "water-fed assembly geometry leaves the approved zone at "
+                f"{position.x:g},{position.y:g} ({outside[0].id})"
+            )
 
         targets = tuple(
             VerificationTarget(item, rate, rate * 0.9, "final")

@@ -1047,6 +1047,18 @@ def position_in_zone(position: Position, zone: dict[str, Any]) -> bool:
         return False
 
 
+def approved_surface_zone(
+    mission: MissionState,
+    surface: str,
+) -> dict[str, Any]:
+    for zone in mission.envelope.expansion_zones:
+        if str(zone.get("surface", "")) == surface:
+            return dict(zone.get("area") or zone)
+    raise MissionStrategyRequired(
+        f"mission {mission.spec.id} has no approved {surface} expansion zone"
+    )
+
+
 def mission_zone_boundary_tiles(
     zone: dict[str, Any],
 ) -> set[tuple[int, int]]:

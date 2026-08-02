@@ -11,6 +11,12 @@ from factorio_companion.capabilities.site_support import (
     append_managed_fluid_outputs as _append_managed_fluid_outputs,
 )
 from factorio_companion.capabilities.site_support import (
+    approved_surface_zone,
+    select_chest_name,
+    select_pole_name,
+    verify_production_rates,
+)
+from factorio_companion.capabilities.site_support import (
     area_for_previews as _area_for_previews,
 )
 from factorio_companion.capabilities.site_support import (
@@ -23,18 +29,13 @@ from factorio_companion.capabilities.site_support import (
     mission_zone_boundary_tiles as _mission_zone_boundary_tiles,
 )
 from factorio_companion.capabilities.site_support import (
-    position_tile as _position_tile,
-)
-from factorio_companion.capabilities.site_support import (
     position_in_zone as _position_in_zone,
 )
 from factorio_companion.capabilities.site_support import (
-    preview_area as _preview_area,
+    position_tile as _position_tile,
 )
 from factorio_companion.capabilities.site_support import (
-    select_chest_name,
-    select_pole_name,
-    verify_production_rates,
+    preview_area as _preview_area,
 )
 from factorio_companion.capabilities.site_support import (
     site_water_tiles as _site_water_tiles,
@@ -149,7 +150,7 @@ class AdvancedOilComponentsCapabilityPlanner:
         if not select_pole_name(capabilities):
             reasons.append("no currently placeable electric pole is available")
         context = self.snapshot.site_context or {}
-        zone = self._approved_zone()
+        zone = approved_surface_zone(self.mission, "nauvis")
         power_poles = [
             value
             for value in context.get("power_poles", [])
@@ -287,7 +288,7 @@ class AdvancedOilComponentsCapabilityPlanner:
             item_requirements,
         )
         context = self.snapshot.site_context or {}
-        zone = self._approved_zone()
+        zone = approved_surface_zone(self.mission, "nauvis")
         chest_name = select_chest_name(capabilities)
         pole_name = select_pole_name(capabilities)
         inserter_name = (
@@ -931,7 +932,7 @@ class AdvancedOilComponentsCapabilityPlanner:
         ]
         for index, (
             (_, machine_action),
-            (target, target_direction, target_clearance),
+            (target, _target_direction, target_clearance),
         ) in enumerate(
             zip(engine_positions, engine_fluid_ports, strict=True),
             start=1,
@@ -1248,14 +1249,6 @@ class AdvancedOilComponentsCapabilityPlanner:
         )
         self._compiled[sketch.id] = plan
         return plan
-
-    def _approved_zone(self) -> dict[str, Any]:
-        for zone in self.mission.envelope.expansion_zones:
-            if str(zone.get("surface", "")) == "nauvis":
-                return dict(zone.get("area") or zone)
-        raise MissionStrategyRequired(
-            "advanced oil requires an approved Nauvis expansion zone"
-        )
 
     def _requested_outputs(self) -> dict[str, float]:
         configured = self.stage.verification.get("output_rates") or {

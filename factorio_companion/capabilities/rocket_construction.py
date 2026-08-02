@@ -9,6 +9,11 @@ from factorio_companion.capabilities.production_infrastructure import (
     ProductionInfrastructure,
 )
 from factorio_companion.capabilities.site_support import (
+    approved_surface_zone,
+    select_pole_name,
+    verify_production_rates,
+)
+from factorio_companion.capabilities.site_support import (
     area_for_previews as _area_for_previews,
 )
 from factorio_companion.capabilities.site_support import (
@@ -22,10 +27,6 @@ from factorio_companion.capabilities.site_support import (
 )
 from factorio_companion.capabilities.site_support import (
     preview_area as _preview_area,
-)
-from factorio_companion.capabilities.site_support import (
-    select_pole_name,
-    verify_production_rates,
 )
 from factorio_companion.contracts.errors import MissionStrategyRequired
 from factorio_companion.copilot_models import (
@@ -111,7 +112,7 @@ class RocketConstructionCapabilityPlanner:
             reasons.append(f"placement item {machine.item} is not currently available")
         if not self._silo_endpoints(machine.item):
             reasons.append("no registered rocket-silo construction item is available")
-        zone = self._approved_zone()
+        zone = approved_surface_zone(self.mission, "nauvis")
         if not any(
             _position_in_zone(Position.from_dict(value.get("position")), zone)
             for value in (self.snapshot.site_context or {}).get("power_poles", [])
@@ -221,7 +222,7 @@ class RocketConstructionCapabilityPlanner:
         )
         silo_endpoint = self._silo_endpoints(machine.item)[0]
         context = self.snapshot.site_context or {}
-        zone = self._approved_zone()
+        zone = approved_surface_zone(self.mission, "nauvis")
         pole_name = select_pole_name(capabilities)
         if not pole_name:
             raise MissionStrategyRequired(
@@ -752,11 +753,3 @@ class RocketConstructionCapabilityPlanner:
         )
         self._compiled[sketch.id] = plan
         return plan
-
-    def _approved_zone(self) -> dict[str, Any]:
-        for zone in self.mission.envelope.expansion_zones:
-            if str(zone.get("surface", "")) == "nauvis":
-                return dict(zone.get("area") or zone)
-        raise MissionStrategyRequired(
-            "rocket construction requires an approved Nauvis expansion zone"
-        )

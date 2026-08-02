@@ -2,6 +2,44 @@ import math
 import unittest
 from dataclasses import replace
 
+from factorio_companion.adapters.mission_coordinator import (
+    MissionCoordinator as MissionEngine,
+)
+from factorio_companion.capabilities.advanced_oil import (
+    AdvancedOilComponentsCapabilityPlanner,
+)
+from factorio_companion.capabilities.fish import FishGatheringCapabilityPlanner
+from factorio_companion.capabilities.fluid_chemistry import (
+    FluidChemistryCapabilityPlanner,
+)
+from factorio_companion.capabilities.mining import MiningCapabilityPlanner
+from factorio_companion.capabilities.observation import ObservationCapabilityPlanner
+from factorio_companion.capabilities.rocket_construction import (
+    RocketConstructionCapabilityPlanner,
+)
+from factorio_companion.capabilities.rocket_launch import RocketLaunchCapabilityPlanner
+from factorio_companion.capabilities.science_labs import ScienceLabCapabilityPlanner
+from factorio_companion.capabilities.site_support import (
+    approved_surface_zone,
+    bind_explicit_power_connections,
+    bounded_outside_corridor_path,
+    mission_zone_boundary_tiles,
+    planned_natural_clearances,
+    resource_patch_blockers,
+    site_transport_discharge_tiles,
+)
+from factorio_companion.capabilities.smelting import SmeltingCapabilityPlanner
+from factorio_companion.capabilities.solid_assembly import (
+    SolidAssemblyCapabilityPlanner,
+)
+from factorio_companion.capabilities.uranium import UraniumProcessingCapabilityPlanner
+from factorio_companion.capabilities.water_assembly import (
+    WaterFedAssemblyCapabilityPlanner,
+)
+from factorio_companion.contracts.errors import (
+    MissionStrategyRequired,
+    TopologyValidationError,
+)
 from factorio_companion.copilot_models import (
     CapabilitySnapshot,
     FluidEndpoint,
@@ -22,34 +60,15 @@ from factorio_companion.copilot_models import (
     ValidationIssue,
     WorkPackage,
 )
-from factorio_companion.capabilities.advanced_oil import AdvancedOilComponentsCapabilityPlanner
-from factorio_companion.capabilities.fish import FishGatheringCapabilityPlanner
-from factorio_companion.capabilities.fluid_chemistry import FluidChemistryCapabilityPlanner
-from factorio_companion.capabilities.mining import MiningCapabilityPlanner
-from factorio_companion.capabilities.observation import ObservationCapabilityPlanner
-from factorio_companion.capabilities.rocket_construction import RocketConstructionCapabilityPlanner
-from factorio_companion.capabilities.rocket_launch import RocketLaunchCapabilityPlanner
-from factorio_companion.capabilities.science_labs import ScienceLabCapabilityPlanner
-from factorio_companion.capabilities.smelting import SmeltingCapabilityPlanner
-from factorio_companion.capabilities.solid_assembly import SolidAssemblyCapabilityPlanner
-from factorio_companion.capabilities.uranium import UraniumProcessingCapabilityPlanner
-from factorio_companion.capabilities.water_assembly import WaterFedAssemblyCapabilityPlanner
-from factorio_companion.capabilities.site_support import (
-    bind_explicit_power_connections,
-    bounded_outside_corridor_path,
-    mission_zone_boundary_tiles,
-    planned_natural_clearances,
-    resource_patch_blockers,
-    site_transport_discharge_tiles,
-)
-from factorio_companion.contracts.errors import TopologyValidationError
-from factorio_companion.adapters.mission_coordinator import (
-    MissionCoordinator as MissionEngine,
-)
 from factorio_companion.mission_blueprint import MissionBlueprintCompiler
-from factorio_companion.mission_strategy import RuleBasedMissionStrategist
 from factorio_companion.mission_planner import select_strategy_candidate
-from factorio_companion.models import BridgeEvent, PlayerSnapshot, Position, WorldSnapshot
+from factorio_companion.mission_strategy import RuleBasedMissionStrategist
+from factorio_companion.models import (
+    BridgeEvent,
+    PlayerSnapshot,
+    Position,
+    WorldSnapshot,
+)
 from factorio_companion.procedural_planner import (
     Direction,
     ProceduralPlanner,
@@ -590,6 +609,37 @@ class MissionEngineTests(unittest.TestCase):
             },
         )
         self.assertNotIn((0, 0), boundary)
+
+    def test_approved_surface_zone_selects_by_surface(self):
+        spec = MissionSpec("zone-mission", "Build.", "Zone", 1, "player")
+        mission = MissionState(
+            spec,
+            MissionEnvelope(
+                spec.id,
+                1,
+                "player",
+                ("nauvis",),
+                (
+                    {"surface": "orbit", "area": {"left_top_x": 10}},
+                    {
+                        "surface": "nauvis",
+                        "area": {
+                            "left_top_x": -4,
+                            "left_top_y": -3,
+                            "right_bottom_x": 8,
+                            "right_bottom_y": 9,
+                        },
+                    },
+                ),
+            ),
+            (),
+        )
+
+        zone = approved_surface_zone(mission, "nauvis")
+
+        self.assertEqual(zone["left_top_x"], -4)
+        with self.assertRaises(MissionStrategyRequired):
+            approved_surface_zone(mission, "vulcanus")
 
     def test_power_actions_bind_sparse_approved_copper_parents(self):
         catalog = PrototypeCatalog.from_dict(

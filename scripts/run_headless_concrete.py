@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from factorio_companion.bridge import BridgeError, FactorioBridge
+from factorio_companion.bridge import FactorioBridge
 from factorio_companion.contracts import execution_id_for_plan
 from factorio_companion.copilot_models import (
     MissionEnvelope,
@@ -180,6 +180,7 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=600)
     parser.add_argument("--keep-container", action="store_true")
     parser.add_argument("--skip-restarts", action="store_true")
+    parser.add_argument("--validate-only", action="store_true")
     args = parser.parse_args()
 
     scenario = HeadlessScenario(
@@ -188,11 +189,14 @@ def main() -> int:
         ROOT / "artifacts" / "headless-concrete",
         args.keep_container,
     )
+    stage = "startup"
     try:
+        stage = "prepare"
         scenario.prepare()
         scenario.start(scenario.create_save())
         prepare_world(scenario)
         bridge = scenario.bridge()
+        stage = "compile"
         plan, mission = make_plan(bridge)
         (scenario.artifact_dir / "plan.json").write_text(
             json.dumps(plan.to_dict(), indent=2, sort_keys=True),
@@ -208,6 +212,10 @@ def main() -> int:
             f"in {len(plan.work_packages)} packages",
             flush=True,
         )
+        if args.validate_only:
+            scenario.assert_clean_logs()
+            return 0
+        stage = "stage"
         bridge.stage_mission(mission)
         approval = scenario.remote(
             "factorio_companion_test_helper",
@@ -218,12 +226,14 @@ def main() -> int:
             raise AssertionError(f"synthetic mission approval failed: {approval}")
         bridge.stage_plan(plan)
         task_id = execution_id_for_plan(plan.to_dict())
+        stage = "execute"
         bridge, restarts = drive(
             scenario,
             task_id,
             args.timeout,
             exercise_restarts=not args.skip_restarts,
         )
+        stage = "verify"
         result = assert_acceptance(
             scenario,
             bridge,
@@ -240,7 +250,17 @@ def main() -> int:
         )
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
-    except (AssertionError, BridgeError, RuntimeError, TimeoutError) as exc:
+    except Exception as exc:
+        scenario.capture_failure(
+            exc,
+            stage=stage,
+            command=(
+                "python scripts/run_headless_concrete.py "
+                f"--timeout {args.timeout:g}"
+                + (" --skip-restarts" if args.skip_restarts else "")
+                + (" --validate-only" if args.validate_only else "")
+            ),
+        )
         print(f"headless concrete scenario failed: {exc}", file=sys.stderr)
         return 1
     finally:

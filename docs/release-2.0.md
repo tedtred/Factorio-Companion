@@ -163,3 +163,11 @@ civilian and military missions, and retained the explicit prohibition on
 grant, and mission composition contracts; it does not claim that all 190 stock
 targets have been physically manufactured. Evidence is in
 `artifacts/headless-legacy-campaign/result.json`.
+
+Water-fed assembly was certified by constructing concrete from registered iron
+ore and stone brick plus a live offshore water connection. Factorio accepted
+all `359` typed actions, both physical workers contributed `211` and `148`
+commits, restart and save reload recovery passed, accounting was exact, and no
+duplicates were created. The measured output was `90.0` concrete/min. This gate
+also bounds reusable surface-zone selection and fluid-port egress in shared
+domain services. Evidence is in `artifacts/headless-concrete/result.json`.
