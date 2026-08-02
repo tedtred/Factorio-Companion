@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from factorio_companion.bridge import BridgeError, FactorioBridge
+from factorio_companion.bridge import FactorioBridge
 from factorio_companion.contracts import execution_id_for_plan
 from factorio_companion.headless import drive_execution
 from factorio_companion.copilot_models import (
@@ -205,6 +205,7 @@ def main() -> int:
     parser.add_argument("--rcon-port", type=int, default=27020)
     parser.add_argument("--timeout", type=float, default=180)
     parser.add_argument("--keep-container", action="store_true")
+    parser.add_argument("--validate-only", action="store_true")
     args = parser.parse_args()
 
     scenario = HeadlessScenario(
@@ -213,18 +214,28 @@ def main() -> int:
         ROOT / "artifacts" / "headless-rocket-launch",
         args.keep_container,
     )
+    stage = "startup"
     try:
+        stage = "prepare"
         scenario.prepare()
         scenario.start(scenario.create_save())
         ready = prepare_world(scenario)
         if not ready.get("ok"):
             raise AssertionError(f"could not prepare fixture silo: {ready}")
         bridge = scenario.bridge()
+        stage = "compile"
         plan, mission = make_plan(bridge)
         (scenario.artifact_dir / "plan.json").write_text(
             json.dumps(plan.to_dict(), indent=2, sort_keys=True),
             encoding="utf-8",
         )
+        validation = bridge.validate_plan(plan)
+        if validation.get("status") != "valid":
+            raise AssertionError(f"Factorio rejected launch plan: {validation}")
+        if args.validate_only:
+            scenario.assert_clean_logs()
+            return 0
+        stage = "stage"
         bridge.stage_mission(mission)
         approval = scenario.remote(
             "factorio_companion_test_helper",
@@ -235,7 +246,9 @@ def main() -> int:
             raise AssertionError(f"synthetic mission approval failed: {approval}")
         bridge.stage_plan(plan)
         task_id = execution_id_for_plan(plan.to_dict())
+        stage = "execute"
         bridge, restarts = drive(scenario, task_id, args.timeout)
+        stage = "verify"
         result = assert_acceptance(
             scenario,
             bridge,
@@ -250,7 +263,16 @@ def main() -> int:
         )
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
-    except (AssertionError, BridgeError, RuntimeError, TimeoutError) as exc:
+    except Exception as exc:
+        scenario.capture_failure(
+            exc,
+            stage=stage,
+            command=(
+                "python scripts/run_headless_rocket_launch.py "
+                f"--timeout {args.timeout:g}"
+                + (" --validate-only" if args.validate_only else "")
+            ),
+        )
         print(f"headless rocket launch scenario failed: {exc}", file=sys.stderr)
         return 1
     finally:

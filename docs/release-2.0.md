@@ -139,3 +139,9 @@ accounting and matching hashes, created zero duplicates, and replayed completed
 packages without mutation. The approved silo completed all `50` Base 2.0 rocket
 parts and held an assembled rocket. Evidence is in
 `artifacts/headless-rocket-construction/result.json`.
+
+The approval-bound launch mutation was certified independently against a live,
+force-owned silo. One physical worker committed exactly one typed launch action,
+the force launch statistic increased by one, service restart and save reload
+both passed, and replaying the completed package did not launch another rocket.
+Evidence is in `artifacts/headless-rocket-launch/result.json`.
