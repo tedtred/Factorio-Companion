@@ -1,11 +1,9 @@
 {
   "large_modules": {
-    "factorio_companion/capabilities/smelting.py": "extracted smelting transaction awaiting furnace-row and route service decomposition",
     "factorio_companion/fresh_bootstrap.py": "1.x bootstrap capability awaiting extraction",
     "factorio_companion/rail_planner.py": "1.x rail capability awaiting extraction"
   },
   "large_functions": {
-    "factorio_companion/capabilities/smelting.py": "behavior-preserving smelting and input-route transactions",
     "factorio_companion/fresh_bootstrap.py": "1.x bootstrap compiler decomposition debt",
     "factorio_companion/adapters/mission_coordinator.py": "behavior-preserving mission coordination transactions",
     "factorio_companion/rail_planner.py": "1.x rail compiler decomposition debt"

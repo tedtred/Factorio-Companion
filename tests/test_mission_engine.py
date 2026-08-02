@@ -29,6 +29,7 @@ from factorio_companion.capabilities.site_support import (
     site_transport_discharge_tiles,
 )
 from factorio_companion.capabilities.smelting import SmeltingCapabilityPlanner
+from factorio_companion.capabilities.smelting_policy import input_requirements
 from factorio_companion.capabilities.solid_assembly import (
     SolidAssemblyCapabilityPlanner,
 )
@@ -4380,6 +4381,11 @@ class MissionEngineTests(unittest.TestCase):
         supported, reasons = planner.supports(sketch, smelting_capability)
         self.assertTrue(supported, reasons)
         plan = planner.compile(sketch, smelting_capability)
+        self.assertEqual(len(plan.actions), 1316)
+        self.assertEqual(
+            plan.revision_hash,
+            "08ca6a639c25d63b3225785fc0b199913dfeba185ae3dba64b3da9e20869461c",
+        )
         self.assertEqual(len(plan.work_packages), 2)
         self.assertEqual(plan.verification.domain, "smelting-outputs")
         compact_stage = replace(
@@ -4410,6 +4416,11 @@ class MissionEngineTests(unittest.TestCase):
             smelting_snapshot,
             catalog,
         ).compile(compact_sketch, smelting_capability)
+        self.assertEqual(len(compact_plan.actions), 258)
+        self.assertEqual(
+            compact_plan.revision_hash,
+            "c4c2e095cecf42bf179e2e76f9c1b2d0c250335d5e74f5766621fe2e367e0f37",
+        )
         compact_furnaces = [
             action
             for action in compact_plan.actions
@@ -4906,6 +4917,11 @@ class MissionEngineTests(unittest.TestCase):
             replace(smelting_snapshot, site_context=retry_context),
             catalog,
         ).compile(sketch, smelting_capability)
+        self.assertEqual(len(retry_plan.actions), 1319)
+        self.assertEqual(
+            retry_plan.revision_hash,
+            "69833ae938dfb07e126e26ccc829db32f574f1ef34109f34d0b5839aa991244c",
+        )
         initial_furnace_rows = {
             math.floor(Position.from_dict(action.payload["position"]).y)
             for action in plan.actions
@@ -4941,6 +4957,11 @@ class MissionEngineTests(unittest.TestCase):
             replace(smelting_snapshot, site_context=water_context),
             catalog,
         ).compile(sketch, smelting_capability)
+        self.assertEqual(len(water_plan.actions), 1346)
+        self.assertEqual(
+            water_plan.revision_hash,
+            "7947cc4fccd97c36e676e94e66e69753ba959063f93aa32506d374a3255378f1",
+        )
         water_tiles = {
             (x, int(row["y"]))
             for row in water_rows
@@ -5036,7 +5057,11 @@ class MissionEngineTests(unittest.TestCase):
             snapshot(),
             catalog,
         )
-        requirements = planner._input_requirements("stone-furnace")
+        requirements = input_requirements(
+            planner.stage,
+            planner.catalog,
+            "stone-furnace",
+        )
         self.assertEqual(requirements["iron-plate"], 300)
         self.assertEqual(requirements["stone"], 60)
         self.assertAlmostEqual(requirements["coal"], 24.3)
