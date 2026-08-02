@@ -42,6 +42,19 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(payload["version"], 2)
         self.assertTrue(payload["request_id"].startswith("py-"))
 
+        metrics = bridge.metrics()
+        self.assertEqual(metrics.requests, 1)
+        self.assertEqual(metrics.operations, (("poll", 1),))
+        self.assertEqual(
+            metrics.request_body_bytes,
+            len(rcon.commands[0].encode("utf-8")),
+        )
+        self.assertEqual(
+            metrics.response_body_bytes,
+            len('{"ok":true,"events":[]}'.encode("utf-8")),
+        )
+        self.assertEqual(metrics.errors, 0)
+
     def test_executions_are_a_read_only_work_queue_projection(self):
         class ExecutionRcon(FakeRcon):
             def execute(self, command: str) -> str:

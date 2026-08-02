@@ -16,6 +16,7 @@ from factorio_companion.copilot_models import (
     StrategyCandidate,
 )
 from factorio_companion.models import Position
+from factorio_companion.domain.world import CatalogIdentity, CatalogSnapshot
 from factorio_companion.state_store import (
     CompanionStateStore,
     FreshDatabaseRequired,
@@ -165,6 +166,28 @@ class StateStoreTests(unittest.TestCase):
         )
         version = self.store.connection.execute("PRAGMA user_version").fetchone()[0]
         self.assertEqual(version, 1)
+
+    def test_catalog_fingerprint_change_invalidates_the_force_cache(self):
+        first_identity = CatalogIdentity(
+            "player",
+            "capability-1",
+            "2.0.77",
+            (("base", "2.0.77"),),
+        )
+        second_identity = CatalogIdentity(
+            "player",
+            "capability-2",
+            "2.0.77",
+            (("base", "2.0.77"),),
+        )
+        first = CatalogSnapshot(first_identity, "[]", "[]", "[]", "[]", "[]")
+        second = CatalogSnapshot(second_identity, "[]", "[]", "[]", "[]", "[]")
+
+        self.store.save_catalog_snapshot(first)
+        self.store.save_catalog_snapshot(second)
+
+        self.assertIsNone(self.store.load_catalog_snapshot(first_identity))
+        self.assertEqual(self.store.load_catalog_snapshot(second_identity), second)
 
     def test_existing_one_x_database_is_rejected_without_mutation(self):
         path = Path(self.temp_dir.name) / "legacy.db"

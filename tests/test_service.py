@@ -29,6 +29,7 @@ class FakeEvents:
         self.events = tuple(events)
         self.polls = []
         self.acknowledged = []
+        self.acknowledgement_calls = []
 
     def poll(self, *, after, limit):
         self.polls.append((after, limit))
@@ -37,6 +38,7 @@ class FakeEvents:
         return EventPage(values, len(values))
 
     def acknowledge(self, event_ids):
+        self.acknowledgement_calls.append(tuple(event_ids))
         self.acknowledged.extend(event_ids)
 
 
@@ -153,6 +155,21 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(report.events_processed, 1)
         self.assertEqual(orders.orders[0].text, "Build green science")
         self.assertEqual(events.acknowledged, [1])
+
+    def test_event_acknowledgements_are_batched_per_cycle(self):
+        clock = [0.0]
+        events = FakeEvents(
+            (
+                DurableEvent(1, "paused", 10),
+                DurableEvent(2, "resumed", 11),
+            )
+        )
+        runtime, _ = self.make_runtime(events, FakeExecutions(), clock)
+
+        report = runtime.run_once()
+
+        self.assertEqual(report.events_processed, 2)
+        self.assertEqual(events.acknowledgement_calls, [(1, 2)])
 
     def test_approval_event_loads_and_advances_only_named_execution(self):
         clock = [0.0]

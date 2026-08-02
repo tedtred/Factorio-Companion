@@ -73,18 +73,21 @@ class CompanionRuntime:
 
     def _process_events(self, events: tuple[DurableEvent, ...]) -> int:
         processed = 0
+        acknowledged: list[int] = []
         for event in events:
             if self._journal.processed(event.id):
-                self._events.acknowledge((event.id,))
+                acknowledged.append(event.id)
                 continue
             self._handle_event(event)
             self._journal.mark_processed((event.id,))
-            self._events.acknowledge((event.id,))
+            acknowledged.append(event.id)
             self._telemetry.increment(
                 "bridge.events.processed",
                 labels=(("kind", event.kind),),
             )
             processed += 1
+        if acknowledged:
+            self._events.acknowledge(tuple(acknowledged))
         return processed
 
     def _handle_event(self, event: DurableEvent) -> None:

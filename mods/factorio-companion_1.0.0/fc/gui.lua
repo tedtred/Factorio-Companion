@@ -665,7 +665,7 @@ function tick_worker_movement()
   for worker_id in pairs(state.active_movers) do
     local record = state.workers[worker_id]
     if record == nil or record.destination == nil then
-      state.active_movers[worker_id] = nil
+      state_repository.unindex_mover_id(worker_id)
     else
       visits = visits + 1
       local entity = resolve_entity(record, "character")

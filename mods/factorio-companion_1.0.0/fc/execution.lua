@@ -1090,7 +1090,7 @@ function bridge_work_package_step(payload)
     bootstrap.updated_tick = game.tick
     mission_api.update_bootstrap_inventory(bootstrap, worker)
   end
-  state.executed_actions[action_key] = {
+  state_repository.record_executed_action(action_key, {
     tick = game.tick,
     message = action_message,
     execution_id = task.id,
@@ -1098,7 +1098,7 @@ function bridge_work_package_step(payload)
     revision_hash = task.revision_hash,
     action_id = action_id,
     worker_id = record.id
-  }
+  })
   package.current_action = package.current_action + 1
   package.status = "working"
   package.blocker = nil

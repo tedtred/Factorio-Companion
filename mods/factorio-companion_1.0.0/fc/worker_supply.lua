@@ -110,7 +110,7 @@ function acquire_worker(task, force, surface, position)
     current_task = task.id,
     destination = nil
   }
-  state.workers[worker_id] = record
+  state_repository.store_worker(record)
   task.assigned_worker = worker_id
   force.add_chart_tag(surface, {
     position = entity.position,
@@ -208,7 +208,7 @@ function acquire_package_worker(task, package, force, surface)
     last_progress_tick = game.tick,
     last_position = position_to_table(entity.position)
   }
-  state.workers[worker_id] = record
+  state_repository.store_worker(record)
   assign_worker_to_package(task, package, record)
   force.add_chart_tag(surface, {
     position = entity.position,
@@ -621,7 +621,7 @@ function reserve_task_resources(task, action, worker)
     status = "active",
     created_tick = game.tick
   }
-  state.reservations[reservation_id] = reservation
+  state_repository.store_reservation(reservation)
   task.reservation_id = reservation_id
   return true, reservation
 end
@@ -629,8 +629,10 @@ end
 release_task_reservation = function(task, status)
   local state = ensure_storage()
   if task.reservation_id ~= nil and state.reservations[task.reservation_id] ~= nil then
-    state.reservations[task.reservation_id].status = status or "released"
-    state.reservations[task.reservation_id].released_tick = game.tick
+    local reservation = state.reservations[task.reservation_id]
+    reservation.status = status or "released"
+    reservation.released_tick = game.tick
+    state_repository.sync_reservation(reservation)
   end
 end
 
@@ -693,15 +695,11 @@ function worker_retry_destination(record, fallback)
 end
 
 function index_worker_movement(record)
-  if record ~= nil and tostring(record.id or "") ~= "" then
-    ensure_storage().active_movers[tostring(record.id)] = true
-  end
+  state_repository.index_mover(record)
 end
 
 function unindex_worker_movement(record)
-  if record ~= nil and tostring(record.id or "") ~= "" then
-    ensure_storage().active_movers[tostring(record.id)] = nil
-  end
+  state_repository.unindex_mover(record)
 end
 
 function set_worker_destination(

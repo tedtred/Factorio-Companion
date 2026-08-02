@@ -326,6 +326,27 @@ class CompanionStateStore:
 
     def save_catalog_snapshot(self, snapshot: CatalogSnapshot) -> None:
         identity = snapshot.identity
+        mod_versions_json = json.dumps(
+            identity.mod_versions,
+            separators=(",", ":"),
+        )
+        self.connection.execute(
+            """
+            DELETE FROM catalog_snapshots
+            WHERE force_name = ?
+              AND NOT (
+                capability_fingerprint = ?
+                AND game_version = ?
+                AND mod_versions_json = ?
+              )
+            """,
+            (
+                identity.force,
+                identity.capability_fingerprint,
+                identity.game_version,
+                mod_versions_json,
+            ),
+        )
         self.connection.execute(
             """
             INSERT INTO catalog_snapshots(
@@ -347,7 +368,7 @@ class CompanionStateStore:
                 identity.force,
                 identity.capability_fingerprint,
                 identity.game_version,
-                json.dumps(identity.mod_versions, separators=(",", ":")),
+                mod_versions_json,
                 snapshot.recipes_json,
                 snapshot.machines_json,
                 snapshot.items_json,

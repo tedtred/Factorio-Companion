@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import itertools
 import json
+from collections import Counter
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from .contracts import decode_execution, encode_compiled_execution
@@ -40,6 +42,15 @@ class BridgeError(RuntimeError):
     pass
 
 
+@dataclass(frozen=True, slots=True)
+class BridgeMetrics:
+    requests: int
+    request_body_bytes: int
+    response_body_bytes: int
+    errors: int
+    operations: tuple[tuple[str, int], ...]
+
+
 class FactorioBridge:
     def __init__(
         self,
@@ -53,6 +64,20 @@ class FactorioBridge:
         self.snapshot_radius = snapshot_radius
         self.protocol_version = protocol_version
         self._request_ids = itertools.count(1)
+        self._requests = 0
+        self._request_body_bytes = 0
+        self._response_body_bytes = 0
+        self._errors = 0
+        self._operations: Counter[str] = Counter()
+
+    def metrics(self) -> BridgeMetrics:
+        return BridgeMetrics(
+            requests=self._requests,
+            request_body_bytes=self._request_body_bytes,
+            response_body_bytes=self._response_body_bytes,
+            errors=self._errors,
+            operations=tuple(sorted(self._operations.items())),
+        )
 
     def close(self) -> None:
         close = getattr(self.rcon, "close", None)
@@ -938,12 +963,19 @@ class FactorioBridge:
         if self.secret:
             payload["secret"] = self.secret
         command = "/fcbridge " + json.dumps(payload, separators=(",", ":"))
+        operation = str(payload.get("action", "unknown"))
+        self._requests += 1
+        self._operations[operation] += 1
+        self._request_body_bytes += len(command.encode("utf-8"))
         try:
             raw = self.rcon.execute(command)
         except RconError as exc:
+            self._errors += 1
             raise BridgeError(str(exc)) from exc
+        self._response_body_bytes += len(raw.encode("utf-8"))
         response = _extract_json_object(raw)
         if not response.get("ok", False):
+            self._errors += 1
             raise BridgeError(str(response.get("error", "unknown bridge error")))
         return response
 

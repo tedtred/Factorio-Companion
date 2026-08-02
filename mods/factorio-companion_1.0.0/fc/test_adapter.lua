@@ -31,6 +31,7 @@ mission_api.test_approve_plan = function(plan_id)
   task.approved_by_index = 0
   task.approved_tick = game.tick
   task.progress_note = "Synthetic fixture approval granted."
+  state_repository.sync_execution(task)
   add_event("plan_approved", {
     plan_id = plan.id,
     execution_id = task.id,

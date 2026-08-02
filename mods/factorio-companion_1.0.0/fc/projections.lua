@@ -3,7 +3,13 @@ local _ENV = require("fc.runtime_environment")
 function worker_summaries()
   local state = ensure_storage()
   local result = {}
-  for key, worker in pairs(state.workers) do
+  local worker_ids = sorted_keys(state.workers)
+  local included = 0
+  for _, key in ipairs(worker_ids) do
+    if included >= 100 then
+      break
+    end
+    local worker = state.workers[key]
     local entity = resolve_entity(worker, "character")
     if entity ~= nil and entity.valid then
       result[worker.id or key] = {
@@ -19,6 +25,7 @@ function worker_summaries()
         current_package = worker.current_package,
         destination = worker.destination
       }
+      included = included + 1
     end
   end
   return result
@@ -27,8 +34,11 @@ end
 function execution_summaries()
   local state = ensure_storage()
   local result = {}
-  for _, execution in pairs(state.executions) do
-    table.insert(result, execution_summary(execution))
+  for _, execution_id in ipairs(state_repository.active_execution_ids()) do
+    local execution = state.executions[execution_id]
+    if execution ~= nil then
+      table.insert(result, execution_summary(execution))
+    end
   end
   return result
 end

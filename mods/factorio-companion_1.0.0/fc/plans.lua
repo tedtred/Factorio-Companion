@@ -766,6 +766,7 @@ function bridge_stage_plan(payload)
       if release_task_workers ~= nil then
         release_task_workers(existing_execution)
       end
+      state_repository.sync_execution(existing_execution)
     end
     existing.status = "superseded"
     existing.approved_revision_hash = nil
@@ -796,7 +797,7 @@ function bridge_stage_plan(payload)
     package.batch_supplied = package.batch_supplied or false
   end
   state.plans[plan.id] = plan
-  state.executions[execution.id] = execution
+  state_repository.store_execution(execution)
   if mission_context ~= nil then
     mission_api.commit_subplan(mission_context, plan, execution)
   end

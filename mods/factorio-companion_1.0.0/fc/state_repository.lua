@@ -32,10 +32,13 @@ local key_context = {
 
   executions = "execution",
   work_queue = "execution",
+  execution_index_status = "execution",
   supply_chests = "execution",
   workers = "execution",
+  worker_index_status = "execution",
   active_movers = "execution",
   reservations = "execution",
+  reservation_index_status = "execution",
   executed_actions = "execution",
   path_requests = "execution",
 
@@ -116,10 +119,13 @@ local function new_root(initialized_tick)
       execution = {
         executions = {},
         work_queue = {},
+        execution_index_status = {},
         supply_chests = {},
         workers = {},
+        worker_index_status = {},
         active_movers = {},
         reservations = {},
+        reservation_index_status = {},
         executed_actions = {},
         path_requests = {}
       },
@@ -159,7 +165,13 @@ local function root_is_current(root)
     root.protocol_version == repository.PROTOCOL_VERSION and
     root.schema_version == repository.SCHEMA_VERSION and
     root.plan_revision_schema == repository.PLAN_REVISION_SCHEMA and
-    type(root.contexts) == "table"
+    type(root.contexts) == "table" and
+    type(root.contexts.execution) == "table" and
+    type(root.contexts.execution.work_queue) == "table" and
+    type(root.contexts.execution.execution_index_status) == "table" and
+    type(root.contexts.execution.active_movers) == "table" and
+    type(root.contexts.execution.worker_index_status) == "table" and
+    type(root.contexts.execution.reservation_index_status) == "table"
 end
 
 local function value_for(root, key)
@@ -212,6 +224,311 @@ local function current_root()
   return nil
 end
 
+local active_execution_status = {
+  active = true,
+  working = true,
+  blocked = true
+}
+
+local function adjust_gauge(context, name, amount)
+  context.gauges[name] = math.max(
+    0,
+    (tonumber(context.gauges[name]) or 0) + amount
+  )
+end
+
+local function sorted_table_keys(values)
+  local keys = {}
+  for key in pairs(values or {}) do
+    table.insert(keys, tostring(key))
+  end
+  table.sort(keys)
+  return keys
+end
+
+local function sync_execution_in_root(root, execution)
+  if type(execution) ~= "table" then
+    return
+  end
+  local execution_id = tostring(execution.id or "")
+  if execution_id == "" then
+    return
+  end
+  local context = root.contexts.execution
+  local diagnostics = root.contexts.diagnostics
+  local status = tostring(execution.status or "unknown")
+  local previous = context.execution_index_status[execution_id]
+  if previous ~= status then
+    if previous ~= nil then
+      adjust_gauge(diagnostics, "execution.status." .. previous, -1)
+    else
+      adjust_gauge(diagnostics, "execution.records", 1)
+    end
+    adjust_gauge(diagnostics, "execution.status." .. status, 1)
+    context.execution_index_status[execution_id] = status
+  end
+  if active_execution_status[status] then
+    context.work_queue[execution_id] = true
+  else
+    context.work_queue[execution_id] = nil
+  end
+  diagnostics.gauges["execution.active"] =
+    #sorted_table_keys(context.work_queue)
+end
+
+local function sync_worker_in_root(root, record)
+  if type(record) ~= "table" then
+    return
+  end
+  local worker_id = tostring(record.id or "")
+  if worker_id == "" then
+    return
+  end
+  local context = root.contexts.execution
+  local diagnostics = root.contexts.diagnostics
+  local status = tostring(record.status or "unknown")
+  local previous = context.worker_index_status[worker_id]
+  if previous == nil then
+    adjust_gauge(diagnostics, "worker.records", 1)
+  end
+  context.worker_index_status[worker_id] = status
+  diagnostics.gauges["worker.moving"] =
+    #sorted_table_keys(context.active_movers)
+end
+
+function repository.rebuild_runtime_indexes()
+  local root = current_root()
+  if root == nil then
+    return false
+  end
+  local context = root.contexts.execution
+  local diagnostics = root.contexts.diagnostics
+  context.work_queue = {}
+  context.execution_index_status = {}
+  context.active_movers = {}
+  context.worker_index_status = {}
+  context.reservation_index_status = {}
+  for key in pairs(diagnostics.gauges) do
+    if tostring(key):match("^execution%.") or
+      tostring(key):match("^worker%.") then
+      diagnostics.gauges[key] = nil
+    end
+  end
+  for _, execution in pairs(context.executions) do
+    sync_execution_in_root(root, execution)
+  end
+  for worker_id, record in pairs(context.workers) do
+    if tostring(record.status or "") == "moving" then
+      context.active_movers[tostring(worker_id)] = true
+    end
+    sync_worker_in_root(root, record)
+  end
+  local executed_action_records = 0
+  for _ in pairs(context.executed_actions) do
+    executed_action_records = executed_action_records + 1
+  end
+  diagnostics.gauges["execution.executed_actions"] =
+    executed_action_records
+  local active_reservations = 0
+  for reservation_id, reservation in pairs(context.reservations) do
+    local status = tostring(reservation.status or "unknown")
+    context.reservation_index_status[tostring(reservation_id)] = status
+    if status == "active" then
+      active_reservations = active_reservations + 1
+    end
+  end
+  diagnostics.gauges["execution.active_reservations"] = active_reservations
+  diagnostics.gauges["execution.active"] =
+    #sorted_table_keys(context.work_queue)
+  diagnostics.gauges["worker.moving"] =
+    #sorted_table_keys(context.active_movers)
+  return true
+end
+
+function repository.store_execution(execution)
+  local root = current_root()
+  if root == nil or type(execution) ~= "table" then
+    return false
+  end
+  local execution_id = tostring(execution.id or "")
+  if execution_id == "" then
+    return false
+  end
+  root.contexts.execution.executions[execution_id] = execution
+  sync_execution_in_root(root, execution)
+  return true
+end
+
+function repository.sync_execution(execution)
+  local root = current_root()
+  if root == nil then
+    return false
+  end
+  sync_execution_in_root(root, execution)
+  return true
+end
+
+function repository.active_execution_ids()
+  local root = current_root()
+  if root == nil then
+    return {}
+  end
+  return sorted_table_keys(root.contexts.execution.work_queue)
+end
+
+function repository.execution_status_counts()
+  local root = current_root()
+  if root == nil then
+    return {}
+  end
+  local counts = {}
+  for _, status in ipairs({
+    "awaiting_approval",
+    "active",
+    "working",
+    "blocked",
+    "complete",
+    "cancelled"
+  }) do
+    counts[status] = tonumber(
+      root.contexts.diagnostics.gauges["execution.status." .. status]
+    ) or 0
+  end
+  return counts
+end
+
+function repository.sync_worker(record)
+  local root = current_root()
+  if root == nil then
+    return false
+  end
+  sync_worker_in_root(root, record)
+  return true
+end
+
+function repository.store_worker(record)
+  local root = current_root()
+  if root == nil or type(record) ~= "table" then
+    return false
+  end
+  local worker_id = tostring(record.id or "")
+  if worker_id == "" then
+    return false
+  end
+  root.contexts.execution.workers[worker_id] = record
+  sync_worker_in_root(root, record)
+  return true
+end
+
+function repository.remove_worker(worker_id)
+  local root = current_root()
+  if root == nil then
+    return false
+  end
+  local context = root.contexts.execution
+  local diagnostics = root.contexts.diagnostics
+  worker_id = tostring(worker_id or "")
+  if context.worker_index_status[worker_id] ~= nil then
+    adjust_gauge(diagnostics, "worker.records", -1)
+  end
+  context.workers[worker_id] = nil
+  context.worker_index_status[worker_id] = nil
+  context.active_movers[worker_id] = nil
+  diagnostics.gauges["worker.moving"] =
+    #sorted_table_keys(context.active_movers)
+  return true
+end
+
+function repository.index_mover(record)
+  local root = current_root()
+  if root == nil or type(record) ~= "table" then
+    return false
+  end
+  local worker_id = tostring(record.id or "")
+  if worker_id == "" then
+    return false
+  end
+  root.contexts.execution.active_movers[worker_id] = true
+  sync_worker_in_root(root, record)
+  return true
+end
+
+function repository.unindex_mover(record)
+  local root = current_root()
+  if root == nil or type(record) ~= "table" then
+    return false
+  end
+  root.contexts.execution.active_movers[tostring(record.id or "")] = nil
+  sync_worker_in_root(root, record)
+  return true
+end
+
+function repository.unindex_mover_id(worker_id)
+  local root = current_root()
+  if root == nil then
+    return false
+  end
+  root.contexts.execution.active_movers[tostring(worker_id or "")] = nil
+  root.contexts.diagnostics.gauges["worker.moving"] =
+    #sorted_table_keys(root.contexts.execution.active_movers)
+  return true
+end
+
+function repository.record_executed_action(action_key, record)
+  local root = current_root()
+  if root == nil or tostring(action_key or "") == "" or
+    type(record) ~= "table" then
+    return false
+  end
+  local context = root.contexts.execution
+  if context.executed_actions[action_key] == nil then
+    adjust_gauge(
+      root.contexts.diagnostics,
+      "execution.executed_actions",
+      1
+    )
+  end
+  context.executed_actions[action_key] = record
+  return true
+end
+
+function repository.store_reservation(reservation)
+  local root = current_root()
+  if root == nil or type(reservation) ~= "table" then
+    return false
+  end
+  local reservation_id = tostring(reservation.id or "")
+  if reservation_id == "" then
+    return false
+  end
+  local context = root.contexts.execution
+  local previous = context.reservation_index_status[reservation_id]
+  local status = tostring(reservation.status or "unknown")
+  if previous ~= status then
+    if previous == "active" then
+      adjust_gauge(
+        root.contexts.diagnostics,
+        "execution.active_reservations",
+        -1
+      )
+    end
+    if status == "active" then
+      adjust_gauge(
+        root.contexts.diagnostics,
+        "execution.active_reservations",
+        1
+      )
+    end
+  end
+  context.reservations[reservation_id] = reservation
+  context.reservation_index_status[reservation_id] = status
+  return true
+end
+
+function repository.sync_reservation(reservation)
+  return repository.store_reservation(reservation)
+end
+
 function repository.initialize()
   local root = storage[root_key]
   if root ~= nil then
@@ -228,6 +545,7 @@ function repository.initialize()
   end
   cached_root = root
   cached_view = make_view(root)
+  repository.rebuild_runtime_indexes()
   return true, nil
 end
 

@@ -134,7 +134,10 @@ class LuaStaticTests(unittest.TestCase):
         start = CONTROL.index(
             "local bootstrap_phase = trim(action_payload.bootstrap_phase)"
         )
-        end = CONTROL.index("state.executed_actions[action_key]", start)
+        end = CONTROL.index(
+            "state_repository.record_executed_action(action_key",
+            start,
+        )
         update = CONTROL[start:end]
         for phase in ("survey", "starter", "power", "plates"):
             self.assertIn(f'bootstrap_phase == "{phase}"', update)

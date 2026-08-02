@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from factorio_companion.adapters import (
+    InMemoryTelemetryAdapter,
     RconCatalogSource,
     RconEventAdapter,
     RconExecutionAdapter,
@@ -168,6 +169,8 @@ class HexagonalAdapterTests(unittest.TestCase):
     def test_catalog_cache_avoids_a_second_catalog_rcon_read(self):
         bridge = FakeBridge()
         world = RconWorldAdapter(bridge)
+        telemetry = InMemoryTelemetryAdapter()
+        clock_values = iter((10.0, 10.25, 20.0, 20.5))
         with tempfile.TemporaryDirectory() as directory:
             store = CompanionStateStore(str(Path(directory) / "state.db"))
             catalogs = SQLiteCatalogAdapter(store, RconCatalogSource(bridge))
@@ -175,6 +178,8 @@ class HexagonalAdapterTests(unittest.TestCase):
                 world,
                 catalogs,
                 CapabilityRegistry((FakeCapability(),)),
+                telemetry,
+                clock=lambda: next(clock_values),
             )
             request = CapabilityRequest(
                 "test-production",
@@ -188,6 +193,16 @@ class HexagonalAdapterTests(unittest.TestCase):
             service.compile(request)
 
             self.assertEqual(bridge.catalog_reads, 1)
+            metrics = {
+                (sample.name, sample.labels): sample.value
+                for sample in telemetry.snapshot()
+            }
+            self.assertEqual(metrics[("catalog.cache.miss", ())], 1)
+            self.assertEqual(metrics[("catalog.cache.hit", ())], 1)
+            self.assertEqual(
+                metrics[("planner.compilations", (("capability", "test-production"),))],
+                2,
+            )
             store.close()
 
     def test_world_adapter_returns_typed_identity_and_metrics(self):

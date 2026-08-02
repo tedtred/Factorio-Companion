@@ -711,7 +711,7 @@ mission_api.spawn_bootstrap_worker = function(
     last_position = position_to_table(worker.position),
     bootstrap_role = "primary"
   }
-  state.workers[worker_id] = record
+  state_repository.store_worker(record)
   force.add_chart_tag(surface, {
     position = worker.position,
     text = "Bootstrap worker " .. worker_id,
@@ -883,7 +883,7 @@ mission_api.bridge_bootstrap_start = function(payload)
       )
   end
   if not transferred then
-    state.workers[record.id] = nil
+    state_repository.remove_worker(record.id)
     worker.destroy({raise_destroy = true})
     return {ok = false, error = transfer_error}
   end

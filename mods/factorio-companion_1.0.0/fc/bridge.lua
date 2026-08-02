@@ -298,22 +298,35 @@ end
 function bridge_work_queue(payload)
   local state = ensure_storage()
   local records = {}
-  local source = state.executions
-  for execution_id, execution in pairs(source) do
+  local execution_ids = {}
+  local requested_id = trim(payload.execution_id)
+  if requested_id ~= "" then
+    if state.executions[requested_id] ~= nil then
+      execution_ids = {requested_id}
+    end
+  elseif payload.include_terminal == true then
+    execution_ids = sorted_keys(state.executions)
+  else
+    execution_ids = state_repository.active_execution_ids()
+  end
+  local examined = 0
+  for _, execution_id in ipairs(execution_ids) do
+    local execution = state.executions[execution_id]
+    examined = examined + 1
     local status = tostring(execution.status or "")
     local include_terminal = payload.include_terminal == true or
-      trim(payload.execution_id) ~= ""
+      requested_id ~= ""
     local is_active = status == "active" or status == "working" or
-      status == "blocked" or status == "awaiting_approval"
-    if (trim(payload.execution_id) == "" or
-        trim(payload.execution_id) == tostring(execution_id)) and
-      (trim(payload.status) == "" or trim(payload.status) == status) and
+      status == "blocked"
+    if (trim(payload.status) == "" or trim(payload.status) == status) and
       (include_terminal or is_active) then
       local summary = mission_api.runtime_execution_summary(execution)
       summary.execution_id = execution_id
       table.insert(records, summary)
     end
   end
+  state_repository.increment("work_queue.reads", 1)
+  state_repository.increment("work_queue.records_examined", examined)
   table.sort(records, function(left, right)
     return tostring(left.execution_id or left.id or "") <
       tostring(right.execution_id or right.id or "")
@@ -326,7 +339,8 @@ function bridge_work_queue(payload)
   return {
     ok = true,
     work = page,
-    total_active = #records,
+    total_active = #state_repository.active_execution_ids(),
+    records_examined = examined,
     next_cursor = next_cursor
   }
 end
@@ -353,39 +367,24 @@ function bridge_cancel_execution(payload)
 end
 
 function bridge_diagnostics(_payload)
-  local state = ensure_storage()
-  local active_workers = 0
-  local moving_workers = 0
-  for _, worker in pairs(state.workers) do
-    active_workers = active_workers + 1
-    if worker.status == "moving" then
-      moving_workers = moving_workers + 1
-    end
-  end
-  local active_executions = 0
-  for _, task in pairs(state.executions) do
-    local status = tostring(task.status or "")
-    if status == "active" or status == "working" or status == "blocked" then
-      active_executions = active_executions + 1
-    end
-  end
-  state_repository.set_gauge("execution.active", active_executions)
-  state_repository.set_gauge("worker.records", active_workers)
-  state_repository.set_gauge("worker.moving", moving_workers)
+  local active_executions = #state_repository.active_execution_ids()
   local diagnostics = state_repository.diagnostics()
+  local gauges = diagnostics.gauges or {}
   diagnostics.ok = true
   diagnostics.tick = game.tick
   diagnostics.operations = bridge_registry.descriptors(false)
   diagnostics.execution = {
     active = active_executions,
-    total_records = execution_count_by_status(),
-    executed_action_records = #sorted_keys(state.executed_actions),
-    reservations = #sorted_keys(state.reservations)
+    total_records = state_repository.execution_status_counts(),
+    executed_action_records =
+      tonumber(gauges["execution.executed_actions"]) or 0,
+    reservations =
+      tonumber(gauges["execution.active_reservations"]) or 0
   }
   diagnostics.workers = {
-    total = active_workers,
-    moving = moving_workers,
-    indexed_movers = #sorted_keys(state.active_movers)
+    total = tonumber(gauges["worker.records"]) or 0,
+    moving = tonumber(gauges["worker.moving"]) or 0,
+    indexed_movers = tonumber(gauges["worker.moving"]) or 0
   }
   return diagnostics
 end
@@ -412,6 +411,9 @@ function bridge_work_package_burst(payload)
     local before_action = burst_package and
       (tonumber(burst_package.current_action) or 0) or -1
     response = bridge_work_package_step(payload)
+    if burst_task ~= nil then
+      state_repository.sync_execution(burst_task)
+    end
     if not response.ok then
       break
     end
@@ -430,6 +432,9 @@ function bridge_work_package_burst(payload)
     committed_actions = committed_actions + 1
   end
   response = response or {ok = false, error = "work package did not advance"}
+  state_repository.sync_execution(
+    ensure_storage().executions[execution_id]
+  )
   response.burst_committed = committed_actions
   return response
 end
@@ -653,6 +658,10 @@ function handle_bridge(command)
   end
 
   state_repository.increment("bridge.requests", 1)
+  state_repository.increment(
+    "bridge.request_body_bytes",
+    #(command.parameter or "")
+  )
   state_repository.increment("bridge.operation." .. action, 1)
   local idempotency_key = trim(payload.idempotency_key)
   local cacheable = descriptor.cache_result and idempotency_key ~= ""

@@ -74,6 +74,9 @@ end
 
 function bridge_print(payload)
   local line = json_encode(payload)
+  if state_repository ~= nil and state_repository.is_active() then
+    state_repository.increment("bridge.response_body_bytes", #line)
+  end
   if rcon and rcon.print then
     rcon.print(line)
   else
@@ -286,13 +289,7 @@ function plan_count_by_status()
 end
 
 function execution_count_by_status()
-  local state = ensure_storage()
-  local counts = {}
-  for _, execution in pairs(state.executions) do
-    local status = execution.status or "unknown"
-    counts[status] = (counts[status] or 0) + 1
-  end
-  return counts
+  return state_repository.execution_status_counts()
 end
 
 function execution_summary(execution)
@@ -491,6 +488,7 @@ function approve_plan(player, plan_id)
     task.approved_by_index = player.index
     task.approved_tick = game.tick
     task.progress_note = "Approved and queued for a companion worker."
+    state_repository.sync_execution(task)
     if clear_plan_preview ~= nil then
       clear_plan_preview(player.index)
     end
@@ -542,6 +540,7 @@ function deny_plan(player, plan_id)
     if release_task_workers ~= nil then
       release_task_workers(task)
     end
+    state_repository.sync_execution(task)
   end
   print_to_player(player, "Denied plan " .. plan_id .. ".")
 end
@@ -644,6 +643,7 @@ function cancel_task_record(task, actor_name, actor_index)
         state.rail_deliveries[service_id] or {}
     end
   end
+  state_repository.sync_execution(task)
   add_event("execution_cancelled", {
     execution_id = task.id,
     player_index = actor_index,
@@ -893,11 +893,15 @@ end
 
 function task_list_text()
   local state = ensure_storage()
-  local lines = {"Companion executions:"}
+  local lines = {"Active companion executions:"}
   local any = false
-  for _, task in pairs(state.executions) do
-    any = true
-    table.insert(lines, " - " .. execution_details_text(task))
+  local execution_ids = state_repository.active_execution_ids()
+  for index = 1, math.min(100, #execution_ids) do
+    local task = state.executions[execution_ids[index]]
+    if task ~= nil then
+      any = true
+      table.insert(lines, " - " .. execution_details_text(task))
+    end
   end
   if not any then
     table.insert(lines, " - none yet")

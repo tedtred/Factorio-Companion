@@ -299,9 +299,7 @@ class RconExecutionAdapter:
                 "max_actions": max(1, min(32, maximum_actions)),
             },
         )
-        execution = decode_execution(
-            _mapping(response.get("execution")) or _required_mapping(response, "task")
-        )
+        execution = decode_execution(_required_mapping(response, "execution"))
         package_id_value = str(_required_mapping(response, "package").get("id", ""))
         package = next(
             (value for value in execution.packages if value.id == package_id_value),

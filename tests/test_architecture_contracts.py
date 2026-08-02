@@ -357,6 +357,44 @@ class ArchitectureContractTests(unittest.TestCase):
         self.assertIn("function index_worker_movement", worker_runtime)
         self.assertIn("function unindex_worker_movement", worker_runtime)
 
+    def test_work_queue_uses_the_persisted_active_execution_index(self):
+        bridge = (PRODUCTION_MOD / "fc" / "bridge.lua").read_text(
+            encoding="utf-8"
+        )
+        start = bridge.index("function bridge_work_queue(payload)")
+        end = bridge.index("function bridge_cancel_execution", start)
+        work_queue = bridge[start:end]
+        self.assertIn("state_repository.active_execution_ids()", work_queue)
+        self.assertNotIn("pairs(state.executions)", work_queue)
+        self.assertIn("records_examined = examined", work_queue)
+
+        repository = (PRODUCTION_MOD / "fc" / "state_repository.lua").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("function repository.rebuild_runtime_indexes()", repository)
+        self.assertIn("function repository.store_execution(execution)", repository)
+
+    def test_execution_mutation_collections_are_repository_owned(self):
+        assignment = re.compile(
+            r"(?:state|ensure_storage\(\))\."
+            r"(?:executions|workers|reservations|executed_actions|active_movers)"
+            r"\[[^\]]+\]\s*=(?!=)"
+        )
+        failures = []
+        repository = PRODUCTION_MOD / "fc" / "state_repository.lua"
+        for path in sorted(PRODUCTION_MOD.rglob("*.lua")):
+            if path == repository:
+                continue
+            source = path.read_text(encoding="utf-8")
+            for match in assignment.finditer(source):
+                line = source.count("\n", 0, match.start()) + 1
+                failures.append(f"{path.relative_to(ROOT)}:{line}")
+        self.assertEqual(failures, [])
+
+    def test_protocol_v2_execution_adapter_has_no_task_response_fallback(self):
+        adapter = (PACKAGE / "adapters" / "rcon.py").read_text(encoding="utf-8")
+        self.assertNotIn('_required_mapping(response, "task")', adapter)
+
     @staticmethod
     def _forbidden_imports(path, prefixes):
         failures = []
