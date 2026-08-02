@@ -1,3 +1,5 @@
+# ruff: noqa: E402
+
 from __future__ import annotations
 
 import argparse
@@ -10,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from factorio_companion.capabilities.fish import FishGatheringCapabilityPlanner
 from factorio_companion.copilot_models import (
     MissionEnvelope,
     MissionSpec,
@@ -17,13 +20,12 @@ from factorio_companion.copilot_models import (
     MissionState,
     MissionStatus,
 )
-from factorio_companion.capabilities.fish import FishGatheringCapabilityPlanner
 from factorio_companion.domain.execution import ExecutionPhase
+from factorio_companion.headless import HeadlessScenario
 from factorio_companion.headless.execution import advance_execution
 from factorio_companion.mission_strategy import RuleBasedMissionStrategist
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
 from factorio_companion.procedural_planner import PrototypeCatalog
-from factorio_companion.headless import HeadlessScenario
 from scripts.run_headless_fluid import mutate
 
 
@@ -180,7 +182,9 @@ def stage_fish_plan(bridge, scenario: HeadlessScenario):
         raise RuntimeError(f"fish plan validation failed: {validation}")
     plan_staged = bridge.stage_plan(plan)
     if str(plan_staged.get("status", "")) != "approved":
-        raise RuntimeError(f"fish plan did not inherit the mission grant: {plan_staged}")
+        raise RuntimeError(
+            f"fish plan did not inherit the mission grant: {plan_staged}"
+        )
     return plan
 
 
@@ -233,13 +237,18 @@ def main() -> int:
         container_label="fish-gathering",
     )
     bridge = None
+    stage = "startup"
     try:
+        stage = "prepare"
         scenario.prepare()
         scenario.start(scenario.create_save())
         prepare_world(scenario)
         bridge = scenario.bridge()
+        stage = "compile"
         plan = stage_fish_plan(bridge, scenario)
+        stage = "execute"
         drive(bridge, plan.plan_id, args.timeout)
+        stage = "verify"
         endpoints = bridge.inputs("player", "nauvis", 1)
         endpoint = next(
             (value for value in endpoints if value.item == "raw-fish"),
@@ -271,6 +280,17 @@ def main() -> int:
         scenario.assert_clean_logs()
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
+    except Exception as exc:
+        scenario.capture_failure(
+            exc,
+            stage=stage,
+            command=(
+                "python scripts/run_headless_fish_gathering.py "
+                f"--timeout {args.timeout:g}"
+            ),
+        )
+        print(f"headless fish gathering failed: {exc}", file=sys.stderr)
+        return 1
     finally:
         if bridge is not None:
             bridge.close()

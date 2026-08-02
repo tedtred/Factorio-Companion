@@ -179,3 +179,12 @@ full worker inventory left depot stock byte-for-byte unchanged; and cancelling
 after eight committed builds released assignments and reservations while
 retaining constructed entities. Evidence is in
 `artifacts/headless-extended/result.json`.
+
+Physical fish gathering was certified from a bounded live shoreline survey. A
+worker built the approved buffer, walked to a close gathering position, moved
+the fish into that buffer, and registered the resulting `raw-fish` endpoint.
+The action-specific reach radius is included in the persisted approach key, so
+restart recovery cannot reuse an incompatible construction-distance approach.
+The completed plan retained its immutable revision hash and passed clean-log
+and idempotent recovery checks. Evidence is in
+`artifacts/headless-fish-gathering/result.json`.

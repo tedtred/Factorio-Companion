@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from factorio_companion.contracts.errors import MissionStrategyRequired
@@ -292,11 +293,17 @@ class FishGatheringCapabilityPlanner:
             ),
         )
         for gatherable in gatherables:
+            gatherable_position = Position.from_dict(gatherable.get("position"))
             candidates = sorted(
                 (
                     dict(value)
                     for value in gatherable.get("shore_candidates", [])
                     if str(value.get("chest_name", "")) == chest_name
+                    and self._candidate_distance(
+                        value,
+                        gatherable_position,
+                    )
+                    <= 10.0
                 ),
                 key=lambda value: (
                     Position.from_dict(value.get("position")).y,
@@ -310,3 +317,14 @@ class FishGatheringCapabilityPlanner:
             "bounded survey has no raw fish with a reachable shore buffer "
             "and extraction corridor"
         )
+
+    @staticmethod
+    def _candidate_distance(
+        candidate: dict[str, Any],
+        gatherable: Position,
+    ) -> float:
+        declared = candidate.get("gather_distance")
+        if declared is not None:
+            return float(declared)
+        position = Position.from_dict(candidate.get("position"))
+        return math.hypot(position.x - gatherable.x, position.y - gatherable.y)

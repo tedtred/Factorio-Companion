@@ -165,7 +165,8 @@ The capability registry includes observation, generic item/fluid production,
 electric mining,
 smelting, Nauvis solid assembly, science labs, basic fluid chemistry, sulfuric
 electronics, water-fed assembly, advanced oil components, rocket propellant,
-rocket construction, rocket launch, and dedicated iron/copper rail outposts.
+rocket construction, rocket launch, bounded physical fish gathering, and
+dedicated iron/copper rail outposts.
 Prototype catalogs export entity fluid boxes, directional pipe connections,
 rail placement metadata, and the live silo part requirement.
 Completed production buffers can be promoted to worker supply only when the

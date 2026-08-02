@@ -662,6 +662,17 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("gatherables = gatherables", CONTROL)
         self.assertIn("mission_api.worker_gather_resource", CONTROL)
         self.assertIn('action_type == "gather_resource"', CONTROL)
+        self.assertIn(
+            'elseif action_type == "gather_resource" then\n'
+            "    required_reach = 1.5",
+            CONTROL,
+        )
+        self.assertIn(
+            'action_type == "gather_resource" or\n'
+            '          action_type == "move_to"',
+            CONTROL,
+        )
+        self.assertIn('"%.3f:%.3f:%.3f"', CONTROL)
         self.assertIn('domain == "fish-gathering"', CONTROL)
         self.assertIn("gathering = true", CONTROL)
         self.assertIn("game.get_entity_by_unit_number", CONTROL)
@@ -848,10 +859,8 @@ class LuaStaticTests(unittest.TestCase):
             'mission_api.finish_worker_movement(record, worker, "working")',
             action_dispatch,
         )
-        self.assertIn(
-            'string.format("%.3f:%.3f", destination.x, destination.y)',
-            action_dispatch,
-        )
+        self.assertIn('"%.3f:%.3f:%.3f"', action_dispatch)
+        self.assertIn("required_reach", action_dispatch)
         self.assertIn(
             "mission_api.credit_physical_craft_trigger",
             CONTROL,

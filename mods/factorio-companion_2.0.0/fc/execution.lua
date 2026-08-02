@@ -758,6 +758,8 @@ function bridge_work_package_step(payload)
     )
   elseif action_type == "transfer_inventory" then
     required_reach = 6
+  elseif action_type == "gather_resource" then
+    required_reach = 1.5
   end
   if distance(worker.position, destination) > required_reach then
     if action_type == "mine_entity" then
@@ -766,7 +768,12 @@ function bridge_work_package_step(payload)
       end)
     end
     local approach_key = tostring(task.revision_hash) .. ":" .. action_id ..
-      ":" .. string.format("%.3f:%.3f", destination.x, destination.y)
+      ":" .. string.format(
+        "%.3f:%.3f:%.3f",
+        destination.x,
+        destination.y,
+        required_reach
+      )
     local approach
     if record.approach_action_key == approach_key and
       (record.approach_destinations or {})[
@@ -796,6 +803,7 @@ function bridge_work_package_step(payload)
           action_type == "survey_sector" or
           action_type == "mine_entity" or
           action_type == "transfer_inventory" or
+          action_type == "gather_resource" or
           action_type == "move_to"
         ) and required_reach or nil
       )
