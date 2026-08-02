@@ -1,7 +1,5 @@
 {
   "large_modules": {},
-  "large_functions": {
-    "factorio_companion/adapters/mission_coordinator.py": "behavior-preserving mission coordination transactions"
-  },
+  "large_functions": {},
   "large_lua_modules": {}
 }

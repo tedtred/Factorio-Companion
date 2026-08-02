@@ -3,6 +3,10 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+from factorio_companion.adapters.mission_coordinator import (
+    MissionCoordinator as MissionEngine,
+)
+from factorio_companion.adapters.mission_services import PlanCatalogBatch
 from factorio_companion.copilot_models import (
     CapabilitySnapshot,
     FactoryArchitecture,
@@ -10,10 +14,13 @@ from factorio_companion.copilot_models import (
     InputEndpoint,
     TechnologySpec,
 )
-from factorio_companion.legacy_catalog import LegacyCatalog
-from factorio_companion.adapters.mission_coordinator import (
-    MissionCoordinator as MissionEngine,
+from factorio_companion.domain.execution import (
+    ExecutionPhase,
+    ExecutionState,
+    PackageProgress,
+    PackageStatus,
 )
+from factorio_companion.legacy_catalog import LegacyCatalog
 from factorio_companion.mission_blueprint import MissionBlueprintCompiler
 from factorio_companion.models import (
     BridgeEvent,
@@ -21,24 +28,18 @@ from factorio_companion.models import (
     Position,
     WorldSnapshot,
 )
-from factorio_companion.reasoners import ReasonerDecision
 from factorio_companion.procedural_planner import PrototypeCatalog
-from factorio_companion.domain.execution import (
-    ExecutionPhase,
-    ExecutionState,
-    PackageProgress,
-    PackageStatus,
-)
+from factorio_companion.reasoners import ReasonerDecision
 from scripts.run_headless_legacy_campaign import (
     STARTER_STOCK,
     WORK_PACKAGE_BURST,
     advance_campaign_execution,
     campaign_resource_patches,
     committed_package_actions,
+    execution_progress_label,
     factorio_client_command,
     progress_key,
     steam_library_paths_from_vdf,
-    execution_progress_label,
 )
 
 
@@ -290,7 +291,7 @@ class LegacyCampaignTests(unittest.TestCase):
             ),
         )
 
-        rate, _ = MissionEngine._catalog_batch_throughput(
+        rate, _ = PlanCatalogBatch.batch_throughput(
             catalog,
             "widget",
             10,
@@ -364,7 +365,7 @@ class LegacyCampaignTests(unittest.TestCase):
             ),
         )
 
-        rate, window_ticks = MissionEngine._catalog_batch_throughput(
+        rate, window_ticks = PlanCatalogBatch.batch_throughput(
             catalog,
             "heavy-oil-barrel",
             10,
@@ -390,7 +391,7 @@ class LegacyCampaignTests(unittest.TestCase):
             ]
         }
 
-        rate = MissionEngine._catalog_desired_rate(1, recipe)
+        rate = PlanCatalogBatch.desired_rate(1, recipe)
 
         self.assertEqual(rate, 0.8)
 
@@ -464,7 +465,7 @@ class LegacyCampaignTests(unittest.TestCase):
             )
         )
 
-        sketch = engine._catalog_plan_sketch(
+        sketch = PlanCatalogBatch(engine.bridge).execute(
             mission,
             stage,
             capabilities,

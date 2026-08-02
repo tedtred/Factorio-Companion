@@ -354,7 +354,7 @@ class SolidAssemblyCapabilityPlanner:
     ) -> dict[str, float]:
         requirements_builder = getattr(
             self.planner,
-            "_external_requirements",
+            "external_requirements",
             None,
         )
         if not callable(requirements_builder):

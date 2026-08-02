@@ -23,7 +23,6 @@ from factorio_companion.procedural_planner import (
     _validate_material_flows,
 )
 
-
 CATALOG = {
     "recipes": [
         {
@@ -502,7 +501,7 @@ class CompactProductionTests(unittest.TestCase):
         terminals = {endpoint.item for endpoint in endpoints}
         allocations = planner._allocate_inputs(
             endpoints,
-            planner._external_requirements(
+            planner.external_requirements(
                 catalog,
                 goal.target_item,
                 goal.target_rate,

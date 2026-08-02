@@ -5,6 +5,9 @@ from dataclasses import replace
 from factorio_companion.adapters.mission_coordinator import (
     MissionCoordinator as MissionEngine,
 )
+from factorio_companion.adapters.mission_services import (
+    PreparePlanningSnapshot,
+)
 from factorio_companion.capabilities.advanced_oil import (
     AdvancedOilComponentsCapabilityPlanner,
 )
@@ -1077,7 +1080,7 @@ class MissionEngineTests(unittest.TestCase):
                 ),
             ),
         )
-        planned = MissionEngine(bridge=bridge)._planning_snapshot(mission)
+        planned = PreparePlanningSnapshot(bridge, ProceduralPlanner()).execute(mission)
         self.assertEqual(
             bridge.survey,
             (
@@ -1198,7 +1201,7 @@ class MissionEngineTests(unittest.TestCase):
             }
         )
 
-        MissionEngine(bridge=bridge)._planning_snapshot(
+        PreparePlanningSnapshot(bridge, ProceduralPlanner()).execute(
             mission,
             sketch=sketch,
             catalog=catalog,
@@ -1224,7 +1227,7 @@ class MissionEngineTests(unittest.TestCase):
                 },
             ),
         )
-        MissionEngine(bridge=bridge)._planning_snapshot(
+        PreparePlanningSnapshot(bridge, ProceduralPlanner()).execute(
             legacy_mission,
             sketch=sketch,
             catalog=catalog,
@@ -1305,7 +1308,7 @@ class MissionEngineTests(unittest.TestCase):
             strategy_preferences={"domain": "mining"},
         )
 
-        MissionEngine(bridge=bridge)._planning_snapshot(
+        PreparePlanningSnapshot(bridge, ProceduralPlanner()).execute(
             mission,
             sketch=sketch,
             catalog=PrototypeCatalog.from_dict({}),
@@ -1389,7 +1392,7 @@ class MissionEngineTests(unittest.TestCase):
             strategy_preferences={"domain": "rail-deliveries"},
         )
 
-        MissionEngine(bridge=bridge)._planning_snapshot(
+        PreparePlanningSnapshot(bridge, ProceduralPlanner()).execute(
             mission,
             sketch=sketch,
             catalog=PrototypeCatalog.from_dict({}),
@@ -1470,7 +1473,7 @@ class MissionEngineTests(unittest.TestCase):
             strategy_preferences={"domain": "smelting"},
         )
 
-        MissionEngine(bridge=bridge)._planning_snapshot(
+        PreparePlanningSnapshot(bridge, ProceduralPlanner()).execute(
             mission,
             sketch=sketch,
             catalog=PrototypeCatalog.from_dict({}),
@@ -1576,7 +1579,7 @@ class MissionEngineTests(unittest.TestCase):
             (),
         )
 
-        MissionEngine(bridge=bridge)._planning_snapshot(
+        PreparePlanningSnapshot(bridge, ProceduralPlanner()).execute(
             mission,
             sketch=sketch,
             catalog=PrototypeCatalog.from_dict({}),
@@ -2064,7 +2067,9 @@ class MissionEngineTests(unittest.TestCase):
         mission = engine.stage_from_decision(event, snapshot(), decision)
         self.assertEqual(mission.status, MissionStatus.AWAITING_APPROVAL)
         self.assertIn(mission.spec.id, bridge.mission_store)
-        self.assertTrue(any("ready for review" in value[1] for value in bridge.messages))
+        self.assertTrue(
+            any("ready for review" in value[1] for value in bridge.messages)
+        )
 
     def test_research_stage_uses_deterministic_prerequisite_closure(self):
         bridge = FakeMissionBridge()
@@ -3920,7 +3925,8 @@ class MissionEngineTests(unittest.TestCase):
             }
             self.assertTrue(
                 newly_reachable,
-                f"disconnected planned poles: {sorted(remaining, key=lambda value: (value.y, value.x))}",
+                "disconnected planned poles: "
+                f"{sorted(remaining, key=lambda value: (value.y, value.x))}",
             )
             reachable.update(newly_reachable)
             remaining.difference_update(newly_reachable)
@@ -5669,7 +5675,7 @@ class MissionEngineTests(unittest.TestCase):
             ]
             for left_action, right_action in zip(
                 route_actions,
-                route_actions[1:],
+                route_actions[1:], strict=False,
             ):
                 left = Position.from_dict(left_action.payload["position"])
                 right = Position.from_dict(right_action.payload["position"])

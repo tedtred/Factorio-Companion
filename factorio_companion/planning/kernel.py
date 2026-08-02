@@ -10,11 +10,6 @@ from typing import Any, Protocol
 from factorio_companion.contracts.models.enums import (
     RiskLevel,
 )
-from factorio_companion.contracts.models.world import (
-    GoalSpec,
-    InputEndpoint,
-    RiskAssessment,
-)
 from factorio_companion.contracts.models.planning import (
     InputAllocation,
     MaterialFlow,
@@ -23,6 +18,11 @@ from factorio_companion.contracts.models.planning import (
     ProductionBlock,
     VerificationSpec,
     VerificationTarget,
+)
+from factorio_companion.contracts.models.world import (
+    GoalSpec,
+    InputEndpoint,
+    RiskAssessment,
 )
 from factorio_companion.geometry.routing import (
     bounded_path,
@@ -164,7 +164,7 @@ class ProceduralPlanner:
         if not endpoints and not goal.constraints.get("require_input_endpoints"):
             return None
         terminals = {endpoint.item for endpoint in endpoints}
-        requirements = self._external_requirements(
+        requirements = self.external_requirements(
             catalog,
             target_item,
             target_rate,
@@ -469,7 +469,7 @@ class ProceduralPlanner:
             )
             if endpoint.force == goal.force and endpoint.surface == goal.surface
         ]
-        requirements = self._external_requirements(
+        requirements = self.external_requirements(
             catalog,
             "automation-science-pack",
             target_rate,
@@ -777,7 +777,7 @@ class ProceduralPlanner:
             existing_underground_tunnels,
         )
 
-    def _external_requirements(
+    def external_requirements(
         self,
         catalog: PrototypeCatalog,
         target_item: str,
