@@ -19,9 +19,9 @@ from factorio_companion.capabilities.mining_policy import (
 )
 from factorio_companion.capabilities.mining_power import emit_mining_power
 from factorio_companion.capabilities.site_support import preview_area
-from factorio_companion.contracts.models.mission import MissionStage, MissionState
-from factorio_companion.contracts.models.planning import PlanRevision
-from factorio_companion.contracts.models.technology import CapabilitySnapshot
+from factorio_companion.domain.mission import MissionStage, MissionState
+from factorio_companion.domain.planning import PlanRevision
+from factorio_companion.domain.technology import CapabilitySnapshot
 from factorio_companion.contracts.models.topology import (
     PlanSketch,
     StrategyCandidate,

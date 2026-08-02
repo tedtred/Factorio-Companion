@@ -23,8 +23,8 @@ from factorio_companion.bootstrap.types import (
     FreshBootstrapError,
     HandCraftProjection,
 )
-from factorio_companion.contracts.models.mission import MissionStage, MissionState
-from factorio_companion.contracts.models.planning import PlanAction, PlanRevision
+from factorio_companion.domain.mission import MissionStage, MissionState
+from factorio_companion.domain.planning import PlanAction, PlanRevision
 from factorio_companion.geometry_templates import (
     GeometryTemplateRegistry,
     make_layout_contract,

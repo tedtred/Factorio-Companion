@@ -20,7 +20,7 @@ from factorio_companion.adapters import (
 from factorio_companion.application import CompanionRuntime, HandleOrder, RuntimeCycle
 from factorio_companion.bridge import BridgeError, FactorioBridge
 from factorio_companion.config import Settings
-from factorio_companion.contracts.models.world import (
+from factorio_companion.domain.gameplay import (
     Observation,
 )
 from factorio_companion.foreman_tools import (

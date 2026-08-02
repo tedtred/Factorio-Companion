@@ -16,15 +16,15 @@ from factorio_companion.capabilities.smelting_routing import (
     SmeltingRoutingResult,
 )
 from factorio_companion.capabilities.smelting_rows import SmeltingRows
-from factorio_companion.contracts.models.enums import RiskLevel
-from factorio_companion.contracts.models.mission import MissionStage, MissionState
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.enums import RiskLevel
+from factorio_companion.domain.mission import MissionStage, MissionState
+from factorio_companion.domain.planning import (
     PlanRevision,
     VerificationSpec,
     VerificationTarget,
 )
 from factorio_companion.contracts.models.topology import PlanSketch
-from factorio_companion.contracts.models.world import GoalSpec, RiskAssessment
+from factorio_companion.domain.gameplay import GoalSpec, RiskAssessment
 from factorio_companion.models import Position
 from factorio_companion.planning.catalog import PrototypeCatalog
 from factorio_companion.planning.packages import make_work_packages

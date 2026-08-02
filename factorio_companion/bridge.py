@@ -8,30 +8,30 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from .contracts import decode_execution, encode_compiled_execution
-from factorio_companion.contracts.models.enums import (
+from factorio_companion.domain.enums import (
     FactoryArchitecture,
 )
-from factorio_companion.contracts.models.world import (
+from factorio_companion.domain.gameplay import (
     FluidEndpoint,
     InputEndpoint,
     Observation,
 )
-from factorio_companion.contracts.models.technology import (
+from factorio_companion.domain.technology import (
     CapabilitySnapshot,
     ResearchPlan,
     TechnologySpec,
 )
-from factorio_companion.contracts.models.factory import (
+from factorio_companion.domain.factory import (
     ArchitectureQuote,
     CatalogLedger,
     CatalogProfile,
     ModuleTemplate,
     RailNetworkSpec,
 )
-from factorio_companion.contracts.models.mission import (
+from factorio_companion.domain.mission import (
     MissionState,
 )
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.planning import (
     PlanRevision,
 )
 from .domain.execution import ExecutionState

@@ -11,8 +11,8 @@ from factorio_companion.capabilities.site_support import (
     position_tile,
 )
 from factorio_companion.contracts.errors import MissionStrategyRequired
-from factorio_companion.contracts.models.planning import InputAllocation
-from factorio_companion.contracts.models.world import InputEndpoint
+from factorio_companion.domain.planning import InputAllocation
+from factorio_companion.domain.gameplay import InputEndpoint
 from factorio_companion.geometry.routing import (
     BeltRouteStep,
     bounded_path,

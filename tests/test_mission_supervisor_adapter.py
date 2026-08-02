@@ -10,23 +10,19 @@ from factorio_companion.adapters import (
 )
 from factorio_companion.copilot_models import CapabilitySnapshot
 from factorio_companion.domain.events import DurableEvent
-from factorio_companion.domain.mission import Mission, MissionStage, MissionStatus
+from factorio_companion.domain.mission import Mission, MissionStatus
 from factorio_companion.domain.world import WorldObservation
 from factorio_companion.ports.supervisor import PlayerOrder
 from factorio_companion.reasoners import RuleBasedReasoner
 from factorio_companion.state_store import CompanionStateStore
 from factorio_companion.world_state import WorldProfile
+from tests.test_domain_mission import make_mission
 
 
 def mission(status: MissionStatus) -> Mission:
-    return Mission(
-        id=f"mission-{status.value}",
+    return make_mission(
+        mission_id=f"mission-{status.value}",
         objective="Build science",
-        owner_player=1,
-        force="player",
-        envelope_hash=f"hash-{status.value}",
-        material_budget=(),
-        stages=(MissionStage("stage-1", "construction"),),
         status=status,
     )
 

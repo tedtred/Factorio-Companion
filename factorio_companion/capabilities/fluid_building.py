@@ -7,7 +7,7 @@ from typing import Any
 
 from factorio_companion.capabilities.site_support import position_tile
 from factorio_companion.contracts.errors import MissionStrategyRequired
-from factorio_companion.contracts.models.planning import PlanAction
+from factorio_companion.domain.planning import PlanAction
 from factorio_companion.models import Position
 from factorio_companion.planning.catalog import PrototypeCatalog
 

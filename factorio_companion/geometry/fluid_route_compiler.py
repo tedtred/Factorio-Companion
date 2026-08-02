@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from factorio_companion.contracts.models.planning import PlanAction
+from factorio_companion.domain.planning import PlanAction
 from factorio_companion.models import Direction, Position
 
 from .fluid_route_compaction import (

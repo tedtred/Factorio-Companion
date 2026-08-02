@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from factorio_companion.contracts.models.planning import PlanAction
+from factorio_companion.domain.planning import PlanAction
 from factorio_companion.models import Position
 from factorio_companion.planning.catalog import EntitySpec, MachineSpec
 

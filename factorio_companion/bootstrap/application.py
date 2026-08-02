@@ -5,8 +5,8 @@ from typing import Any
 
 from factorio_companion.bootstrap.inventory import inventory_preparation_plan
 from factorio_companion.bootstrap.types import BootstrapSite, HandCraftProjection
-from factorio_companion.contracts.models.mission import MissionState
-from factorio_companion.contracts.models.planning import PlanRevision
+from factorio_companion.domain.mission import MissionState
+from factorio_companion.domain.planning import PlanRevision
 from factorio_companion.planning.catalog import PrototypeCatalog
 
 

@@ -6,13 +6,13 @@ from factorio_companion.capabilities.mining_context import MiningPlanContext
 from factorio_companion.capabilities.mining_policy import mining_output_rates
 from factorio_companion.capabilities.site_support import area_for_previews
 from factorio_companion.contracts.errors import MissionStrategyRequired
-from factorio_companion.contracts.models.enums import RiskLevel
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.enums import RiskLevel
+from factorio_companion.domain.planning import (
     PlanRevision,
     VerificationSpec,
     VerificationTarget,
 )
-from factorio_companion.contracts.models.world import GoalSpec, RiskAssessment
+from factorio_companion.domain.gameplay import GoalSpec, RiskAssessment
 from factorio_companion.models import Position
 from factorio_companion.planning.packages import make_work_packages
 

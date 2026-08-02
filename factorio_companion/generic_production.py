@@ -10,20 +10,20 @@ from .planning.compact import (
     COMPACT_MIXED_PLANNER_VERSION,
     CompactSolidProductionCompiler,
 )
-from factorio_companion.contracts.models.world import (
+from factorio_companion.domain.gameplay import (
     FluidEndpoint,
     GoalSpec,
     InputEndpoint,
     RiskAssessment,
 )
-from factorio_companion.contracts.models.technology import (
+from factorio_companion.domain.technology import (
     CapabilitySnapshot,
 )
 from factorio_companion.contracts.models.topology import (
     PlanSketch,
     ValidationIssue,
 )
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.planning import (
     FluidAllocation,
     InputAllocation,
     MaterialFlow,

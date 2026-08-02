@@ -526,7 +526,7 @@ class FreshBootstrapTests(unittest.TestCase):
         )
         self.assertEqual(
             mission.spec.constraints["allowed_technologies"],
-            ["automation", "electric-mining-drill"],
+            ("automation", "electric-mining-drill"),
         )
         self.assertEqual(mission.envelope.tolerance, 0.15)
 

@@ -25,14 +25,14 @@ from factorio_companion.capabilities.site_support import (
     select_pole_name,
 )
 from factorio_companion.contracts.errors import MissionStrategyRequired
-from factorio_companion.contracts.models.mission import (
+from factorio_companion.domain.mission import (
     MissionStage,
     MissionState,
 )
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.planning import (
     PlanRevision,
 )
-from factorio_companion.contracts.models.technology import (
+from factorio_companion.domain.technology import (
     CapabilitySnapshot,
 )
 from factorio_companion.contracts.models.topology import (

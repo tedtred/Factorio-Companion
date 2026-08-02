@@ -6,10 +6,10 @@ from collections.abc import Iterable
 
 from factorio_companion.blueprint_ir import BlueprintEntity, BlueprintIR, BlueprintPort
 from factorio_companion.compact_layout import CompactLayoutError
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.planning import (
     InputAllocation,
 )
-from factorio_companion.contracts.models.world import (
+from factorio_companion.domain.gameplay import (
     InputEndpoint,
 )
 from factorio_companion.geometry_emitters import (

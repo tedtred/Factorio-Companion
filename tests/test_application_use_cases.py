@@ -7,9 +7,9 @@ from factorio_companion.domain.execution import (
     PackageProgress,
     PackageStatus,
 )
-from factorio_companion.domain.mission import Mission, MissionStage
 from factorio_companion.domain.world import WorldObservation
 from factorio_companion.ports.supervisor import PlayerOrder, SupervisionResult
+from tests.test_domain_mission import make_mission
 from tests.test_domain_planning import make_plan
 
 
@@ -20,15 +20,10 @@ class FakeWorld:
 
 class FakeSupervisor:
     def interpret(self, order, observation):
-        return SupervisionResult("I drafted that mission.", Mission(
-            id="mission-1",
-            objective=order.text,
-            owner_player=order.player_index,
-            force=order.force,
-            envelope_hash="envelope-1",
-            material_budget=(),
-            stages=(MissionStage("stage-1", "construction"),),
-        ))
+        return SupervisionResult(
+            "I drafted that mission.",
+            make_mission(mission_id="mission-1", objective=order.text),
+        )
 
 
 class FakeExternallyStagingSupervisor:

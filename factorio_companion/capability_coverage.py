@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-from factorio_companion.contracts.models.technology import (
+from factorio_companion.domain.technology import (
     TechnologySpec,
 )
 from factorio_companion.contracts.models.topology import (

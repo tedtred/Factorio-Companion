@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -18,14 +19,14 @@ from factorio_companion.capabilities.site_support import (
     site_water_tiles,
 )
 from factorio_companion.contracts.errors import MissionStrategyRequired
-from factorio_companion.contracts.models.mission import MissionStage, MissionState
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.mission import MissionStage, MissionState
+from factorio_companion.domain.planning import (
     FluidAllocation,
     PlanAction,
 )
-from factorio_companion.contracts.models.technology import CapabilitySnapshot
+from factorio_companion.domain.technology import CapabilitySnapshot
 from factorio_companion.contracts.models.topology import PlanSketch
-from factorio_companion.contracts.models.world import FluidEndpoint
+from factorio_companion.domain.gameplay import FluidEndpoint
 from factorio_companion.models import Position, WorldSnapshot
 from factorio_companion.planning.catalog import PrototypeCatalog
 from factorio_companion.planning.fluid_allocations import allocate_fluid_endpoints
@@ -205,10 +206,10 @@ def prepare_mining_context(
     configured_center = mission.spec.constraints.get("planning_center")
     selection_center = (
         Position.from_dict(configured_center)
-        if isinstance(configured_center, dict)
+        if isinstance(configured_center, Mapping)
         else Position.from_dict(site_context.get("center"))
     )
-    if not selection_origins and isinstance(configured_center, dict):
+    if not selection_origins and isinstance(configured_center, Mapping):
         selection_origins = (selection_center,)
     build_rates = mining_build_rates(mission, stage, snapshot)
     fluid_requirements = mining_fluid_requirements(catalog, build_rates)

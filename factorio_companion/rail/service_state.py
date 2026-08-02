@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from factorio_companion.contracts.models.technology import CapabilitySnapshot
+from factorio_companion.domain.technology import CapabilitySnapshot
 from factorio_companion.geometry.routing import BeltRouteStep
 from factorio_companion.models import Position
 from factorio_companion.planning.catalog import PrototypeCatalog

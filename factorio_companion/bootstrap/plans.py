@@ -8,14 +8,14 @@ from factorio_companion.bootstrap.types import (
     FRESH_BOOTSTRAP_PLANNER_VERSION,
     FreshBootstrapError,
 )
-from factorio_companion.contracts.models.factory import LayoutContract
-from factorio_companion.contracts.models.mission import MissionStage, MissionState
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.factory import LayoutContract
+from factorio_companion.domain.mission import MissionStage, MissionState
+from factorio_companion.domain.planning import (
     PlanAction,
     PlanRevision,
     WorkPackage,
 )
-from factorio_companion.contracts.models.world import GoalSpec, RiskAssessment
+from factorio_companion.domain.gameplay import GoalSpec, RiskAssessment
 from factorio_companion.models import Position
 from factorio_companion.planning.packages import order_actions_by_dependencies
 

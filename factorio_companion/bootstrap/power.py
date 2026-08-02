@@ -38,9 +38,9 @@ from factorio_companion.bootstrap.types import (
     BootstrapSite,
     FreshBootstrapError,
 )
-from factorio_companion.contracts.models.mission import MissionState
-from factorio_companion.contracts.models.planning import PlanAction, PlanRevision
-from factorio_companion.contracts.models.world import InputEndpoint
+from factorio_companion.domain.mission import MissionState
+from factorio_companion.domain.planning import PlanAction, PlanRevision
+from factorio_companion.domain.gameplay import InputEndpoint
 from factorio_companion.geometry.fluid_routing import fluid_connection_points
 from factorio_companion.geometry_emitters import emit_port_connection
 from factorio_companion.geometry_templates import (

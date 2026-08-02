@@ -18,9 +18,9 @@ from factorio_companion.capabilities.smelting_layout import SmeltingLayout
 from factorio_companion.capabilities.smelting_policy import input_requirements
 from factorio_companion.capabilities.smelting_rows import SmeltingRows
 from factorio_companion.contracts.errors import MissionStrategyRequired
-from factorio_companion.contracts.models.planning import InputAllocation
-from factorio_companion.contracts.models.technology import CapabilitySnapshot
-from factorio_companion.contracts.models.world import InputEndpoint
+from factorio_companion.domain.planning import InputAllocation
+from factorio_companion.domain.technology import CapabilitySnapshot
+from factorio_companion.domain.gameplay import InputEndpoint
 from factorio_companion.geometry.routing import (
     BeltRouteStep,
     bounded_path,

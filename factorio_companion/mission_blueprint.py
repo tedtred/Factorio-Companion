@@ -6,18 +6,18 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
-from factorio_companion.contracts.models.enums import (
+from factorio_companion.domain.enums import (
     FactoryArchitecture,
     MissionStatus,
     RiskLevel,
 )
-from factorio_companion.contracts.models.mission import (
+from factorio_companion.domain.mission import (
     MissionEnvelope,
     MissionSpec,
     MissionStage,
     MissionState,
 )
-from factorio_companion.contracts.models.technology import (
+from factorio_companion.domain.technology import (
     CapabilitySnapshot,
     TechnologySpec,
 )

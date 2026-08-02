@@ -5,8 +5,8 @@ from dataclasses import replace
 from typing import Any
 
 from factorio_companion.capabilities.rocket_campaign_phases import construction_stage
-from factorio_companion.contracts.models.mission import MissionStage
-from factorio_companion.contracts.models.technology import TechnologySpec
+from factorio_companion.domain.mission import MissionStage
+from factorio_companion.domain.technology import TechnologySpec
 
 TARGET_RATE_STAGES = {
     "stage-036-transport-belt-supply": "transport-belt",

@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from factorio_companion.capabilities.site_support import position_tile
-from factorio_companion.contracts.models.planning import PlanAction
+from factorio_companion.domain.planning import PlanAction
 from factorio_companion.geometry.fluid_routing import (
     FluidRouteRequest,
     compile_fluid_pipe_routes,

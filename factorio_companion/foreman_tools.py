@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Callable, Iterable
+from typing import Any
 
 
 class ToolPermission(StrEnum):
@@ -83,7 +84,7 @@ class ForemanToolSpec:
         group: str = "inspection",
         max_result_bytes: int = 64 * 1024,
         requires_capability_fingerprint: bool = False,
-    ) -> "ForemanToolSpec":
+    ) -> ForemanToolSpec:
         return cls(
             name=str(schema["name"]),
             description=str(schema.get("description", "")),

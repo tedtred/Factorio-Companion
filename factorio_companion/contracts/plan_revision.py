@@ -12,71 +12,9 @@ from factorio_companion.domain.execution import (
 )
 from factorio_companion.domain.planning import PlanRevision
 
-from .protocol_v2 import encode_action
-
 
 def encode_plan_revision(plan: PlanRevision) -> dict[str, Any]:
-    actions = [encode_action(action) for action in plan.actions]
-    return {
-        "plan_id": plan.plan_id,
-        "id": plan.plan_id,
-        "revision": plan.revision,
-        "revision_schema": plan.revision_schema,
-        "revision_hash": plan.revision_hash,
-        "title": plan.title,
-        "target_player": plan.owner_player,
-        "owner_player": plan.owner_player,
-        "force": plan.force,
-        "surface": plan.surface,
-        "capability_fingerprint": plan.capability_fingerprint,
-        "planner_version": plan.planner_version,
-        "mission_id": plan.mission_id,
-        "mission_stage_id": plan.mission_stage_id,
-        "mission_envelope_hash": plan.mission_envelope_hash,
-        "layout_contract_fingerprint": plan.layout_contract_fingerprint,
-        "actions": actions,
-        "entity_ghosts": [
-            {
-                "name": action["payload"]["entity"],
-                "position": action["payload"]["position"],
-                "direction": action["payload"]["direction"],
-                "belt_to_ground_type": action["payload"].get("belt_to_ground_type"),
-                "role": action["payload"].get("role", ""),
-            }
-            for action in actions
-            if action["type"] == "build"
-        ],
-        "tile_ghosts": [],
-        "production_blocks": [],
-        "material_flows": [],
-        "input_allocations": [],
-        "fluid_endpoints": [],
-        "fluid_allocations": [],
-        "work_packages": [
-            {
-                "id": package.id,
-                "action_ids": list(package.action_ids),
-                "required_items": _materials(package.required_items),
-                "supply_mode": package.supply_mode,
-            }
-            for package in plan.packages
-        ],
-        "required_items": _materials(plan.material_manifest),
-        "verification": {
-            "targets": [
-                {
-                    "item": target.name,
-                    "target_rate_per_minute": target.target_rate_per_minute,
-                    "minimum_rate_per_minute": target.minimum_rate_per_minute,
-                    "role": target.role,
-                }
-                for target in plan.verification.targets
-            ],
-            "warmup_ticks": plan.verification.warmup_ticks,
-            "sample_ticks": plan.verification.sample_ticks,
-            "deadline_ticks": plan.verification.deadline_ticks,
-        },
-    }
+    return plan.to_dict()
 
 
 def encode_execution(
@@ -102,13 +40,11 @@ def encode_execution(
         "progress_note": execution.progress_note,
         "title": plan.title if plan is not None else execution.id,
         "goal": plan.title if plan is not None else "",
-        "required_items": (
-            _materials(plan.material_manifest) if plan is not None else {}
-        ),
+        "required_items": dict(plan.required_items) if plan is not None else {},
         "anchor": _plan_anchor(plan),
         "reservation": {
             "area": _plan_bounds(plan),
-            "items": (_materials(plan.material_manifest) if plan is not None else {}),
+            "items": dict(plan.required_items) if plan is not None else {},
         },
         "mission_id": plan.mission_id if plan is not None else "",
         "mission_stage_id": plan.mission_stage_id if plan is not None else "",
@@ -126,7 +62,7 @@ def encode_execution(
                 "current_action": package.current_action,
                 "blocker": package.blocker,
                 "worker_history": list(package.worker_history),
-                "required_items": _materials(packages_by_id[package.id].required_items)
+                "required_items": dict(packages_by_id[package.id].required_items)
                 if package.id in packages_by_id
                 else {},
                 "supply_mode": (
@@ -139,21 +75,8 @@ def encode_execution(
             for package in execution.packages
         ],
     }
-    if plan is not None:
-        result["verification"] = {
-            "targets": [
-                {
-                    "item": target.name,
-                    "target_rate_per_minute": target.target_rate_per_minute,
-                    "minimum_rate_per_minute": target.minimum_rate_per_minute,
-                    "role": target.role,
-                }
-                for target in plan.verification.targets
-            ],
-            "warmup_ticks": plan.verification.warmup_ticks,
-            "sample_ticks": plan.verification.sample_ticks,
-            "deadline_ticks": plan.verification.deadline_ticks,
-        }
+    if plan is not None and plan.verification is not None:
+        result["verification"] = plan.verification.to_dict()
     return result
 
 
@@ -206,25 +129,10 @@ def decode_execution(value: Mapping[str, Any]) -> ExecutionState:
     )
 
 
-def _materials(values: tuple[MaterialAmount, ...]) -> dict[str, int]:
-    return {value.name: value.amount for value in values}
-
-
 def _plan_anchor(plan: PlanRevision | None) -> dict[str, float]:
     if plan is None:
         return {"x": 0, "y": 0}
-    build = next(
-        (
-            action
-            for action in plan.actions
-            if action.kind.value == "build" and hasattr(action, "position")
-        ),
-        None,
-    )
-    position = getattr(build, "position", None)
-    if position is None:
-        return {"x": 0, "y": 0}
-    return {"x": float(position.x), "y": float(position.y)}
+    return {"x": float(plan.anchor.x), "y": float(plan.anchor.y)}
 
 
 def _plan_bounds(plan: PlanRevision | None) -> dict[str, float]:
@@ -235,24 +143,17 @@ def _plan_bounds(plan: PlanRevision | None) -> dict[str, float]:
             "right_bottom_x": 1,
             "right_bottom_y": 1,
         }
-    positions = [
-        action.position
-        for action in plan.actions
-        if action.kind.value == "build" and hasattr(action, "position")
-    ]
-    if not positions:
-        anchor = _plan_anchor(plan)
+    if plan.layout_contract is not None and plan.layout_contract.bounds:
         return {
-            "left_top_x": anchor["x"] - 1,
-            "left_top_y": anchor["y"] - 1,
-            "right_bottom_x": anchor["x"] + 1,
-            "right_bottom_y": anchor["y"] + 1,
+            name: float(value)
+            for name, value in plan.layout_contract.bounds.items()
         }
+    anchor = _plan_anchor(plan)
     return {
-        "left_top_x": min(value.x for value in positions) - 1,
-        "left_top_y": min(value.y for value in positions) - 1,
-        "right_bottom_x": max(value.x for value in positions) + 1,
-        "right_bottom_y": max(value.y for value in positions) + 1,
+        "left_top_x": anchor["x"] - 1,
+        "left_top_y": anchor["y"] - 1,
+        "right_bottom_x": anchor["x"] + 1,
+        "right_bottom_y": anchor["y"] + 1,
     }
 
 

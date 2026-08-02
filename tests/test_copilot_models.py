@@ -1,6 +1,7 @@
 import unittest
 from dataclasses import replace
 
+from factorio_companion.contracts import encode_compiled_execution
 from factorio_companion.copilot_models import (
     CapabilityCoverage,
     FluidEndpoint,
@@ -21,7 +22,6 @@ from factorio_companion.copilot_models import (
     WorkPackage,
 )
 from factorio_companion.models import Position
-from factorio_companion.contracts import encode_compiled_execution
 
 
 class CopilotModelTests(unittest.TestCase):
@@ -261,7 +261,7 @@ class CopilotModelTests(unittest.TestCase):
             "build",
             "Build a belt.",
             {"entity": "transport-belt", "item": "transport-belt", "position": {"x": 1, "y": 2}},
-            depends_on=("source-ready",),
+            depends_on=(),
         )
         package = WorkPackage(
             "package-1",
@@ -433,11 +433,11 @@ class CopilotModelTests(unittest.TestCase):
         )
         original_hash = plan.revision_hash
 
-        plan.required_items["transport-belt"] = 2
+        with self.assertRaises(TypeError):
+            plan.required_items["transport-belt"] = 2
 
         self.assertEqual(plan.revision_hash, original_hash)
-        with self.assertRaisesRegex(ValueError, "mutated after its hash"):
-            plan.to_dict()
+        self.assertEqual(plan.to_dict()["required_items"], {"transport-belt": 1})
 
     def test_schema_six_rejects_noncanonical_supplied_hash(self):
         plan = PlanRevision(

@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable
 
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.planning import (
     MaterialFlow,
     PlanAction,
 )

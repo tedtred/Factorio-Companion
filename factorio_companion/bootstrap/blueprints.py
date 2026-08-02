@@ -6,8 +6,8 @@ from dataclasses import replace
 from factorio_companion.blueprint_ir import BlueprintEntity, BlueprintIR
 from factorio_companion.bootstrap.geometry import tile
 from factorio_companion.bootstrap.types import FreshBootstrapError
-from factorio_companion.contracts.models.factory import LayoutContract
-from factorio_companion.contracts.models.planning import PlanAction
+from factorio_companion.domain.factory import LayoutContract
+from factorio_companion.domain.planning import PlanAction
 from factorio_companion.geometry_templates import (
     GeometryTemplateRegistry,
     make_layout_contract,

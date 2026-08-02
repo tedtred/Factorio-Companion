@@ -7,13 +7,6 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from factorio_companion.contracts.models.factory import (
-    ArchitectureQuote,
-    CatalogProfile,
-)
-from factorio_companion.contracts.models.planning import (
-    PlanRevision,
-)
 from factorio_companion.contracts.models.runtime import (
     Alert,
 )
@@ -21,8 +14,15 @@ from factorio_companion.contracts.models.topology import (
     PlanSketch,
     StrategyCandidate,
 )
-from factorio_companion.contracts.models.world import (
+from factorio_companion.domain.factory import (
+    ArchitectureQuote,
+    CatalogProfile,
+)
+from factorio_companion.domain.gameplay import (
     Observation,
+)
+from factorio_companion.domain.planning import (
+    PlanRevision,
 )
 
 from .domain.world import CatalogIdentity, CatalogSnapshot
@@ -105,7 +105,11 @@ class CompanionStateStore:
                 observation.tick,
                 observation.force,
                 observation.surface,
-                json.dumps(observation.data, separators=(",", ":"), sort_keys=True),
+                json.dumps(
+                    observation.data.to_dict(),
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ),
                 time.time(),
             ),
         )

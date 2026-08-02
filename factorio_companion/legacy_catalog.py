@@ -7,10 +7,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterable
 
-from factorio_companion.contracts.models.technology import (
+from factorio_companion.domain.technology import (
     TechnologySpec,
 )
-from factorio_companion.contracts.models.factory import (
+from factorio_companion.domain.factory import (
     CatalogEntry,
     CatalogLedger,
     CatalogProfile,

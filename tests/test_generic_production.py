@@ -1033,8 +1033,10 @@ class GenericProductionTests(unittest.TestCase):
                         **machine_action.payload,
                         "recipe": "dual-fluid-widget",
                     },
+                    depends_on=(),
                 ),
             ),
+            work_packages=(),
             entity_previews=(
                 {
                     "name": machine_action.payload["entity"],

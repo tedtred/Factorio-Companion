@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from factorio_companion.bridge import FactorioBridge
-from factorio_companion.contracts.models.world import (
+from factorio_companion.domain.gameplay import (
     GoalSpec,
 )
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot

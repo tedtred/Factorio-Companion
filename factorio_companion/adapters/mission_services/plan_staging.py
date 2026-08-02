@@ -8,7 +8,7 @@ from factorio_companion.contracts.errors import (
     MissionEngineError,
     TopologyValidationError,
 )
-from factorio_companion.contracts.models.planning import PlanRevision
+from factorio_companion.domain.planning import PlanRevision
 from factorio_companion.contracts.models.topology import ValidationIssue
 
 

@@ -1,18 +1,19 @@
 from __future__ import annotations
 
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any
 
-from factorio_companion.contracts.models.enums import (
+from factorio_companion.domain.enums import (
     MissionStatus,
 )
-from factorio_companion.contracts.models.mission import (
+from factorio_companion.domain.mission import (
     MissionEnvelope,
     MissionSpec,
     MissionStage,
     MissionState,
 )
-from .models import Position
 
+from .models import Position
 
 AUTOMATION_SCIENCE_TARGET_RATE = 60.0
 AUTOMATION_SCIENCE_MINIMUM_RATE = 54.0

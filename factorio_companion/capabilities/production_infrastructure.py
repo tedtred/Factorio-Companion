@@ -5,13 +5,13 @@ from itertools import permutations
 from typing import Any
 
 from factorio_companion.contracts.errors import MissionStrategyRequired
-from factorio_companion.contracts.models.world import (
+from factorio_companion.domain.gameplay import (
     InputEndpoint,
 )
-from factorio_companion.contracts.models.mission import (
+from factorio_companion.domain.mission import (
     MissionState,
 )
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.planning import (
     InputAllocation,
 )
 from factorio_companion.geometry.fluid_routing import fluid_connection_points

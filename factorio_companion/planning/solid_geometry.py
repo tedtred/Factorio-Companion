@@ -5,11 +5,11 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable
 from typing import Any
 
-from factorio_companion.contracts.models.world import (
+from factorio_companion.domain.gameplay import (
     GoalSpec,
     InputEndpoint,
 )
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.planning import (
     InputAllocation,
     PlanAction,
 )

@@ -4,7 +4,7 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import replace
 
-from factorio_companion.contracts.models.planning import PlanAction
+from factorio_companion.domain.planning import PlanAction
 from factorio_companion.models import Direction, Position
 
 from .routing import belt_direction_offset, direction_between, position_tile

@@ -22,7 +22,7 @@ from factorio_companion.capabilities.site_support import (
     position_tile,
 )
 from factorio_companion.contracts.errors import MissionStrategyRequired
-from factorio_companion.contracts.models.planning import PlanAction
+from factorio_companion.domain.planning import PlanAction
 from factorio_companion.geometry.routing import (
     BeltRouteStep,
     bounded_path,

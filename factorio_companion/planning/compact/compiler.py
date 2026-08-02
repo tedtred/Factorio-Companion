@@ -11,13 +11,13 @@ from factorio_companion.compact_layout import (
     PackedCandidate,
     PackFlow,
 )
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.planning import (
     FluidAllocation,
     InputAllocation,
     PlanRevision,
     VerificationTarget,
 )
-from factorio_companion.contracts.models.world import (
+from factorio_companion.domain.gameplay import (
     FluidEndpoint,
     GoalSpec,
     InputEndpoint,

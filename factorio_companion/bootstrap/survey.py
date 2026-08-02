@@ -21,8 +21,8 @@ from factorio_companion.bootstrap.types import (
     BootstrapSite,
     FreshBootstrapError,
 )
-from factorio_companion.contracts.models.mission import MissionState
-from factorio_companion.contracts.models.planning import PlanAction, PlanRevision
+from factorio_companion.domain.mission import MissionState
+from factorio_companion.domain.planning import PlanAction, PlanRevision
 from factorio_companion.models import Position
 from factorio_companion.world_state import ResourcePatch, SurveySector
 

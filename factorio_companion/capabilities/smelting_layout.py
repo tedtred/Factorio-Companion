@@ -24,10 +24,10 @@ from factorio_companion.capabilities.smelting_policy import (
     smelting_input,
 )
 from factorio_companion.contracts.errors import MissionStrategyRequired
-from factorio_companion.contracts.models.mission import MissionStage, MissionState
-from factorio_companion.contracts.models.technology import CapabilitySnapshot
+from factorio_companion.domain.mission import MissionStage, MissionState
+from factorio_companion.domain.technology import CapabilitySnapshot
 from factorio_companion.contracts.models.topology import PlanSketch
-from factorio_companion.contracts.models.world import InputEndpoint
+from factorio_companion.domain.gameplay import InputEndpoint
 from factorio_companion.models import Direction, Position, WorldSnapshot
 from factorio_companion.planning.catalog import MachineSpec, PrototypeCatalog
 

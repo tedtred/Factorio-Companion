@@ -7,8 +7,8 @@ from typing import Any
 
 from factorio_companion.blueprint_ir import BlueprintEntity, BlueprintIR, BlueprintPort
 from factorio_companion.compact_layout import CompactLayoutError
-from factorio_companion.contracts.models.factory import GeometryTemplateInstance
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.factory import GeometryTemplateInstance
+from factorio_companion.domain.planning import (
     MaterialFlow,
 )
 from factorio_companion.geometry.fluid_routing import (

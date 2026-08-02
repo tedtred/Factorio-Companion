@@ -10,8 +10,8 @@ from factorio_companion.compact_layout import (
     CompactLayoutError,
     PackedCandidate,
 )
-from factorio_companion.contracts.models.factory import GeometryTemplateInstance
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.factory import GeometryTemplateInstance
+from factorio_companion.domain.planning import (
     FluidAllocation,
     InputAllocation,
     MaterialFlow,
@@ -19,7 +19,7 @@ from factorio_companion.contracts.models.planning import (
     VerificationSpec,
     VerificationTarget,
 )
-from factorio_companion.contracts.models.world import (
+from factorio_companion.domain.gameplay import (
     FluidEndpoint,
     GoalSpec,
     InputEndpoint,

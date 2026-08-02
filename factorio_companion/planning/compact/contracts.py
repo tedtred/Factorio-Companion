@@ -6,11 +6,11 @@ from typing import Any
 
 from factorio_companion.blueprint_ir import BlueprintEntity, BlueprintIR, BlueprintPort
 from factorio_companion.compact_layout import CompactLayoutError, PackBlock, PackPort
-from factorio_companion.contracts.models.factory import GeometryTemplateInstance
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.factory import GeometryTemplateInstance
+from factorio_companion.domain.planning import (
     ProductionBlock,
 )
-from factorio_companion.contracts.models.world import (
+from factorio_companion.domain.gameplay import (
     InputEndpoint,
 )
 from factorio_companion.geometry_emitters import (

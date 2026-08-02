@@ -7,10 +7,10 @@ from collections.abc import Iterable
 from dataclasses import replace
 from typing import Any, Protocol
 
-from factorio_companion.contracts.models.enums import (
+from factorio_companion.domain.enums import (
     RiskLevel,
 )
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.planning import (
     InputAllocation,
     MaterialFlow,
     PlanAction,
@@ -19,7 +19,7 @@ from factorio_companion.contracts.models.planning import (
     VerificationSpec,
     VerificationTarget,
 )
-from factorio_companion.contracts.models.world import (
+from factorio_companion.domain.gameplay import (
     GoalSpec,
     InputEndpoint,
     RiskAssessment,

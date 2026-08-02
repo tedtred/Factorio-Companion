@@ -6,7 +6,7 @@ import math
 from collections.abc import Iterable
 from typing import Any
 
-from factorio_companion.contracts.models.mission import MissionState
+from factorio_companion.domain.mission import MissionState
 from factorio_companion.models import Position
 
 from .routing import odd_at_or_after, odd_nearest

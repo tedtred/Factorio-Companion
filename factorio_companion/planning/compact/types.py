@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from factorio_companion.blueprint_ir import BlueprintIR
-from factorio_companion.contracts.models.factory import GeometryTemplateInstance
+from factorio_companion.domain.factory import GeometryTemplateInstance
 from factorio_companion.models import Position
 from factorio_companion.planning.types import ProductionNode
 

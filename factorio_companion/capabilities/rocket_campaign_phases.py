@@ -3,8 +3,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import replace
 
-from factorio_companion.contracts.models.mission import MissionStage
-from factorio_companion.contracts.models.technology import TechnologySpec
+from factorio_companion.domain.mission import MissionStage
+from factorio_companion.domain.technology import TechnologySpec
 
 
 class CampaignStageSequence:

@@ -3,15 +3,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable, Protocol
 
-from factorio_companion.contracts.models.enums import (
+from factorio_companion.domain.enums import (
     RiskLevel,
 )
-from factorio_companion.contracts.models.technology import (
+from factorio_companion.domain.technology import (
     CapabilitySnapshot,
     ResearchPlan,
     TechnologySpec,
 )
-from factorio_companion.contracts.models.mission import (
+from factorio_companion.domain.mission import (
     MissionEnvelope,
     MissionState,
 )
@@ -19,7 +19,7 @@ from factorio_companion.contracts.models.topology import (
     PlanSketch,
     StrategyCandidate,
 )
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.planning import (
     PlanRevision,
 )
 

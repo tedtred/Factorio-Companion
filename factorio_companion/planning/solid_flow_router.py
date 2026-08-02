@@ -4,8 +4,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
-from factorio_companion.contracts.models.planning import MaterialFlow
-from factorio_companion.contracts.models.world import InputEndpoint
+from factorio_companion.domain.planning import MaterialFlow
+from factorio_companion.domain.gameplay import InputEndpoint
 from factorio_companion.geometry.routing import (
     BeltRouteStep,
     bounded_path,

@@ -5,8 +5,8 @@ from factorio_companion.bootstrap.types import (
     BOOTSTRAP_RADIUS,
     FreshBootstrapError,
 )
-from factorio_companion.contracts.models.enums import MissionStatus
-from factorio_companion.contracts.models.mission import (
+from factorio_companion.domain.enums import MissionStatus
+from factorio_companion.domain.mission import (
     MissionEnvelope,
     MissionSpec,
     MissionStage,

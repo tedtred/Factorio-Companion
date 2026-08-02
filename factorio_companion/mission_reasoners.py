@@ -6,12 +6,12 @@ import urllib.error
 import urllib.request
 from typing import Any, Callable
 
-from factorio_companion.contracts.models.technology import (
+from factorio_companion.domain.technology import (
     CapabilitySnapshot,
     ResearchPlan,
     TechnologySpec,
 )
-from factorio_companion.contracts.models.mission import (
+from factorio_companion.domain.mission import (
     MissionStage,
     MissionState,
 )
@@ -500,8 +500,8 @@ class OpenAIMissionStrategist:
                     "researched": technology.researched,
                     "enabled": technology.enabled,
                     "prerequisites": list(technology.prerequisites),
-                    "science_ingredients": technology.science_ingredients,
-                    "research_trigger": technology.research_trigger,
+                    "science_ingredients": dict(technology.science_ingredients),
+                    "research_trigger": technology.research_trigger.to_dict(),
                     "military": technology.military,
                 }
                 for technology in technologies

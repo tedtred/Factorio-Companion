@@ -1719,11 +1719,11 @@ class MissionEngineTests(unittest.TestCase):
         )
         self.assertEqual(
             mission.spec.constraints["allowed_technologies"],
-            [
+            (
                 "railway",
                 "automated-rail-transportation",
                 "fast-inserter",
-            ],
+            ),
         )
         self.assertIn("rail", mission.envelope.material_budget)
         self.assertEqual(mission.envelope.max_risk.value, "medium")
@@ -2586,7 +2586,7 @@ class MissionEngineTests(unittest.TestCase):
             action for action in plan.actions if action.type == "register_supply"
         )
         self.assertEqual(supply.depends_on, (chest.id,))
-        self.assertEqual(plan.verification.contracts["endpoints"], [])
+        self.assertEqual(plan.verification.contracts["endpoints"], ())
         self.assertTrue(
             plan.verification.contracts[
                 "pause_and_release_inputs_on_complete"

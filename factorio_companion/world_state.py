@@ -5,7 +5,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.planning import (
     BootstrapActionProgress,
     BootstrapInventoryLedger,
 )

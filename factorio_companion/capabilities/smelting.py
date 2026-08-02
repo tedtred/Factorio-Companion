@@ -33,9 +33,9 @@ from factorio_companion.capabilities.smelting_routing import (
 )
 from factorio_companion.capabilities.smelting_rows import emit_smelting_rows
 from factorio_companion.contracts.errors import MissionStrategyRequired
-from factorio_companion.contracts.models.mission import MissionStage, MissionState
-from factorio_companion.contracts.models.planning import PlanRevision
-from factorio_companion.contracts.models.technology import CapabilitySnapshot
+from factorio_companion.domain.mission import MissionStage, MissionState
+from factorio_companion.domain.planning import PlanRevision
+from factorio_companion.domain.technology import CapabilitySnapshot
 from factorio_companion.contracts.models.topology import PlanSketch, StrategyCandidate
 from factorio_companion.models import WorldSnapshot
 from factorio_companion.planning.catalog import PrototypeCatalog

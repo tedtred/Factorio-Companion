@@ -13,7 +13,7 @@ from factorio_companion.capabilities.smelting_actions import (
 )
 from factorio_companion.capabilities.smelting_layout import SmeltingLayout
 from factorio_companion.contracts.errors import MissionStrategyRequired
-from factorio_companion.contracts.models.planning import PlanAction
+from factorio_companion.domain.planning import PlanAction
 from factorio_companion.models import Direction, Position
 
 

@@ -2,21 +2,26 @@
 
 from .actions import Action, ActionKind, MaterialAmount, Point
 from .capability import CapabilityQuote, CapabilityRequest, VerificationResult
+from .enums import MissionStageStatus, MissionStatus
 from .events import DurableEvent, EventPage
 from .execution import ExecutionPhase, ExecutionState
 from .mission import (
     Mission,
+    MissionEnvelope,
     MissionGrant,
+    MissionSpec,
     MissionStage,
-    MissionStatus,
-    MissionZone,
-    StageStatus,
 )
 from .planning import (
+    FluidAllocation,
+    InputAllocation,
+    MaterialFlow,
+    PlanAction,
     PlanRevision,
-    VerificationContract,
+    ProductionBlock,
+    VerificationSpec,
     VerificationTarget,
-    WorkPackageContract,
+    WorkPackage,
 )
 from .world import CatalogIdentity, CatalogSnapshot, Metric, WorldObservation
 
@@ -34,16 +39,22 @@ __all__ = [
     "MaterialAmount",
     "Metric",
     "Mission",
+    "MissionEnvelope",
     "MissionGrant",
+    "MissionSpec",
     "MissionStage",
+    "MissionStageStatus",
     "MissionStatus",
-    "MissionZone",
+    "PlanAction",
     "PlanRevision",
     "Point",
-    "StageStatus",
-    "VerificationContract",
+    "ProductionBlock",
+    "VerificationSpec",
     "VerificationResult",
     "VerificationTarget",
     "WorldObservation",
-    "WorkPackageContract",
+    "WorkPackage",
+    "FluidAllocation",
+    "InputAllocation",
+    "MaterialFlow",
 ]

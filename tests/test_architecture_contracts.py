@@ -376,6 +376,7 @@ class ArchitectureContractTests(unittest.TestCase):
                     in {
                         PACKAGE / "copilot_models.py",
                         PACKAGE / "contracts" / "models" / "planning.py",
+                        PACKAGE / "domain" / "planning.py",
                     }
                     and isinstance(node.value, ast.Name)
                     and node.value.id == "revision_schema"

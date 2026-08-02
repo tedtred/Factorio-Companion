@@ -4,7 +4,7 @@ import math
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.planning import (
     PlanAction,
     WorkPackage,
 )

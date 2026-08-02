@@ -17,19 +17,19 @@ from .blueprint_ir import (
     NativeBlueprintCodec,
     SparseSpatialIndex,
 )
-from factorio_companion.contracts.models.world import (
+from factorio_companion.domain.gameplay import (
     FluidEndpoint,
     GoalSpec,
     InputEndpoint,
     RiskAssessment,
 )
-from factorio_companion.contracts.models.factory import (
+from factorio_companion.domain.factory import (
     GeometryTemplateInstance,
     GeometryTemplateSpec,
     LayoutContract,
     LayoutScore,
 )
-from factorio_companion.contracts.models.planning import (
+from factorio_companion.domain.planning import (
     FluidAllocation,
     InputAllocation,
     MaterialFlow,

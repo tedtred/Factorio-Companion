@@ -51,9 +51,9 @@ from factorio_companion.capabilities.water_assembly import (
     WaterFedAssemblyCapabilityPlanner,
 )
 from factorio_companion.contracts.errors import TopologyValidationError
-from factorio_companion.contracts.models.mission import MissionStage, MissionState
-from factorio_companion.contracts.models.planning import PlanRevision
-from factorio_companion.contracts.models.technology import (
+from factorio_companion.domain.mission import MissionStage, MissionState
+from factorio_companion.domain.planning import PlanRevision
+from factorio_companion.domain.technology import (
     CapabilitySnapshot,
     TechnologySpec,
 )
@@ -62,7 +62,7 @@ from factorio_companion.contracts.models.topology import (
     StrategyCandidate,
     ValidationIssue,
 )
-from factorio_companion.contracts.models.world import Observation
+from factorio_companion.domain.gameplay import Observation
 from factorio_companion.mission_planner import (
     PlannerRegistry,
     select_strategy_candidate,

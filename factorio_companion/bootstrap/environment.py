@@ -5,7 +5,7 @@ from typing import Any
 
 from factorio_companion.blueprint_ir import AABB
 from factorio_companion.bootstrap.geometry import record_bounds, tile
-from factorio_companion.contracts.models.planning import PlanRevision
+from factorio_companion.domain.planning import PlanRevision
 from factorio_companion.models import Direction, Position
 from factorio_companion.planning.catalog import PrototypeCatalog
 

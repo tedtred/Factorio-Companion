@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -17,12 +18,12 @@ class Position:
     y: float
 
     @classmethod
-    def from_dict(cls, data: object | None) -> "Position":
+    def from_dict(cls, data: object | None) -> Position:
         if not data:
             return cls(0, 0)
         if isinstance(data, (list, tuple)):
             return cls(float(data[0]), float(data[1]))
-        if not isinstance(data, dict):
+        if not isinstance(data, Mapping):
             raise TypeError("position must be a dictionary or coordinate pair")
         x_value = data.get("x", data.get(1, 0))
         y_value = data.get("y", data.get(2, 0))
@@ -31,7 +32,7 @@ class Position:
             float(0 if y_value is None else y_value),
         )
 
-    def offset(self, dx: float, dy: float) -> "Position":
+    def offset(self, dx: float, dy: float) -> Position:
         return Position(self.x + dx, self.y + dy)
 
     def to_dict(self) -> dict[str, float]:
@@ -46,7 +47,7 @@ class BridgeEvent:
     payload: dict[str, Any]
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "BridgeEvent":
+    def from_dict(cls, data: dict[str, Any]) -> BridgeEvent:
         payload = dict(data)
         event_id = int(payload.pop("id"))
         event_type = str(payload.pop("type"))
@@ -67,7 +68,7 @@ class PlayerSnapshot:
     nearby_enemies: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "PlayerSnapshot":
+    def from_dict(cls, data: dict[str, Any]) -> PlayerSnapshot:
         return cls(
             index=int(data["index"]),
             name=str(data["name"]),
@@ -103,7 +104,7 @@ class WorldSnapshot:
     site_context: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "WorldSnapshot":
+    def from_dict(cls, data: dict[str, Any]) -> WorldSnapshot:
         return cls(
             tick=int(data.get("tick", 0)),
             players=[PlayerSnapshot.from_dict(player) for player in data.get("players", [])],

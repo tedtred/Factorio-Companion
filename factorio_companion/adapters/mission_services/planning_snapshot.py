@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
-from factorio_companion.contracts.models.mission import MissionState
+from factorio_companion.domain.mission import MissionState
 from factorio_companion.contracts.models.topology import PlanSketch
 from factorio_companion.models import Position, WorldSnapshot
 from factorio_companion.planning.catalog import PrototypeCatalog
@@ -88,7 +89,7 @@ class PreparePlanningSnapshot:
         center = player.position if player is not None else Position(0, 0)
         radius = 256
         explicit_center = mission.spec.constraints.get("planning_center")
-        has_explicit_center = isinstance(explicit_center, dict)
+        has_explicit_center = isinstance(explicit_center, Mapping)
         if has_explicit_center:
             center = Position.from_dict(explicit_center)
         zone = next(

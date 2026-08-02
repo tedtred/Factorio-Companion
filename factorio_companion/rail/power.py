@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from factorio_companion.contracts.models.planning import PlanAction
+from factorio_companion.domain.planning import PlanAction
 from factorio_companion.geometry.routing import bounded_wire_path
 from factorio_companion.models import Direction, Position
 from factorio_companion.planning.catalog import PrototypeCatalog

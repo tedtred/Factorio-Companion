@@ -7,7 +7,7 @@ from typing import Any
 
 from factorio_companion.blueprint_ir import BlueprintEntity, BlueprintIR
 from factorio_companion.compact_layout import CompactLayoutError
-from factorio_companion.contracts.models.world import (
+from factorio_companion.domain.gameplay import (
     GoalSpec,
 )
 from factorio_companion.geometry.routing import bounded_wire_path

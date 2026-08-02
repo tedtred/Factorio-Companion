@@ -4,9 +4,9 @@ import math
 
 from factorio_companion.capabilities.site_support import select_chest_name
 from factorio_companion.contracts.errors import MissionStrategyRequired
-from factorio_companion.contracts.models.mission import MissionStage, MissionState
-from factorio_companion.contracts.models.technology import CapabilitySnapshot
-from factorio_companion.contracts.models.world import InputEndpoint
+from factorio_companion.domain.mission import MissionStage, MissionState
+from factorio_companion.domain.technology import CapabilitySnapshot
+from factorio_companion.domain.gameplay import InputEndpoint
 from factorio_companion.models import WorldSnapshot
 from factorio_companion.planning.catalog import PrototypeCatalog
 
