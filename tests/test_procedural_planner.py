@@ -76,6 +76,20 @@ CATALOG = {
 
 LOGISTIC_CATALOG = {
     **CATALOG,
+    "machines": [
+        {
+            "name": "assembling-machine-1",
+            "item": "assembling-machine-1",
+            "crafting_speed": 0.5,
+            "categories": ["crafting"],
+            "collision_box": {
+                "left_top": {"x": -1.4, "y": -1.4},
+                "right_bottom": {"x": 1.4, "y": 1.4},
+            },
+            "energy_usage_kw": 75,
+        },
+        CATALOG["machines"][0],
+    ],
     "recipes": [
         CATALOG["recipes"][0],
         {
@@ -974,6 +988,41 @@ class ProceduralPlannerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mixes copper-plate with copper-cable"):
             _validate_dedicated_belt_connections(actions)
 
+    def test_dedicated_belts_reject_incompatible_underground_mouths(self):
+        actions = [
+            PlanAction(
+                "steel-feed",
+                "build",
+                "Build steel feed belt.",
+                {
+                    "entity": "transport-belt",
+                    "item": "transport-belt",
+                    "material_item": "steel-plate",
+                    "position": {"x": 1.5, "y": 0.5},
+                    "direction": Direction.WEST,
+                },
+            ),
+            PlanAction(
+                "engine-underground",
+                "build",
+                "Build engine underground entrance.",
+                {
+                    "entity": "underground-belt",
+                    "item": "underground-belt",
+                    "material_item": "engine-unit",
+                    "position": {"x": 0.5, "y": 0.5},
+                    "direction": Direction.SOUTH,
+                    "belt_to_ground_type": "input",
+                },
+            ),
+        ]
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "mixes steel-plate with engine-unit",
+        ):
+            _validate_dedicated_belt_connections(actions)
+
     def test_fluid_connections_resolve_to_adjacent_pipe_tiles_with_rotation(self):
         refinery = MachineSpec.from_dict(
             {
@@ -1627,13 +1676,16 @@ class ProceduralPlannerTests(unittest.TestCase):
                 "iron-plate",
                 120,
                 100 + index,
-                Position(-40, y),
+                Position(-47.5, y),
                 Direction.EAST,
                 "player",
                 "nauvis",
                 1,
             ).to_dict()
-            for index, y in enumerate((-16, 0, 16), start=1)
+            for index, y in enumerate(
+                (-23.5, 0.5, 24.5),
+                start=1,
+            )
         ]
         endpoints.append(
             InputEndpoint(
@@ -1641,7 +1693,7 @@ class ProceduralPlannerTests(unittest.TestCase):
                 "copper-plate",
                 90,
                 200,
-                Position(-40, 32),
+                Position(-47.5, 48.5),
                 Direction.EAST,
                 "player",
                 "nauvis",
@@ -1654,8 +1706,24 @@ class ProceduralPlannerTests(unittest.TestCase):
             input_endpoints=endpoints,
             site_context={
                 "power_poles": [
-                    {"name": "medium-electric-pole", "position": {"x": -6, "y": -6}}
-                ]
+                    {
+                        "name": "medium-electric-pole",
+                        "position": {"x": -5.5, "y": -5.5},
+                    }
+                ],
+                "blockers": [
+                    {
+                        "name": "electric-energy-interface",
+                        "position": {"x": -8, "y": -6},
+                    },
+                    *(
+                        {
+                            "name": "steel-chest",
+                            "position": {"x": x, "y": -17.5},
+                        }
+                        for x in (-7.5, -3.5, 0.5, 4.5, 8.5, 12.5)
+                    ),
+                ],
             },
         )
         goal = GoalSpec(
@@ -1686,14 +1754,17 @@ class ProceduralPlannerTests(unittest.TestCase):
         self.assertLessEqual(core["right"] - core["left"], 64)
         self.assertLessEqual(core["bottom"] - core["top"], 64)
         self.assertEqual(
-            [(block.recipe, block.machine_count) for block in first.production_blocks],
             [
-                ("copper-cable", 1),
-                ("iron-gear-wheel", 1),
-                ("electronic-circuit", 1),
-                ("transport-belt", 1),
-                ("inserter", 1),
-                ("logistic-science-pack", 8),
+                (block.recipe, block.machine, block.machine_count)
+                for block in first.production_blocks
+            ],
+            [
+                ("copper-cable", "assembling-machine-2", 1),
+                ("iron-gear-wheel", "assembling-machine-2", 1),
+                ("electronic-circuit", "assembling-machine-1", 1),
+                ("transport-belt", "assembling-machine-1", 1),
+                ("inserter", "assembling-machine-1", 1),
+                ("logistic-science-pack", "assembling-machine-2", 8),
             ],
         )
         self.assertEqual(
@@ -1711,6 +1782,185 @@ class ProceduralPlannerTests(unittest.TestCase):
         self.assertTrue(first.material_flows)
         self.assertTrue(all(flow.action_ids for flow in first.material_flows))
         self.assertEqual(
+            [
+                (flow.target_block_id, flow.rate_per_minute)
+                for flow in first.material_flows
+                if flow.item == "iron-gear-wheel"
+            ],
+            [
+                ("block-02-inserter", 60),
+                ("block-01-transport-belt", 30),
+            ],
+        )
+        iron_targets = []
+        for flow in first.material_flows:
+            if flow.item == "iron-plate" and flow.target_block_id not in iron_targets:
+                iron_targets.append(flow.target_block_id)
+        self.assertEqual(
+            iron_targets,
+            [
+                "block-00-iron-gear-wheel",
+                "block-01-electronic-circuit",
+                "block-01-transport-belt",
+                "block-02-inserter",
+            ],
+        )
+        self.assertFalse(
+            any(
+                action.payload.get("entity")
+                in {"transport-belt", "underground-belt"}
+                and math.floor(action.payload["position"]["x"]) == -6
+                and math.floor(action.payload["position"]["y"]) == -6
+                for action in first.actions
+            ),
+            "material routing crossed the live power anchor",
+        )
+        pole_action_by_position = {
+            (
+                action.payload["position"]["x"],
+                action.payload["position"]["y"],
+            ): action
+            for action in first.actions
+            if action.payload.get("entity") == "medium-electric-pole"
+        }
+        self.assertTrue(
+            all(
+                action.payload.get("power_parent_position")
+                for action in pole_action_by_position.values()
+            ),
+            "every planned pole must belong to the approved parent tree",
+        )
+        planned_parent_count = 0
+        existing_parent_count = 0
+        for action in first.actions:
+            parent_position = action.payload.get("power_parent_position")
+            if not parent_position:
+                continue
+            parent = pole_action_by_position.get(
+                (parent_position["x"], parent_position["y"])
+            )
+            if parent is None:
+                if action.payload.get("entity") == "medium-electric-pole":
+                    existing_parent_count += 1
+                continue
+            planned_parent_count += 1
+            self.assertIn(parent.id, action.depends_on)
+            self.assertEqual(
+                action.payload.get("power_parent_action_id"),
+                parent.id,
+            )
+        self.assertGreater(planned_parent_count, 0)
+        self.assertEqual(
+            planned_parent_count + existing_parent_count,
+            len(pole_action_by_position),
+        )
+        self.assertGreater(existing_parent_count, 0)
+        power_access_edges = 0
+        for pole in pole_action_by_position.values():
+            pole_position = pole.payload["position"]
+            for action in first.actions:
+                if action.payload.get("entity", "").endswith(
+                    "electric-pole"
+                ):
+                    continue
+                position = action.payload.get("position")
+                if not position:
+                    continue
+                if math.hypot(
+                    position["x"] - pole_position["x"],
+                    position["y"] - pole_position["y"],
+                ) <= 12:
+                    power_access_edges += 1
+                    self.assertIn(pole.id, action.depends_on)
+        self.assertGreater(power_access_edges, 0)
+        underground_pair_count = 0
+        action_by_id = {action.id: action for action in first.actions}
+        for flow in first.material_flows:
+            flow_actions = [
+                action_by_id[action_id]
+                for action_id in flow.action_ids
+                if action_by_id[action_id].payload.get("entity")
+                in {"transport-belt", "underground-belt"}
+            ]
+            for entrance, exit_action in zip(
+                flow_actions,
+                flow_actions[1:],
+            ):
+                if (
+                    entrance.payload.get("entity")
+                    == "underground-belt"
+                    and entrance.payload.get("belt_to_ground_type")
+                    == "input"
+                    and exit_action.payload.get("entity")
+                    == "underground-belt"
+                    and exit_action.payload.get("belt_to_ground_type")
+                    == "output"
+                ):
+                    underground_pair_count += 1
+                    self.assertIn(
+                        entrance.id,
+                        exit_action.depends_on,
+                    )
+        self.assertGreater(underground_pair_count, 0)
+        underground_by_route: dict[str, list[PlanAction]] = {}
+        for action in first.actions:
+            route_id = str(action.payload.get("flow_id", ""))
+            if (
+                action.payload.get("entity") == "underground-belt"
+                and route_id
+            ):
+                underground_by_route.setdefault(route_id, []).append(
+                    action
+                )
+        tunnel_occupancy: set[tuple[int, int, int]] = set()
+        for route_id, route_actions in sorted(
+            underground_by_route.items()
+        ):
+            ordered_route = sorted(
+                route_actions,
+                key=lambda action: action.id,
+            )
+            for entrance, exit_action in zip(
+                ordered_route,
+                ordered_route[1:],
+            ):
+                if (
+                    entrance.payload.get("belt_to_ground_type")
+                    != "input"
+                    or exit_action.payload.get("belt_to_ground_type")
+                    != "output"
+                ):
+                    continue
+                start = entrance.payload["position"]
+                end = exit_action.payload["position"]
+                axis = 0 if start["y"] == end["y"] else 1
+                fixed = start["y"] if axis == 0 else start["x"]
+                minimum = math.floor(
+                    min(
+                        start["x"] if axis == 0 else start["y"],
+                        end["x"] if axis == 0 else end["y"],
+                    )
+                )
+                maximum = math.floor(
+                    max(
+                        start["x"] if axis == 0 else start["y"],
+                        end["x"] if axis == 0 else end["y"],
+                    )
+                )
+                occupied = {
+                    (
+                        value if axis == 0 else math.floor(fixed),
+                        math.floor(fixed) if axis == 0 else value,
+                        axis,
+                    )
+                    for value in range(minimum, maximum + 1)
+                }
+                self.assertFalse(
+                    occupied & tunnel_occupancy,
+                    f"route {route_id} overlaps a same-axis tunnel",
+                )
+                tunnel_occupancy.update(occupied)
+        self.assertEqual(
             {
                 target.item: target.minimum_rate_per_minute
                 for target in first.verification.targets
@@ -1726,7 +1976,6 @@ class ProceduralPlannerTests(unittest.TestCase):
         )
         _validate_action_dependencies(first.actions)
         _validate_dedicated_belt_connections(first.actions)
-        action_by_id = {action.id: action for action in first.actions}
         endpoint_by_id = {endpoint.id: endpoint for endpoint in first.input_endpoints}
         for flow in first.material_flows:
             flow_actions = [action_by_id[action_id] for action_id in flow.action_ids]
@@ -1784,10 +2033,6 @@ class ProceduralPlannerTests(unittest.TestCase):
                 Position.from_dict(source_inserter.payload["position"]),
                 source_position,
             )
-            if not flow.source_endpoint_id:
-                expected_source_direction = (
-                    expected_source_direction + 8
-                ) % 16
             self.assertEqual(
                 source_inserter.payload["direction"],
                 expected_source_direction,
@@ -1823,6 +2068,28 @@ class ProceduralPlannerTests(unittest.TestCase):
                 expected_direction,
                 action.id,
             )
+        for action in first.actions:
+            if (
+                action.payload.get("template_role")
+                != "source-egress-inserter"
+            ):
+                continue
+            source_buffer = next(
+                action_by_id[action_id]
+                for action_id in action.depends_on
+                if action_by_id[action_id].payload.get("entity")
+                == "steel-chest"
+            )
+            self.assertEqual(
+                action.payload["direction"],
+                _direction_toward(
+                    Position.from_dict(action.payload["position"]),
+                    Position.from_dict(
+                        source_buffer.payload["position"]
+                    ),
+                ),
+                action.id,
+            )
         pole_actions = [
             action
             for action in first.actions
@@ -1848,7 +2115,7 @@ class ProceduralPlannerTests(unittest.TestCase):
                 ),
                 f"{action.id} is outside electric-pole supply coverage",
             )
-        connected_poles = [Position(-6, -6)]
+        connected_poles = [Position(-5.5, -5.5)]
         remaining_poles = list(pole_positions)
         while remaining_poles:
             newly_connected = [

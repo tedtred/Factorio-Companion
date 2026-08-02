@@ -66,8 +66,15 @@ end
 function fixture.on_init()
   local surface = game.surfaces.nauvis
   local force = game.forces.player
+  local enemy = game.forces.enemy
   game.speed = 10
   force.character_running_speed_modifier = 5
+  -- Production fixtures exercise planning and throughput, not base defense.
+  game.map_settings.pollution.enabled = false
+  if enemy ~= nil then
+    force.set_cease_fire(enemy, true)
+    enemy.set_cease_fire(force, true)
+  end
   surface.freeze_daytime = true
   surface.daytime = 0
   clear_fixture_area(surface)
@@ -86,6 +93,7 @@ function fixture.on_init()
     ["copper-plate"] = 12000
   })
   local depot = create_chest(surface, force, "steel-chest", {-8, -18}, {
+    ["assembling-machine-1"] = 20,
     ["assembling-machine-2"] = 20,
     ["transport-belt"] = 2000,
     ["inserter"] = 300,

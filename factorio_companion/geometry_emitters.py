@@ -493,6 +493,7 @@ def emit_machine_grid(
                 allow_underground=_underground_belts_available(
                     catalog
                 ),
+                enforce_port_facing=False,
                 capability_fingerprint=capability_fingerprint,
             )
             route_values.append(route)
@@ -753,6 +754,7 @@ def emit_port_connection(
     underground_max_span: int = 5,
     tunnel_occupancy: set[tuple[int, int, int]] | None = None,
     endpoint_occupancy: set[tuple[int, int, int]] | None = None,
+    enforce_port_facing: bool = True,
     capability_fingerprint: str = "",
 ) -> BlueprintIR:
     if source.material_kind != target.material_kind:
@@ -798,23 +800,34 @@ def emit_port_connection(
         raise GeometryTemplateError(
             f"route {route_id} tile limit is shorter than Manhattan distance"
         )
+    blocked = set(blocked_tiles)
     path = _bounded_astar(
         start,
         goal,
-        set(blocked_tiles),
+        blocked,
         maximum_tiles=limit,
         node_limit=max(1, int(node_limit)),
     )
     underground_route = None
     if not path and allow_underground and source.material_kind == "item":
+        route_endpoint_occupancy = set(endpoint_occupancy or ())
+        if enforce_port_facing:
+            route_endpoint_occupancy.update(
+                {
+                    (start[0], start[1], 0),
+                    (start[0], start[1], 1),
+                    (goal[0], goal[1], 0),
+                    (goal[0], goal[1], 1),
+                }
+            )
         underground_route = _bounded_path_with_underground(
             source.position,
             target.position,
-            set(blocked_tiles),
+            blocked,
             limit,
             max_span=max(2, int(underground_max_span)),
             tunnel_occupancy=tunnel_occupancy,
-            endpoint_occupancy=endpoint_occupancy,
+            endpoint_occupancy=route_endpoint_occupancy,
         )
     if not path and underground_route is None:
         raise GeometryTemplateError(
@@ -893,6 +906,24 @@ def emit_port_connection(
         entities=tuple(entities),
         capability_fingerprint=capability_fingerprint,
     )
+    if enforce_port_facing and source.material_kind == "item" and entities:
+        if entities[0].name == underground_entity_name:
+            raise GeometryTemplateError(
+                f"route {route_id} starts with an underground endpoint"
+            )
+        if entities[0].direction % 16 == (source.facing + 8) % 16:
+            raise GeometryTemplateError(
+                f"route {route_id} doubles back into its source port"
+            )
+        target_direction = (target.facing + 8) % 16
+        if entities[-1].name == underground_entity_name:
+            raise GeometryTemplateError(
+                f"route {route_id} ends with an underground endpoint"
+            )
+        if entities[-1].direction % 16 != target_direction:
+            raise GeometryTemplateError(
+                f"route {route_id} enters its target against the port facing"
+            )
     result.validate().require()
     return result
 

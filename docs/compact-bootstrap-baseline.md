@@ -103,12 +103,100 @@ completion.
 - Inserter assertions follow Factorio's physically verified pickup-side
   direction convention.
 
-### Next Gate
+## Compact Mixed-Fluid Holding Point
 
-The next weekly window should run exactly one live logistic-science acceptance:
+Recorded on 2026-08-01 after both compact production gates passed against
+Factorio 2.0.77.
+
+### Live Logistic Certification
+
+Command:
 
 `python scripts/run_headless_60spm.py --science logistic --timeout 600`
 
-If it fails, preserve its selected layout, save, logs, and first structured
-blocker rather than performing speculative reruns. Mixed solid/fluid production
-remains the following gate after live logistic science passes.
+The 857-action plan survived a Python service restart and Factorio save reload.
+Both physical workers contributed 740 and 117 committed actions, material
+accounting was exact, no duplicate entity was built, and the approved revision
+hash remained authoritative. Measured rates over 7,200 ticks were:
+
+| Item | Rate/min |
+| --- | ---: |
+| Logistic science pack | 59.87 |
+| Iron gear wheel | 90.06 |
+| Copper cable | 180.13 |
+| Electronic circuit | 59.87 |
+| Transport belt | 60.38 |
+| Inserter | 59.87 |
+
+Local evidence is retained under `artifacts/headless-logistic-60spm/`.
+
+### Live Mixed-Fluid Certification
+
+Command:
+
+`python scripts/run_headless_generic_production.py --timeout 1200`
+
+New mixed plans keep the AI-facing capability ID `generic-production-v1` and
+use planner version `blueprint-mixed-v1`. The compiler builds item lanes,
+machine fluidbox connections, internal manifolds, external pipes, power,
+dependencies, packages, previews, and verification from one completed
+`BlueprintIR`. No coordinate-first mixed fallback is used.
+
+The certified electric-engine plan contained 856 actions and used registered
+iron, copper, steel, and lubricant contracts. Its compact production core was
+19x51 tiles, inside the 64x64 district limit. Both physical workers contributed
+659 and 197 committed actions. The run survived the required service restart
+and save reload, retained exact material accounting, built zero duplicates,
+and completed with revision hash
+`7a9fff12dc0876ac5fade5b25bdaa4b371043cc6025793d9ca80aefc000d4fb6`.
+
+Measured rates over 7,200 ticks were:
+
+| Item | Rate/min |
+| --- | ---: |
+| Electric engine unit | 5.50 |
+| Engine unit | 8.99 |
+| Electronic circuit | 46.47 |
+| Iron gear wheel | 8.99 |
+| Pipe | 89.94 |
+| Copper cable | 140.90 |
+
+The pinned official catalog reported 86 generically supported, 29 specialized,
+360 currently unavailable, 10 intentionally unsupported, and zero unclassified
+coverage records. Factorio logs were clean. Local evidence, including the
+prototype catalog, immutable layout contract, plan, logs, and result, is under
+`artifacts/headless-generic-production/`.
+
+### Certification Fixes
+
+- Multi-machine three-input blocks now collect every per-cell output chest into
+  one routed source network. Bounded underground crossings clear local template
+  hardware without hiding production from earlier machines.
+- External fluid routes retain the common tile phase of their registered source
+  and machine port. Incompatible endpoint phases are rejected before staging.
+- Dedicated-lane validation now includes underground-belt mouths and reserves
+  incompatible belt exits during local route generation. This prevents a
+  neighboring ingredient lane from side-feeding a different material network.
+- The generic headless runner now preserves the prototype catalog, plan, layout
+  contract, task/package state, final save, and structured failure record when a
+  live gate fails.
+
+### Offline Gate
+
+- Command: `python -m pytest -q`
+- Result: 356 passed, 3 skipped, 9 subtests passed
+- Elapsed: 139.77 seconds
+
+Serial and four-process mixed compilation remain byte-identical. Compact red
+and logistic regressions, legacy revision hashes, fluid isolation, temperature
+rejection, endpoint fan-in, route hashing, restart recovery, and Lua structural
+verification all pass.
+
+### Next Milestone
+
+Extend the generated-world foreman from its proven red-science checkpoint
+through live logistic science. It should use surveyed resources, current
+unlocked technology, physical research progression, bootstrap/depot supply,
+the certified compact compiler, and the same restart/reload verification. Oil,
+rail, catalog manufacturing, and rocket progression remain later campaign
+integration stages.

@@ -167,7 +167,11 @@ production. Results and logs are written under
 `artifacts/headless-red-60spm/` and `artifacts/headless-logistic-60spm/`.
 The generic run builds electric-engine units from registered iron, copper,
 steel, and lubricant sources and writes the official prototype coverage report
-under `artifacts/headless-generic-production/`.
+under `artifacts/headless-generic-production/`. Compact logistic science and
+mixed electric-engine production are live-certified with two physical workers,
+service restart, save reload, exact material accounting, and measured-rate
+verification. The evidence and current boundary are recorded in
+[docs/compact-bootstrap-baseline.md](docs/compact-bootstrap-baseline.md).
 The rail run submits the north-deposit prompt, constructs separate physical
 two-wagon ore shuttles, and requires two loaded deliveries per resource at 80%
 of the quoted 900 items/minute rate. Mining capacity includes deterministic
@@ -226,6 +230,7 @@ See [docs/architecture.md](docs/architecture.md),
 [docs/base-1.0-campaign.md](docs/base-1.0-campaign.md),
 [docs/blueprint-tooling.md](docs/blueprint-tooling.md),
 [docs/bridge-protocol.md](docs/bridge-protocol.md),
+[docs/compact-bootstrap-baseline.md](docs/compact-bootstrap-baseline.md),
 [docs/missions.md](docs/missions.md), and
 [docs/server-setup.md](docs/server-setup.md) for implementation and operating
 details.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 import sys
 from pathlib import Path
@@ -205,14 +206,25 @@ def main() -> int:
         ROOT / "artifacts" / "headless-generic-production",
         args.keep_container,
     )
+    bridge = None
+    plan = None
+    task_id = ""
+    stage = "prepare"
     try:
         scenario.prepare()
+        stage = "start"
         scenario.start(scenario.create_save())
+        stage = "fixture"
         prepare_world(scenario)
         bridge = scenario.bridge()
+        stage = "catalog"
         catalog_data = bridge.prototype_catalog(
             "player",
             page_size=200,
+        )
+        (scenario.artifact_dir / "prototype-catalog.json").write_text(
+            json.dumps(catalog_data, indent=2, sort_keys=True),
+            encoding="utf-8",
         )
         capabilities = bridge.capabilities("player")
         coverage = classify_capability_coverage(
@@ -245,16 +257,27 @@ def main() -> int:
                 "official prototype coverage contains unclassified entries: "
                 + names
             )
+        stage = "plan_compile"
         plan = make_plan(bridge, catalog_data)
         (scenario.artifact_dir / "plan.json").write_text(
             json.dumps(plan.to_dict(), indent=2, sort_keys=True),
             encoding="utf-8",
         )
+        (scenario.artifact_dir / "layout-contract.json").write_text(
+            json.dumps(
+                plan.layout_contract.to_dict(),
+                indent=2,
+                sort_keys=True,
+            ),
+            encoding="utf-8",
+        )
+        stage = "factorio_validation"
         validation = bridge.validate_plan(plan)
         if validation.get("status") != "valid":
             raise AssertionError(
                 f"Factorio rejected generic production: {validation}"
             )
+        stage = "stage_and_approve"
         bridge.stage_plan(plan)
         approval = scenario.remote(
             "factorio_companion_test_helper",
@@ -266,12 +289,14 @@ def main() -> int:
                 f"synthetic fixture approval failed: {approval}"
             )
         task_id = plan.to_task().id
+        stage = "construction"
         bridge, restarts = drive(
             scenario,
             task_id,
             args.timeout,
             exercise_restarts=not args.skip_restarts,
         )
+        stage = "acceptance"
         result = assert_acceptance(
             scenario,
             bridge,
@@ -299,6 +324,58 @@ def main() -> int:
         TimeoutError,
         ValueError,
     ) as exc:
+        capture_errors = []
+        try:
+            failure_save = scenario.save("fc-generic-failure")
+            failure_save_name = failure_save.name
+        except Exception as capture_error:
+            failure_save_name = ""
+            capture_errors.append(f"save: {capture_error}")
+        if bridge is not None:
+            try:
+                task_state = [
+                    task.to_dict()
+                    for task in bridge.tasks(runtime_summary=True)
+                ]
+                (scenario.artifact_dir / "task-state.json").write_text(
+                    json.dumps(task_state, indent=2, sort_keys=True),
+                    encoding="utf-8",
+                )
+            except Exception as capture_error:
+                capture_errors.append(f"tasks: {capture_error}")
+            try:
+                factorio_plans = bridge.plans()
+                (scenario.artifact_dir / "factorio-plans.json").write_text(
+                    json.dumps(factorio_plans, indent=2, sort_keys=True),
+                    encoding="utf-8",
+                )
+            except Exception as capture_error:
+                capture_errors.append(f"plans: {capture_error}")
+        failure = {
+            "status": "failed",
+            "failed_at": datetime.now().astimezone().isoformat(),
+            "stage": stage,
+            "command": (
+                "python scripts/run_headless_generic_production.py "
+                f"--timeout {args.timeout:g}"
+            ),
+            "error": str(exc),
+            "planner_version": (
+                plan.planner_version if plan is not None else ""
+            ),
+            "plan_available": plan is not None,
+            "plan_id": plan.plan_id if plan is not None else "",
+            "revision_hash": (
+                plan.revision_hash if plan is not None else ""
+            ),
+            "task_id": task_id,
+            "failure_save": failure_save_name,
+            "capture_errors": capture_errors,
+        }
+        (scenario.artifact_dir / "failure.json").write_text(
+            json.dumps(failure, indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
         print(
             f"headless generic production failed: {exc}",
             file=sys.stderr,

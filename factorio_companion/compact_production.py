@@ -16,6 +16,8 @@ from .compact_layout import (
     PackedCandidate,
 )
 from .copilot_models import (
+    FluidAllocation,
+    FluidEndpoint,
     GeometryTemplateInstance,
     GoalSpec,
     InputAllocation,
@@ -41,9 +43,12 @@ from .geometry_templates import (
 )
 from .models import Direction, Position, WorldSnapshot
 from .procedural_planner import (
+    FluidRouteRequest,
     MachineSpec,
     ProductionNode,
     PrototypeCatalog,
+    RecipeIngredient,
+    compile_fluid_pipe_routes,
     _bounded_wire_path,
     _material_flow_verification_timing,
     _site_blocker_tiles,
@@ -55,6 +60,7 @@ from .procedural_planner import (
 
 
 COMPACT_SOLID_PLANNER_VERSION = "blueprint-modular-v1"
+COMPACT_MIXED_PLANNER_VERSION = "blueprint-mixed-v1"
 
 
 @dataclass(frozen=True)
@@ -64,6 +70,7 @@ class _PreparedBlock:
     depth: int
     product: str
     input_order: tuple[str, ...]
+    fluid_input_order: tuple[str, ...]
     input_rates: dict[str, float]
     output_rate: float
     local_ir: BlueprintIR
@@ -89,6 +96,8 @@ class _FlowContract:
     target_block_id: str
     target_port_id: str
     entity_ids: tuple[str, ...]
+    material_kind: str = "item"
+    source_fluid_endpoint_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -124,6 +133,9 @@ class CompactSolidProductionCompiler:
         *,
         verification_targets: tuple[VerificationTarget, ...],
         risk: RiskAssessment,
+        fluid_endpoints: tuple[FluidEndpoint, ...] = (),
+        fluid_allocations: tuple[FluidAllocation, ...] = (),
+        compiler_version: str = COMPACT_SOLID_PLANNER_VERSION,
         planner_workers: int | None = None,
     ) -> PlanRevision:
         started = time.monotonic()
@@ -137,7 +149,15 @@ class CompactSolidProductionCompiler:
         logistics = _select_solid_logistics(
             catalog,
             requires_long_handed=any(
-                len(node.recipe.ingredients) >= 2 for node in nodes
+                len(
+                    tuple(
+                        ingredient
+                        for ingredient in node.recipe.ingredients
+                        if ingredient.type == "item"
+                    )
+                )
+                >= 2
+                for node in nodes
             ),
         )
         depth_by_recipe = _recipe_depths(nodes)
@@ -149,7 +169,10 @@ class CompactSolidProductionCompiler:
         }
         for node in nodes:
             for ingredient in node.recipe.ingredients:
-                if ingredient.name in products:
+                if (
+                    ingredient.type == "item"
+                    and ingredient.name in products
+                ):
                     consumers_by_product[ingredient.name] += 1
         prepared_values: list[_PreparedBlock] = []
         for node in sorted(
@@ -210,11 +233,21 @@ class CompactSolidProductionCompiler:
                     if source is not None
                     else ""
                 ),
-                _input_port(target.local_ir, ingredient.name).id,
+                _material_input_port(
+                    target.local_ir,
+                    ingredient.type,
+                    ingredient.name,
+                ).id,
+                ingredient.type,
+                ingredient.name,
             )
             for target in prepared
             for ingredient in target.node.recipe.ingredients
-            for source in (source_by_item.get(ingredient.name),)
+            for source in (
+                source_by_item.get(ingredient.name)
+                if ingredient.type == "item"
+                else None,
+            )
         )
         district_size = int(
             goal.constraints.get(
@@ -241,10 +274,14 @@ class CompactSolidProductionCompiler:
             planner_workers=planner_workers,
         )
         prepared_by_id = {value.id: value for value in prepared}
+        site_context = snapshot.site_context or {}
         site_blocked = _site_blocker_tiles(
             goal.constraints.get("site_blockers")
-            or (snapshot.site_context or {}).get("blockers")
+            or site_context.get("blockers")
             or ()
+        )
+        site_blocked.update(
+            _site_blocker_tiles(site_context.get("power_poles") or ())
         )
         allocated_endpoint_ids = {
             allocation.endpoint_id
@@ -265,7 +302,7 @@ class CompactSolidProductionCompiler:
                         str(value.get("name", "medium-electric-pole")),
                     )
                     for value in (
-                        snapshot.site_context or {}
+                        site_context
                     ).get("power_poles", [])
                 ),
                 key=lambda value: (
@@ -286,7 +323,10 @@ class CompactSolidProductionCompiler:
             endpoints,
             allocations,
         )
-        endpoint_items = {value.item for value in endpoints}
+        endpoint_items = {
+            *(value.item for value in endpoints),
+            *(value.fluid for value in fluid_endpoints),
+        }
         internally_invalid: set[str] = set()
         errors: list[str] = []
         for offset_x, offset_y in anchor_offsets:
@@ -326,6 +366,9 @@ class CompactSolidProductionCompiler:
                         risk,
                         capability_fingerprint,
                         logistics,
+                        fluid_endpoints,
+                        fluid_allocations,
+                        compiler_version,
                     )
                 except (
                     CompactLayoutError,
@@ -366,14 +409,30 @@ class CompactSolidProductionCompiler:
             for value in node.recipe.ingredients
             if value.type == "item"
         )
-        if len(ingredients) != len(node.recipe.ingredients):
+        fluid_ingredients = tuple(
+            value
+            for value in node.recipe.ingredients
+            if value.type == "fluid"
+        )
+        if len(ingredients) + len(fluid_ingredients) != len(
+            node.recipe.ingredients
+        ):
             raise CompactLayoutError(
-                f"{node.recipe.name} is not a solid-item recipe"
+                f"{node.recipe.name} has an unsupported material kind"
             )
-        if not 1 <= len(ingredients) <= 3:
+        if len(ingredients) > 3:
             raise CompactLayoutError(
-                f"{node.recipe.name} needs {len(ingredients)} ingredients; "
-                "compact solid templates support one to three"
+                f"{node.recipe.name} needs {len(ingredients)} item "
+                "ingredients; compact templates support zero to three"
+            )
+        if len(fluid_ingredients) > 2:
+            raise CompactLayoutError(
+                f"{node.recipe.name} needs {len(fluid_ingredients)} fluid "
+                "ingredients; compact templates support zero to two"
+            )
+        if not ingredients and not fluid_ingredients:
+            raise CompactLayoutError(
+                f"{node.recipe.name} has no production ingredients"
             )
         products = tuple(
             value
@@ -387,7 +446,7 @@ class CompactSolidProductionCompiler:
         product = products[0].name
         input_rates = {
             value.name: node.crafts_per_minute * value.amount
-            for value in ingredients
+            for value in (*ingredients, *fluid_ingredients)
         }
         ordered = tuple(
             sorted(
@@ -398,11 +457,15 @@ class CompactSolidProductionCompiler:
                 ),
             )
         )
-        template_id = {
-            1: "solid-one-input-v1",
-            2: "solid-two-input-v1",
-            3: "solid-three-input-v1",
-        }[len(ordered)]
+        ordered_fluids = tuple(
+            sorted(
+                fluid_ingredients,
+                key=lambda value: (
+                    -input_rates[value.name],
+                    value.name,
+                ),
+            )
+        )
         block_id = block_id or f"block-{depth:02d}-{node.recipe.name}"
         bindings = {
             f"input-{index}": value.name
@@ -450,34 +513,57 @@ class CompactSolidProductionCompiler:
             or node.recipe.name != "automation-science-pack"
             or node.machine_count <= machines_per_row
         )
-        instances, grid, routes = emit_machine_grid(
-            self.registry,
-            template_id,
-            block_id,
-            Position(0, 0),
-            catalog,
-            machine_count=node.machine_count,
-            machines_per_row=machines_per_row,
-            machine_spacing=5,
-            row_spacing=16,
-            block_id=block_id,
-            recipe=node.recipe.name,
-            machine_name=node.machine.name,
-            substitutions=substitutions,
-            port_bindings=bindings,
-            inserter_counts=inserter_counts,
-            connect_output_rows=connect_output_rows,
-            capability_fingerprint=capability_fingerprint,
-        )
-        if (
-            "fluid" in node.recipe.category
-            and node.machine.fluidboxes
-        ):
+        if ordered:
+            template_id = {
+                1: "solid-one-input-v1",
+                2: "solid-two-input-v1",
+                3: "solid-three-input-v1",
+            }[len(ordered)]
+            instances, grid, routes = emit_machine_grid(
+                self.registry,
+                template_id,
+                block_id,
+                Position(0, 0),
+                catalog,
+                machine_count=node.machine_count,
+                machines_per_row=machines_per_row,
+                machine_spacing=5,
+                row_spacing=16,
+                block_id=block_id,
+                recipe=node.recipe.name,
+                machine_name=node.machine.name,
+                substitutions=substitutions,
+                port_bindings=bindings,
+                inserter_counts=inserter_counts,
+                connect_output_rows=connect_output_rows,
+                capability_fingerprint=capability_fingerprint,
+            )
+        else:
+            instances, grid, routes = _emit_fluid_only_machine_grid(
+                self.registry,
+                node,
+                block_id,
+                product,
+                catalog,
+                logistics,
+                capability_fingerprint,
+            )
+        if ordered_fluids:
             grid = _reserve_fluid_input_ports(
                 grid,
                 node.machine,
                 block_id,
+                ordered_fluids,
             )
+            grid, fluid_routes = _emit_internal_fluid_manifolds(
+                grid,
+                block_id,
+                ordered_fluids,
+                input_rates,
+                catalog,
+                capability_fingerprint,
+            )
+            routes = (*routes, *fluid_routes)
         decorated = _decorate_solid_block(
             grid,
             catalog,
@@ -488,6 +574,10 @@ class CompactSolidProductionCompiler:
             minimum_output_buffers=minimum_output_buffers,
             logistics=logistics,
         )
+        routes = (
+            *routes,
+            *_source_collector_route_contracts(decorated),
+        )
         decorated = _bind_full_port_ids(decorated)
         return _PreparedBlock(
             block_id,
@@ -495,6 +585,7 @@ class CompactSolidProductionCompiler:
             depth,
             product,
             tuple(value.name for value in ordered),
+            tuple(value.name for value in ordered_fluids),
             input_rates,
             output_rate,
             decorated,
@@ -521,6 +612,9 @@ class CompactSolidProductionCompiler:
         risk: RiskAssessment,
         capability_fingerprint: str,
         logistics: _SolidLogistics,
+        fluid_endpoints: tuple[FluidEndpoint, ...],
+        fluid_allocations: tuple[FluidAllocation, ...],
+        compiler_version: str,
     ) -> PlanRevision:
         prepared_by_id = {
             value.id: value for value in _prepared_in_candidate_order
@@ -597,6 +691,15 @@ class CompactSolidProductionCompiler:
         )
         base_ir.validate(catalog).require()
         occupied = _occupied_tiles(base_entities)
+        tunnel_occupancy: set[tuple[int, int, int]] = set()
+        underground_endpoint_occupancy: set[
+            tuple[int, int, int]
+        ] = set()
+        _register_underground_occupancy(
+            base_entities,
+            tunnel_occupancy,
+            underground_endpoint_occupancy,
+        )
         output_service_tiles: set[tuple[int, int]] = set()
         for block in placed:
             block_service = _output_service_tiles(block.ir)
@@ -701,6 +804,7 @@ class CompactSolidProductionCompiler:
         for item in sorted(
             consumers_by_item,
             key=lambda name: (
+                source_block_by_item.get(name) is None,
                 min(
                     value.prepared.depth
                     for value, _ in consumers_by_item[name]
@@ -708,9 +812,11 @@ class CompactSolidProductionCompiler:
                 name,
             ),
         ):
+            source_block = source_block_by_item.get(item)
             consumers = sorted(
                 consumers_by_item[item],
                 key=lambda value: (
+                    -value[1] if source_block is not None else 0,
                     value[0].prepared.depth,
                     value[0].prepared.id,
                 ),
@@ -720,7 +826,6 @@ class CompactSolidProductionCompiler:
                 for tile, materials in belt_exit_materials.items()
                 if any(material and material != item for material in materials)
             }
-            source_block = source_block_by_item.get(item)
             source_endpoints = [
                 value
                 for value in endpoint_by_id.values()
@@ -771,9 +876,16 @@ class CompactSolidProductionCompiler:
                 allow_underground=_underground_belts_available(
                     catalog
                 ),
+                tunnel_occupancy=tunnel_occupancy,
+                endpoint_occupancy=underground_endpoint_occupancy,
                 capability_fingerprint=capability_fingerprint,
             )
             routes.append(route)
+            _register_underground_occupancy(
+                route.entities,
+                tunnel_occupancy,
+                underground_endpoint_occupancy,
+            )
             occupied.update(
                 _tile(value.position) for value in route.entities
             )
@@ -833,11 +945,20 @@ class CompactSolidProductionCompiler:
                         allow_underground=(
                             _underground_belts_available(catalog)
                         ),
+                        tunnel_occupancy=tunnel_occupancy,
+                        endpoint_occupancy=(
+                            underground_endpoint_occupancy
+                        ),
                         capability_fingerprint=(
                             capability_fingerprint
                         ),
                     )
                     routes.append(branch)
+                    _register_underground_occupancy(
+                        branch.entities,
+                        tunnel_occupancy,
+                        underground_endpoint_occupancy,
+                    )
                     occupied.update(
                         _tile(value.position)
                         for value in branch.entities
@@ -926,9 +1047,18 @@ class CompactSolidProductionCompiler:
                     allow_underground=_underground_belts_available(
                         catalog
                     ),
+                    tunnel_occupancy=tunnel_occupancy,
+                    endpoint_occupancy=(
+                        underground_endpoint_occupancy
+                    ),
                     capability_fingerprint=capability_fingerprint,
                 )
                 routes.append(route)
+                _register_underground_occupancy(
+                    route.entities,
+                    tunnel_occupancy,
+                    underground_endpoint_occupancy,
+                )
                 occupied.update(
                     _tile(value.position) for value in route.entities
                 )
@@ -963,19 +1093,342 @@ class CompactSolidProductionCompiler:
                 previous_block = target_block
                 bus_entity_ids = list(target_entity_ids)
 
+        fluid_endpoint_irs: list[BlueprintIR] = []
+        allocated_fluid_ids = {
+            allocation.endpoint_id
+            for allocation in fluid_allocations
+            if allocation.allocated_rate_per_minute > 0
+        }
+        fluid_endpoint_by_id = {
+            endpoint.id: endpoint
+            for endpoint in fluid_endpoints
+            if endpoint.id in allocated_fluid_ids
+        }
+        fluid_port_by_endpoint: dict[str, BlueprintPort] = {}
+        for endpoint in sorted(
+            fluid_endpoint_by_id.values(),
+            key=lambda value: (
+                value.fluid,
+                value.position.y,
+                value.position.x,
+                value.id,
+            ),
+        ):
+            position = endpoint.connection_position or endpoint.position
+            facing = (
+                endpoint.connection_direction
+                if endpoint.connection_direction is not None
+                else endpoint.direction
+            )
+            port = BlueprintPort(
+                f"fluid-endpoint:{endpoint.id}",
+                "fluid",
+                "output",
+                position,
+                int(facing),
+                max(1.0, endpoint.available_rate),
+                endpoint.fluid,
+            )
+            fluid_port_by_endpoint[endpoint.id] = port
+            fluid_endpoint_irs.append(
+                BlueprintIR(
+                    label=f"Registered fluid endpoint {endpoint.id}",
+                    ports=(port,),
+                    capability_fingerprint=capability_fingerprint,
+                )
+            )
+
+        fluid_consumers: dict[
+            str,
+            list[tuple[_PlacedBlock, float]],
+        ] = defaultdict(list)
+        for block in placed:
+            for fluid in block.prepared.fluid_input_order:
+                fluid_consumers[fluid].append(
+                    (block, block.prepared.input_rates[fluid])
+                )
+        fluid_requests: list[FluidRouteRequest] = []
+        fluid_request_rates: dict[str, float] = {}
+        fluid_request_endpoint: dict[str, str] = {}
+        fluid_request_target: dict[str, tuple[_PlacedBlock, BlueprintPort]] = {}
+        remaining_by_endpoint = {
+            allocation.endpoint_id: allocation.allocated_rate_per_minute
+            for allocation in fluid_allocations
+            if allocation.allocated_rate_per_minute > 0
+        }
+        for fluid in sorted(fluid_consumers):
+            source_ids = [
+                endpoint.id
+                for endpoint in sorted(
+                    fluid_endpoint_by_id.values(),
+                    key=lambda value: (
+                        value.position.y,
+                        value.position.x,
+                        value.id,
+                    ),
+                )
+                if endpoint.fluid == fluid
+            ]
+            if not source_ids:
+                raise CompactLayoutError(
+                    f"no allocated fluid endpoint supplies {fluid}"
+                )
+            source_index = 0
+            for target_block, target_rate in sorted(
+                fluid_consumers[fluid],
+                key=lambda value: (
+                    value[0].prepared.depth,
+                    value[0].prepared.id,
+                ),
+            ):
+                remaining_target = target_rate
+                target_port = _material_input_port(
+                    target_block.ir,
+                    "fluid",
+                    fluid,
+                )
+                while remaining_target > 1e-6:
+                    while (
+                        source_index < len(source_ids)
+                        and remaining_by_endpoint.get(
+                            source_ids[source_index],
+                            0,
+                        )
+                        <= 1e-6
+                    ):
+                        source_index += 1
+                    if source_index >= len(source_ids):
+                        raise CompactLayoutError(
+                            f"allocated {fluid} rate is insufficient while "
+                            f"routing block {target_block.prepared.id}"
+                        )
+                    endpoint_id = source_ids[source_index]
+                    endpoint = fluid_endpoint_by_id[endpoint_id]
+                    source_port = fluid_port_by_endpoint[endpoint_id]
+                    routed_rate = min(
+                        remaining_target,
+                        remaining_by_endpoint[endpoint_id],
+                    )
+                    route_id = (
+                        f"fluid-{_safe_id(fluid)}-"
+                        f"{_safe_id(endpoint_id)}-to-"
+                        f"{_safe_id(target_block.prepared.id)}-"
+                        f"{len(fluid_requests) + 1:03d}"
+                    )
+                    fluid_requests.append(
+                        FluidRouteRequest(
+                            route_id,
+                            fluid,
+                            source_port.position,
+                            target_port.position,
+                            block_id=target_block.prepared.id,
+                            source_clearance=_fluid_port_clearance(
+                                source_port.position,
+                                source_port.facing,
+                            ),
+                            target_clearance=_fluid_port_clearance(
+                                target_port.position,
+                                target_port.facing,
+                            ),
+                        )
+                    )
+                    fluid_request_rates[route_id] = routed_rate
+                    fluid_request_endpoint[route_id] = endpoint_id
+                    fluid_request_target[route_id] = (
+                        target_block,
+                        target_port,
+                    )
+                    remaining_target -= routed_rate
+                    remaining_by_endpoint[endpoint_id] -= routed_rate
+
+        if fluid_requests:
+            route_phases = {
+                (
+                    round(
+                        position.x - math.floor(position.x),
+                        6,
+                    ),
+                    round(
+                        position.y - math.floor(position.y),
+                        6,
+                    ),
+                )
+                for request in fluid_requests
+                for position in (request.source, request.target)
+            }
+            if len(route_phases) != 1:
+                raise CompactLayoutError(
+                    "registered fluid endpoints and machine ports use "
+                    "incompatible tile phases"
+                )
+            route_phase_values = next(iter(route_phases))
+            route_phase = Position(
+                route_phase_values[0],
+                route_phase_values[1],
+            )
+            endpoint_obstacles = {
+                tile
+                for endpoint in fluid_endpoint_by_id.values()
+                for tile in _prototype_footprint_tiles(
+                    catalog,
+                    endpoint.entity_name,
+                    endpoint.position,
+                )
+            }
+            fluid_terminals = {
+                _tile(request.source)
+                for request in fluid_requests
+            } | {
+                _tile(request.target)
+                for request in fluid_requests
+            } | {
+                _tile(position)
+                for request in fluid_requests
+                for position in (
+                    *request.source_clearance,
+                    *request.target_clearance,
+                )
+            }
+            belt_tiles = {
+                _tile(entity.position)
+                for value in (
+                    *tuple(block.ir for block in placed),
+                    *routes,
+                )
+                for entity in value.entities
+                if entity.name in {
+                    "transport-belt",
+                    "underground-belt",
+                }
+            }
+            fluid_actions, fluid_action_ids = compile_fluid_pipe_routes(
+                fluid_requests,
+                blocked_tiles=(
+                    occupied | site_blocked | endpoint_obstacles
+                )
+                - fluid_terminals,
+                underground_crossing_tiles=belt_tiles,
+                action_id_prefix="mixed-pipe",
+                idempotency_prefix=f"{goal.id}:mixed-fluid",
+                fluid_priority=tuple(sorted(fluid_consumers)),
+                compact_straight_runs=True,
+            )
+            fluid_route_ir, fluid_entity_ids = _pipe_actions_to_ir(
+                f"{goal.id} external fluid routes",
+                fluid_actions,
+                fluid_action_ids,
+                catalog,
+                capability_fingerprint,
+                role="external-fluid-routing",
+                position_phase=route_phase,
+            )
+            fixed_entity_tiles = _occupied_tiles(
+                entity
+                for value in (
+                    *tuple(block.ir for block in placed),
+                    *endpoint_irs,
+                    *routes,
+                )
+                for entity in value.entities
+            )
+            fluid_geometry_collisions = sorted(
+                _occupied_tiles(fluid_route_ir.entities)
+                & fixed_entity_tiles
+            )
+            if fluid_geometry_collisions:
+                collision = fluid_geometry_collisions[0]
+                fixed_ids = [
+                    entity.id
+                    for value in (
+                        *tuple(block.ir for block in placed),
+                        *endpoint_irs,
+                        *routes,
+                    )
+                    for entity in value.entities
+                    if collision in _occupied_tiles((entity,))
+                ]
+                route_ids = [
+                    entity.id
+                    for entity in fluid_route_ir.entities
+                    if collision in _occupied_tiles((entity,))
+                ]
+                raise CompactLayoutError(
+                    "external fluid geometry intersects the completed "
+                    f"item/core IR at {collision}: "
+                    f"{fixed_ids[:2]} vs {route_ids[:2]}"
+                )
+            routes.append(fluid_route_ir)
+            occupied.update(
+                _occupied_tiles(fluid_route_ir.entities)
+            )
+            for request in fluid_requests:
+                target_block, target_port = fluid_request_target[
+                    request.id
+                ]
+                internal_ids = tuple(
+                    entity.id
+                    for entity in target_block.ir.entities
+                    if entity.metadata.get("role")
+                    == "internal-fluid-manifold"
+                    and entity.metadata.get("material_name")
+                    == request.fluid
+                )
+                entity_ids = tuple(
+                    dict.fromkeys(
+                        (
+                            *fluid_entity_ids.get(request.id, ()),
+                            *internal_ids,
+                        )
+                    )
+                )
+                flow_contracts.append(
+                    _FlowContract(
+                        f"flow-{len(flow_contracts) + 1:03d}-{request.fluid}",
+                        request.fluid,
+                        fluid_request_rates[request.id],
+                        "",
+                        "",
+                        target_block.prepared.id,
+                        target_port.id,
+                        entity_ids,
+                        "fluid",
+                        fluid_request_endpoint[request.id],
+                    )
+                )
+                layout_routes.append(
+                    {
+                        "id": request.id,
+                        "kind": "fluid",
+                        "material_name": request.fluid,
+                        "source_fluid_endpoint_id": (
+                            fluid_request_endpoint[request.id]
+                        ),
+                        "target_block_id": target_block.prepared.id,
+                        "target_port_id": target_port.id,
+                        "entity_ids": list(entity_ids),
+                        "tile_count": len(entity_ids),
+                    }
+                )
+
         coverage_ir = _ensure_power_coverage(
             catalog,
-            (*tuple(value.ir for value in placed), *endpoint_irs, *routes),
+            (
+                *tuple(value.ir for value in placed),
+                *endpoint_irs,
+                *fluid_endpoint_irs,
+                *routes,
+            ),
             occupied | site_blocked | set(belt_exit_materials),
             capability_fingerprint,
         )
         occupied.update(_occupied_tiles(coverage_ir.entities))
-        power_ir, power_routes = _connect_power(
+        power_ir, power_routes, power_parents = _connect_power(
             goal,
             catalog,
             (
                 *tuple(value.ir for value in placed),
                 *endpoint_irs,
+                *fluid_endpoint_irs,
                 *routes,
                 coverage_ir,
             ),
@@ -987,9 +1440,15 @@ class CompactSolidProductionCompiler:
         all_values = (
             *tuple(value.ir for value in placed),
             *endpoint_irs,
+            *fluid_endpoint_irs,
             *routes,
             coverage_ir,
             power_ir,
+        )
+        final_entities = tuple(
+            _bind_power_parent(entity, power_parents.get(entity.id))
+            for value in all_values
+            for entity in value.entities
         )
         final_ir = BlueprintIR(
             label=goal.title or f"Compact {goal.target_item}",
@@ -997,11 +1456,7 @@ class CompactSolidProductionCompiler:
                 "Blueprint-first compact production compiled from live "
                 "recipes and typed material ports."
             ),
-            entities=tuple(
-                entity
-                for value in all_values
-                for entity in value.entities
-            ),
+            entities=final_entities,
             ports=tuple(
                 port
                 for value in all_values
@@ -1053,6 +1508,8 @@ class CompactSolidProductionCompiler:
                     action_id_by_entity[entity_id]
                     for entity_id in value.entity_ids
                 ),
+                value.material_kind,
+                value.source_fluid_endpoint_id,
             )
             for value in flow_contracts
         )
@@ -1072,6 +1529,7 @@ class CompactSolidProductionCompiler:
             routes=layout_routes,
             production_core_bounds=core_bounds,
             catalog=catalog,
+            compiler_version=compiler_version,
         )
         target_rate = goal.target_rate or 60
         verification = VerificationSpec(
@@ -1110,8 +1568,39 @@ class CompactSolidProductionCompiler:
             package_count=2,
             input_endpoints=tuple(endpoint_by_id.values()),
             input_allocations=allocations,
+            fluid_endpoints=tuple(
+                sorted(
+                    fluid_endpoint_by_id.values(),
+                    key=lambda value: value.id,
+                )
+            ),
+            fluid_allocations=fluid_allocations,
+            planner_version=compiler_version,
             expected_metrics=expected_metrics,
         )
+        fluid_flow_contracts = [
+            {
+                "id": flow.id,
+                "fluid": flow.item,
+                "source_fluid_endpoint_id": (
+                    flow.source_fluid_endpoint_id
+                ),
+                "target_block_id": flow.target_block_id,
+                "target_port_id": flow.ingredient_port_id,
+                "action_ids": list(flow.action_ids),
+            }
+            for flow in plan.material_flows
+            if flow.material_kind == "fluid"
+        ]
+        if fluid_flow_contracts and plan.verification is not None:
+            verification = replace(
+                plan.verification,
+                contracts={
+                    **plan.verification.contracts,
+                    "fluid_routes": fluid_flow_contracts,
+                },
+            )
+            plan = replace(plan, verification=verification)
         warmup, deadline = _material_flow_verification_timing(
             plan.actions,
             plan.material_flows,
@@ -1126,7 +1615,22 @@ class CompactSolidProductionCompiler:
             ),
         )
         _validate_action_dependencies(plan.actions)
-        _validate_material_flows(plan.actions, plan.material_flows)
+        _validate_material_flows(
+            plan.actions,
+            (
+                flow
+                for flow in plan.material_flows
+                if flow.material_kind == "item"
+            ),
+        )
+        _validate_fluid_material_flows(
+            plan.actions,
+            (
+                flow
+                for flow in plan.material_flows
+                if flow.material_kind == "fluid"
+            ),
+        )
         _validate_dedicated_belt_connections(plan.actions)
         return plan
 
@@ -1135,20 +1639,54 @@ def _reserve_fluid_input_ports(
     ir: BlueprintIR,
     machine: MachineSpec,
     block_id: str,
+    ingredients: tuple[RecipeIngredient, ...],
 ) -> BlueprintIR:
-    fluidbox_indices = tuple(
+    input_boxes = tuple(
         sorted(
-            {
-                fluidbox.index
+            (
+                fluidbox
                 for fluidbox in machine.fluidboxes
                 if fluidbox.production_type in {
                     "input",
                     "input-output",
                 }
-            }
+            ),
+            key=lambda value: value.index,
         )
     )
-    if not fluidbox_indices:
+    available_by_index = {value.index: value for value in input_boxes}
+    assigned_indices: set[int] = set()
+    fluidbox_bindings: list[tuple[int, str]] = []
+    for ingredient in ingredients:
+        fluidbox_index = int(ingredient.fluidbox_index)
+        if not fluidbox_index:
+            fluidbox_index = next(
+                (
+                    value.index
+                    for value in input_boxes
+                    if value.index not in assigned_indices
+                ),
+                0,
+            )
+        fluidbox = available_by_index.get(fluidbox_index)
+        if fluidbox is None:
+            raise CompactLayoutError(
+                f"{machine.name} has no input fluidbox {fluidbox_index} "
+                f"for {ingredient.name} in block {block_id}"
+            )
+        if fluidbox_index in assigned_indices:
+            raise CompactLayoutError(
+                f"block {block_id} assigns fluidbox {fluidbox_index} "
+                "to more than one fluid"
+            )
+        if fluidbox.filter and fluidbox.filter != ingredient.name:
+            raise CompactLayoutError(
+                f"{machine.name} fluidbox {fluidbox_index} accepts "
+                f"{fluidbox.filter}, not {ingredient.name}"
+            )
+        assigned_indices.add(fluidbox_index)
+        fluidbox_bindings.append((fluidbox_index, ingredient.name))
+    if not fluidbox_bindings:
         return ir
 
     entities = list(ir.entities)
@@ -1185,7 +1723,7 @@ def _reserve_fluid_input_ports(
             candidate_ports: list[tuple[int, Position, int]] = []
             candidate_tiles: set[tuple[int, int]] = set()
             valid = True
-            for fluidbox_index in fluidbox_indices:
+            for fluidbox_index, _fluid_name in fluidbox_bindings:
                 selected: tuple[
                     int,
                     Position,
@@ -1243,6 +1781,7 @@ def _reserve_fluid_input_ports(
             machine_entity,
             direction=selected_direction,
         )
+        fluid_by_index = dict(fluidbox_bindings)
         for fluidbox_index, port_position, port_direction in selected_ports:
             ports.append(
                 BlueprintPort(
@@ -1255,7 +1794,7 @@ def _reserve_fluid_input_ports(
                     port_position,
                     port_direction,
                     12000,
-                    f"fluidbox-{fluidbox_index}",
+                    fluid_by_index[fluidbox_index],
                 )
             )
 
@@ -1272,6 +1811,632 @@ def _reserve_fluid_input_ports(
         entities=tuple(entities),
         ports=tuple(ports),
     )
+
+
+def _validate_fluid_material_flows(
+    actions: Iterable[Any],
+    flows: Iterable[MaterialFlow],
+) -> None:
+    action_by_id = {action.id: action for action in actions}
+    flow_values = tuple(flows)
+    fluid_by_action: dict[str, str] = {}
+    for flow in flow_values:
+        pipe_ids: list[str] = []
+        for action_id in flow.action_ids:
+            action = action_by_id.get(action_id)
+            if action is None:
+                raise ValueError(
+                    f"fluid flow {flow.id} references missing action "
+                    f"{action_id}"
+                )
+            if action.payload.get("entity") not in {
+                "pipe",
+                "pipe-to-ground",
+            }:
+                continue
+            existing = fluid_by_action.get(action_id)
+            if existing is not None and existing != flow.item:
+                raise ValueError(
+                    f"fluid action {action_id} mixes {existing} and "
+                    f"{flow.item}"
+                )
+            fluid_by_action[action_id] = flow.item
+            pipe_ids.append(action_id)
+        if not pipe_ids:
+            raise ValueError(
+                f"fluid flow {flow.id} has no pipe actions"
+            )
+        _require_connected_pipe_action_graph(
+            flow.id,
+            tuple(dict.fromkeys(pipe_ids)),
+            action_by_id,
+        )
+
+    fluid_by_tile: dict[tuple[int, int], str] = {}
+    action_by_tile: dict[tuple[int, int], Any] = {}
+    for action_id, fluid in sorted(fluid_by_action.items()):
+        action = action_by_id[action_id]
+        tile = _tile(Position.from_dict(action.payload.get("position")))
+        existing = fluid_by_tile.get(tile)
+        if existing is not None and existing != fluid:
+            raise ValueError(
+                f"pipe tile {tile[0]},{tile[1]} mixes {existing} and "
+                f"{fluid}"
+            )
+        fluid_by_tile[tile] = fluid
+        action_by_tile[tile] = action
+    for tile, fluid in fluid_by_tile.items():
+        for vector in ((1, 0), (0, 1)):
+            neighbor = (tile[0] + vector[0], tile[1] + vector[1])
+            other = fluid_by_tile.get(neighbor)
+            if (
+                other is not None
+                and other != fluid
+                and _pipe_surface_connects(
+                    action_by_tile[tile],
+                    tile,
+                    neighbor,
+                )
+                and _pipe_surface_connects(
+                    action_by_tile[neighbor],
+                    neighbor,
+                    tile,
+                )
+            ):
+                raise ValueError(
+                    f"{fluid} pipe {tile[0]},{tile[1]} touches "
+                    f"incompatible {other} pipe {neighbor[0]},"
+                    f"{neighbor[1]}"
+                )
+
+
+def _pipe_surface_connects(
+    action: Any,
+    own_tile: tuple[int, int],
+    other_tile: tuple[int, int],
+) -> bool:
+    if action.payload.get("entity") != "pipe-to-ground":
+        return True
+    vector = _direction_vector(
+        int(action.payload.get("direction", Direction.NORTH))
+    )
+    return (
+        own_tile[0] + vector[0],
+        own_tile[1] + vector[1],
+    ) == other_tile
+
+
+def _require_connected_pipe_action_graph(
+    flow_id: str,
+    action_ids: tuple[str, ...],
+    action_by_id: dict[str, Any],
+) -> None:
+    tile_by_id = {
+        action_id: _tile(
+            Position.from_dict(
+                action_by_id[action_id].payload.get("position")
+            )
+        )
+        for action_id in action_ids
+    }
+    neighbors: dict[str, set[str]] = {
+        action_id: set() for action_id in action_ids
+    }
+    for index, left_id in enumerate(action_ids):
+        left = action_by_id[left_id]
+        left_tile = tile_by_id[left_id]
+        for right_id in action_ids[index + 1 :]:
+            right = action_by_id[right_id]
+            right_tile = tile_by_id[right_id]
+            delta_x = right_tile[0] - left_tile[0]
+            delta_y = right_tile[1] - left_tile[1]
+            distance = abs(delta_x) + abs(delta_y)
+            connected = False
+            if distance == 1:
+                connected = all(
+                    action.payload.get("entity") != "pipe-to-ground"
+                    or (
+                        _direction_vector(
+                            int(
+                                action.payload.get(
+                                    "direction",
+                                    Direction.NORTH,
+                                )
+                            )
+                        )
+                        == (
+                            other_tile[0] - own_tile[0],
+                            other_tile[1] - own_tile[1],
+                        )
+                    )
+                    for action, own_tile, other_tile in (
+                        (left, left_tile, right_tile),
+                        (right, right_tile, left_tile),
+                    )
+                )
+            elif (
+                2 <= distance <= 10
+                and (delta_x == 0 or delta_y == 0)
+                and left.payload.get("entity") == "pipe-to-ground"
+                and right.payload.get("entity") == "pipe-to-ground"
+            ):
+                connected = (
+                    int(left.payload.get("direction", -1))
+                    == _vector_direction(
+                        (-_sign(delta_x), -_sign(delta_y))
+                    )
+                    and int(right.payload.get("direction", -1))
+                    == _vector_direction(
+                        (_sign(delta_x), _sign(delta_y))
+                    )
+                )
+            if connected:
+                neighbors[left_id].add(right_id)
+                neighbors[right_id].add(left_id)
+    visited: set[str] = set()
+    pending = [action_ids[0]]
+    while pending:
+        action_id = pending.pop()
+        if action_id in visited:
+            continue
+        visited.add(action_id)
+        pending.extend(sorted(neighbors[action_id] - visited))
+    if len(visited) != len(action_ids):
+        missing = sorted(set(action_ids) - visited)
+        raise ValueError(
+            f"fluid flow {flow_id} has disconnected pipe actions: "
+            + ", ".join(missing[:4])
+        )
+
+
+def _sign(value: int) -> int:
+    return (value > 0) - (value < 0)
+
+
+def _emit_fluid_only_machine_grid(
+    registry: GeometryTemplateRegistry,
+    node: ProductionNode,
+    block_id: str,
+    product: str,
+    catalog: PrototypeCatalog,
+    logistics: _SolidLogistics,
+    capability_fingerprint: str,
+) -> tuple[
+    tuple[GeometryTemplateInstance, ...],
+    BlueprintIR,
+    tuple[dict[str, object], ...],
+]:
+    fluid_ingredients = tuple(
+        ingredient
+        for ingredient in node.recipe.ingredients
+        if ingredient.type == "fluid"
+    )
+    template_id = {
+        1: "fluid-1-input-v1",
+        2: "fluid-2-input-v1",
+    }.get(len(fluid_ingredients))
+    if template_id is None:
+        raise CompactLayoutError(
+            f"{node.recipe.name} needs {len(fluid_ingredients)} fluid "
+            "inputs; fluid-only cells support one or two"
+        )
+    port_bindings = {
+        f"fluid-input-{index}": ingredient.name
+        for index, ingredient in enumerate(fluid_ingredients, 1)
+    }
+    instances: list[GeometryTemplateInstance] = []
+    entities: list[BlueprintEntity] = []
+    power_ports: list[BlueprintPort] = []
+    machine_positions: list[Position] = []
+    for index in range(node.machine_count):
+        instance, cell = registry.instantiate(
+            template_id,
+            f"{block_id}:cell:{index:03d}",
+            Position(0, index * 7),
+            catalog,
+            block_id=block_id,
+            recipe=node.recipe.name,
+            machine_name=node.machine.name,
+            port_bindings=port_bindings,
+            capability_fingerprint=capability_fingerprint,
+        )
+        instances.append(instance)
+        entities.extend(
+            entity
+            for entity in cell.entities
+            if not str(
+                entity.metadata.get("template_role", "")
+            ).startswith("fluid-")
+        )
+        power_ports.extend(
+            port
+            for port in cell.ports
+            if port.material_kind == "power"
+        )
+        machine_positions.extend(
+            entity.position
+            for entity in cell.entities
+            if entity.metadata.get("template_role") == "machine"
+        )
+    if len(machine_positions) != node.machine_count:
+        raise CompactLayoutError(
+            f"fluid template {template_id} did not emit every machine"
+        )
+
+    first_y = round(min(position.y for position in machine_positions))
+    last_y = round(max(position.y for position in machine_positions))
+    belt_x = round(machine_positions[0].x) + 3
+    for index, position in enumerate(
+        sorted(machine_positions, key=lambda value: (value.y, value.x)),
+        1,
+    ):
+        entities.append(
+            BlueprintEntity(
+                f"{block_id}:fluid-only-output:{index:03d}:inserter",
+                logistics.inserter_name,
+                Position(round(position.x) + 2, round(position.y)),
+                int(Direction.EAST),
+                entity_type="inserter",
+                metadata={
+                    "item": _entity_item(catalog, logistics.inserter_name),
+                    "block_id": block_id,
+                    "template_role": "output-inserter",
+                    "material_item": product,
+                },
+            )
+        )
+    for y in range(first_y, last_y + 1):
+        entities.append(
+            BlueprintEntity(
+                f"{block_id}:fluid-only-output:belt:{y - first_y:03d}",
+                logistics.belt_name,
+                Position(belt_x, y),
+                int(Direction.SOUTH),
+                entity_type="transport-belt",
+                metadata={
+                    "item": _entity_item(catalog, logistics.belt_name),
+                    "block_id": block_id,
+                    "template_role": "output-belt",
+                    "material_item": product,
+                },
+            )
+        )
+    output_position = Position(belt_x, last_y + 1)
+    result = BlueprintIR(
+        label=block_id,
+        description=(
+            f"Template-backed fluid-only production block for "
+            f"{node.recipe.name}."
+        ),
+        entities=tuple(sorted(entities, key=lambda value: value.id)),
+        ports=tuple(
+            sorted(
+                (
+                    *power_ports,
+                    BlueprintPort(
+                        f"{block_id}:output",
+                        "item",
+                        "output",
+                        output_position,
+                        int(Direction.SOUTH),
+                        900,
+                        product,
+                    ),
+                ),
+                key=lambda value: value.id,
+            )
+        ),
+        capability_fingerprint=capability_fingerprint,
+    )
+    result.validate(catalog).require()
+    return tuple(instances), result, ()
+
+
+def _emit_internal_fluid_manifolds(
+    ir: BlueprintIR,
+    block_id: str,
+    ingredients: tuple[RecipeIngredient, ...],
+    input_rates: dict[str, float],
+    catalog: PrototypeCatalog,
+    capability_fingerprint: str,
+) -> tuple[BlueprintIR, tuple[dict[str, object], ...]]:
+    ports_by_fluid = {
+        ingredient.name: tuple(
+            sorted(
+                (
+                    port
+                    for port in ir.ports
+                    if port.material_kind == "fluid"
+                    and port.direction == "input"
+                    and port.material_name == ingredient.name
+                ),
+                key=lambda value: value.id,
+            )
+        )
+        for ingredient in ingredients
+    }
+    for fluid, ports in ports_by_fluid.items():
+        if not ports:
+            raise CompactLayoutError(
+                f"block {block_id} exposes no machine fluidbox for {fluid}"
+            )
+    bounds = ir.bounds
+    if bounds is None:
+        raise CompactLayoutError(
+            f"block {block_id} has no geometry for fluid manifolds"
+        )
+    occupied = _occupied_tiles(ir.entities)
+    belt_tiles = {
+        _tile(entity.position)
+        for entity in ir.entities
+        if entity.name in {"transport-belt", "underground-belt"}
+    }
+    ordered_fluids = tuple(
+        ingredient.name for ingredient in ingredients
+    )
+    side_candidates = (
+        int(Direction.WEST),
+        int(Direction.NORTH),
+        int(Direction.EAST),
+        int(Direction.SOUTH),
+    )
+    errors: list[str] = []
+    for side in side_candidates:
+        header_positions = _fluid_header_positions(
+            bounds,
+            len(ordered_fluids),
+            side,
+        )
+        requests: list[FluidRouteRequest] = []
+        external_ports: list[BlueprintPort] = []
+        for fluid_index, (fluid, header) in enumerate(
+            zip(ordered_fluids, header_positions),
+            1,
+        ):
+            outward = _direction_vector(side)
+            external_position = _offset(header, outward, 1)
+            external_ports.append(
+                BlueprintPort(
+                    f"{block_id}:fluid-input:{_safe_id(fluid)}",
+                    "fluid",
+                    "input",
+                    external_position,
+                    side,
+                    12000,
+                    fluid,
+                )
+            )
+            for machine_index, target in enumerate(
+                ports_by_fluid[fluid],
+                1,
+            ):
+                requests.append(
+                    FluidRouteRequest(
+                        (
+                            f"{block_id}:manifold:{_safe_id(fluid)}:"
+                            f"{machine_index:03d}"
+                        ),
+                        fluid,
+                        header,
+                        target.position,
+                        block_id=block_id,
+                        target_clearance=(
+                            _fluid_port_clearance(
+                                target.position,
+                                target.facing,
+                            )[0],
+                        ),
+                    )
+                )
+        terminals = {
+            _tile(request.source)
+            for request in requests
+        } | {
+            _tile(request.target)
+            for request in requests
+        } | {
+            _tile(position)
+            for request in requests
+            for position in request.target_clearance
+        }
+        external_port_tiles = {
+            _tile(port.position) for port in external_ports
+        }
+        try:
+            actions, action_ids_by_route = compile_fluid_pipe_routes(
+                requests,
+                blocked_tiles=(occupied | external_port_tiles) - terminals,
+                underground_crossing_tiles=belt_tiles,
+                action_id_prefix=f"{_safe_id(block_id)}-manifold",
+                idempotency_prefix=f"{block_id}:manifold",
+                fluid_priority=ordered_fluids,
+                compact_straight_runs=True,
+            )
+            route_ir, entity_ids_by_route = _pipe_actions_to_ir(
+                f"{block_id} internal fluid manifolds",
+                actions,
+                action_ids_by_route,
+                catalog,
+                capability_fingerprint,
+                role="internal-fluid-manifold",
+            )
+            result = BlueprintIR(
+                label=ir.label,
+                description=ir.description,
+                entities=tuple((*ir.entities, *route_ir.entities)),
+                tiles=ir.tiles,
+                wires=ir.wires,
+                ports=tuple(
+                    (
+                        *(
+                            port
+                            for port in ir.ports
+                            if port.material_kind != "fluid"
+                        ),
+                        *external_ports,
+                    )
+                ),
+                capability_fingerprint=capability_fingerprint,
+            )
+            result.validate(catalog).require()
+            result_occupied = _occupied_tiles(result.entities)
+            blocked_item_ports = [
+                port.id
+                for port in result.ports
+                if port.material_kind == "item"
+                and port.direction in {"input", "output"}
+                and _tile(
+                    _offset(
+                        port.position,
+                        _direction_vector(port.facing),
+                        1,
+                    )
+                )
+                in result_occupied
+            ]
+            if blocked_item_ports:
+                raise CompactLayoutError(
+                    "fluid manifold blocks item port egress: "
+                    + ", ".join(blocked_item_ports)
+                )
+            route_contracts = tuple(
+                {
+                    "id": request.id,
+                    "kind": "fluid",
+                    "material_name": request.fluid,
+                    "block_id": block_id,
+                    "rate_per_minute": float(
+                        input_rates[request.fluid]
+                        / max(1, len(ports_by_fluid[request.fluid]))
+                    ),
+                    "entity_ids": list(
+                        entity_ids_by_route.get(request.id, ())
+                    ),
+                    "tile_count": len(
+                        entity_ids_by_route.get(request.id, ())
+                    ),
+                }
+                for request in requests
+            )
+            return result, route_contracts
+        except (ValueError, CompactLayoutError) as exc:
+            errors.append(f"{side}: {exc}")
+    raise CompactLayoutError(
+        f"block {block_id} has no isolated internal fluid manifold: "
+        + "; ".join(errors)
+    )
+
+
+def _fluid_header_positions(
+    bounds: Any,
+    count: int,
+    side: int,
+) -> tuple[Position, ...]:
+    if side in {int(Direction.WEST), int(Direction.EAST)}:
+        x = (
+            math.floor(bounds.left) - 2
+            if side == int(Direction.WEST)
+            else math.ceil(bounds.right) + 1
+        )
+        start = math.floor(bounds.top) + 1
+        return tuple(
+            Position(x, start + index * 3)
+            for index in range(count)
+        )
+    y = (
+        math.floor(bounds.top) - 2
+        if side == int(Direction.NORTH)
+        else math.ceil(bounds.bottom) + 1
+    )
+    start = math.floor(bounds.left) + 1
+    return tuple(
+        Position(start + index * 3, y)
+        for index in range(count)
+    )
+
+
+def _fluid_port_clearance(
+    port: Position,
+    direction: int,
+) -> tuple[Position, ...]:
+    vector = _direction_vector(direction)
+    return (
+        _offset(port, vector, 1),
+        _offset(port, vector, 2),
+    )
+
+
+def _pipe_actions_to_ir(
+    label: str,
+    actions: Iterable[Any],
+    action_ids_by_route: dict[str, tuple[str, ...]],
+    catalog: PrototypeCatalog,
+    capability_fingerprint: str,
+    *,
+    role: str,
+    position_phase: Position = Position(0, 0),
+) -> tuple[BlueprintIR, dict[str, tuple[str, ...]]]:
+    action_values = tuple(actions)
+    entity_id_by_action = {
+        action.id: f"{_safe_id(label)}:pipe:{index:04d}"
+        for index, action in enumerate(action_values, 1)
+    }
+    entities: list[BlueprintEntity] = []
+    for route_index, action in enumerate(action_values, 1):
+        name = str(action.payload.get("entity", "pipe"))
+        prototype = catalog.entities.get(name)
+        width = max(1, int(getattr(prototype, "width", 1)))
+        height = max(1, int(getattr(prototype, "height", 1)))
+        action_position = Position.from_dict(
+            action.payload.get("position")
+        )
+        action_tile = _tile(action_position)
+        entity_position = Position(
+            action_tile[0] + position_phase.x,
+            action_tile[1] + position_phase.y,
+        )
+        entities.append(
+            BlueprintEntity(
+                entity_id_by_action[action.id],
+                name,
+                entity_position,
+                int(action.payload.get("direction", Direction.NORTH)),
+                entity_type=str(
+                    getattr(prototype, "type", "pipe") or "pipe"
+                ),
+                width=width,
+                height=height,
+                metadata={
+                    "item": str(action.payload.get("item", name)),
+                    "block_id": str(action.payload.get("block_id", "")),
+                    "flow_id": str(action.payload.get("flow_id", "")),
+                    "material_name": str(action.payload.get("fluid", "")),
+                    "material_kind": "fluid",
+                    "role": role,
+                    "route_index": route_index,
+                    "depends_on": [
+                        entity_id_by_action[dependency]
+                        for dependency in action.depends_on
+                        if dependency in entity_id_by_action
+                    ],
+                },
+            )
+        )
+    ids_by_route = {
+        route_id: tuple(
+            entity_id_by_action[action_id]
+            for action_id in action_ids
+            if action_id in entity_id_by_action
+        )
+        for route_id, action_ids in action_ids_by_route.items()
+    }
+    result = BlueprintIR(
+        label=label,
+        entities=tuple(entities),
+        capability_fingerprint=capability_fingerprint,
+    )
+    result.validate(catalog).require()
+    return result, ids_by_route
 
 
 def _decorate_solid_block(
@@ -1530,64 +2695,77 @@ def _decorate_solid_block(
                 f"block {block_id} has no output belt for managed storage"
             )
     if has_downstream and not direct_source:
-        egress_inserter_position = _offset(
-            buffer.position,
-            output_vector,
-            1,
-        )
-        egress_belt_position = _offset(
-            buffer.position,
-            output_vector,
-            2,
-        )
-        source_position = _offset(
-            buffer.position,
-            output_vector,
-            3,
-        )
-        egress_inserter = BlueprintEntity(
-            f"{block_id}:source:inserter",
-            logistics.inserter_name,
-            egress_inserter_position,
-            service_direction,
-            entity_type="inserter",
-            metadata={
-                "item": _entity_item(
-                    catalog,
-                    logistics.inserter_name,
-                ),
-                "filter_item": product,
-                "block_id": block_id,
-                "template_role": "source-egress-inserter",
-                "depends_on": [buffer.id],
-            },
-        )
-        egress_belt = BlueprintEntity(
-            f"{block_id}:source:belt",
-            "transport-belt",
-            egress_belt_position,
-            service_direction,
-            entity_type="transport-belt",
-            metadata={
-                "item": "transport-belt",
-                "material_item": product,
-                "block_id": block_id,
-                "template_role": "source-egress-belt",
-                "depends_on": [egress_inserter.id],
-            },
-        )
-        entities.extend((egress_inserter, egress_belt))
-        ports.append(
-            BlueprintPort(
-                f"{block_id}:source:{product}",
-                "item",
-                "output",
-                source_position,
-                service_direction,
-                900,
+        if len(buffers) > 1:
+            collector_entities, source_port = _emit_buffer_source_network(
+                ir,
+                catalog,
+                block_id,
                 product,
+                output,
+                tuple(buffers),
+                logistics,
             )
-        )
+            entities.extend(collector_entities)
+            ports.append(source_port)
+        else:
+            egress_inserter_position = _offset(
+                buffer.position,
+                output_vector,
+                1,
+            )
+            egress_belt_position = _offset(
+                buffer.position,
+                output_vector,
+                2,
+            )
+            source_position = _offset(
+                buffer.position,
+                output_vector,
+                3,
+            )
+            egress_inserter = BlueprintEntity(
+                f"{block_id}:source:inserter",
+                logistics.inserter_name,
+                egress_inserter_position,
+                (service_direction + 8) % 16,
+                entity_type="inserter",
+                metadata={
+                    "item": _entity_item(
+                        catalog,
+                        logistics.inserter_name,
+                    ),
+                    "filter_item": product,
+                    "block_id": block_id,
+                    "template_role": "source-egress-inserter",
+                    "depends_on": [buffer.id],
+                },
+            )
+            egress_belt = BlueprintEntity(
+                f"{block_id}:source:belt",
+                "transport-belt",
+                egress_belt_position,
+                service_direction,
+                entity_type="transport-belt",
+                metadata={
+                    "item": "transport-belt",
+                    "material_item": product,
+                    "block_id": block_id,
+                    "template_role": "source-egress-belt",
+                    "depends_on": [egress_inserter.id],
+                },
+            )
+            entities.extend((egress_inserter, egress_belt))
+            ports.append(
+                BlueprintPort(
+                    f"{block_id}:source:{product}",
+                    "item",
+                    "output",
+                    source_position,
+                    service_direction,
+                    900,
+                    product,
+                )
+            )
     for item in sorted(
         {
             value.material_name
@@ -1641,6 +2819,776 @@ def _decorate_solid_block(
     )
     result.validate(catalog).require()
     return result
+
+
+def _emit_buffer_source_network(
+    ir: BlueprintIR,
+    catalog: PrototypeCatalog,
+    block_id: str,
+    product: str,
+    output_port: BlueprintPort,
+    buffers: tuple[BlueprintEntity, ...],
+    logistics: _SolidLogistics,
+) -> tuple[tuple[BlueprintEntity, ...], BlueprintPort]:
+    try:
+        return _emit_row_buffer_source_network(
+            ir,
+            catalog,
+            block_id,
+            product,
+            output_port,
+            buffers,
+            logistics,
+        )
+    except CompactLayoutError as row_error:
+        try:
+            return _emit_routed_buffer_source_network(
+                ir,
+                catalog,
+                block_id,
+                product,
+                output_port,
+                buffers,
+                logistics,
+            )
+        except CompactLayoutError as route_error:
+            raise CompactLayoutError(
+                f"block {block_id} cannot collect all output buffers: "
+                f"{row_error}; {route_error}"
+            ) from route_error
+
+
+def _emit_row_buffer_source_network(
+    ir: BlueprintIR,
+    catalog: PrototypeCatalog,
+    block_id: str,
+    product: str,
+    output_port: BlueprintPort,
+    buffers: tuple[BlueprintEntity, ...],
+    logistics: _SolidLogistics,
+) -> tuple[tuple[BlueprintEntity, ...], BlueprintPort]:
+    """Collect every cell-local output chest onto one typed source port."""
+
+    output_inserters = tuple(
+        entity
+        for entity in ir.entities
+        if entity.metadata.get("template_role") == "output-inserter"
+    )
+    if not output_inserters:
+        raise CompactLayoutError(
+            f"block {block_id} has output buffers but no output inserters"
+        )
+
+    buffer_outward: dict[str, tuple[int, int]] = {}
+    for buffer in buffers:
+        inserter = min(
+            output_inserters,
+            key=lambda value: (
+                math.hypot(
+                    value.position.x - buffer.position.x,
+                    value.position.y - buffer.position.y,
+                ),
+                value.id,
+            ),
+        )
+        delta = (
+            int(round(buffer.position.x - inserter.position.x)),
+            int(round(buffer.position.y - inserter.position.y)),
+        )
+        if delta not in {(0, -1), (1, 0), (0, 1), (-1, 0)}:
+            raise CompactLayoutError(
+                f"block {block_id} output buffer {buffer.id} is not "
+                "adjacent to its machine-output inserter"
+            )
+        buffer_outward[buffer.id] = delta
+
+    grouped: dict[
+        tuple[int, float],
+        list[BlueprintEntity],
+    ] = defaultdict(list)
+    for buffer in buffers:
+        outward = buffer_outward[buffer.id]
+        cross = (
+            buffer.position.x * -outward[1]
+            + buffer.position.y * outward[0]
+        )
+        grouped[(_vector_direction(outward), round(cross, 6))].append(
+            buffer
+        )
+
+    primary_buffer = min(
+        buffers,
+        key=lambda value: (
+            math.hypot(
+                value.position.x - output_port.position.x,
+                value.position.y - output_port.position.y,
+            ),
+            value.id,
+        ),
+    )
+    primary_outward = buffer_outward[primary_buffer.id]
+    primary_cross = (
+        primary_buffer.position.x * -primary_outward[1]
+        + primary_buffer.position.y * primary_outward[0]
+    )
+    primary_key = (
+        _vector_direction(primary_outward),
+        round(primary_cross, 6),
+    )
+
+    occupied = _occupied_tiles(ir.entities)
+    occupied.update(_incompatible_belt_exit_tiles(ir.entities, product))
+    row_networks: list[
+        tuple[
+            tuple[int, float],
+            tuple[BlueprintEntity, ...],
+            tuple[BlueprintEntity, ...],
+            BlueprintPort,
+        ]
+    ] = []
+    terminal_extension = max(1, len(grouped))
+    for row_index, (key, row_buffers) in enumerate(
+        sorted(grouped.items()),
+        1,
+    ):
+        outward = _direction_vector(key[0])
+        ordered_buffers = tuple(
+            sorted(
+                row_buffers,
+                key=lambda value: (
+                    value.position.x * outward[0]
+                    + value.position.y * outward[1],
+                    value.id,
+                ),
+            )
+        )
+        projections = tuple(
+            value.position.x * outward[0]
+            + value.position.y * outward[1]
+            for value in ordered_buffers
+        )
+        span = int(round(max(projections) - min(projections)))
+        if abs(span - (max(projections) - min(projections))) > 1e-6:
+            raise CompactLayoutError(
+                f"block {block_id} output buffers do not share a tile grid"
+            )
+        preferred_side = (outward[1], -outward[0])
+        selected: tuple[
+            tuple[BlueprintEntity, ...],
+            tuple[BlueprintEntity, ...],
+            BlueprintPort,
+        ] | None = None
+        for side in (
+            preferred_side,
+            (-preferred_side[0], -preferred_side[1]),
+        ):
+            route_id = f"{block_id}:source:row:{row_index:02d}"
+            first_lane_position = _offset(
+                ordered_buffers[0].position,
+                side,
+                2,
+            )
+            lane_positions = tuple(
+                _offset(first_lane_position, outward, index)
+                for index in range(span + terminal_extension + 1)
+            )
+            source_position = _offset(
+                lane_positions[-1],
+                outward,
+                1,
+            )
+            inserter_positions = tuple(
+                _offset(buffer.position, side, 1)
+                for buffer in ordered_buffers
+            )
+            candidate_tiles = {
+                _tile(position)
+                for position in (*inserter_positions, *lane_positions)
+            }
+            if (
+                candidate_tiles & occupied
+                or _tile(source_position) in occupied
+                or _tile(source_position) in candidate_tiles
+            ):
+                continue
+
+            is_primary = key == primary_key
+            egresses: list[BlueprintEntity] = []
+            egress_by_lane_tile: dict[tuple[int, int], str] = {}
+            for buffer_index, (buffer, position) in enumerate(
+                zip(ordered_buffers, inserter_positions),
+                1,
+            ):
+                egress = BlueprintEntity(
+                    (
+                        f"{block_id}:source:row:{row_index:02d}:"
+                        f"inserter:{buffer_index:03d}"
+                    ),
+                    logistics.inserter_name,
+                    position,
+                    _vector_direction((-side[0], -side[1])),
+                    entity_type="inserter",
+                    metadata={
+                        "item": _entity_item(
+                            catalog,
+                            logistics.inserter_name,
+                        ),
+                        "filter_item": product,
+                        "block_id": block_id,
+                        "template_role": "source-egress-inserter",
+                        "source_network_primary": is_primary,
+                        "depends_on": [buffer.id],
+                    },
+                )
+                egresses.append(egress)
+                egress_by_lane_tile[_tile(_offset(buffer.position, side, 2))] = (
+                    egress.id
+                )
+
+            belts: list[BlueprintEntity] = []
+            for route_index, position in enumerate(lane_positions):
+                dependencies: list[str] = []
+                if route_index:
+                    dependencies.append(belts[-1].id)
+                egress_id = egress_by_lane_tile.get(_tile(position))
+                if egress_id:
+                    dependencies.append(egress_id)
+                belts.append(
+                    BlueprintEntity(
+                        (
+                            f"{block_id}:source:row:{row_index:02d}:"
+                            f"belt:{route_index:04d}"
+                        ),
+                        "transport-belt",
+                        position,
+                        key[0],
+                        entity_type="transport-belt",
+                        metadata={
+                            "item": "transport-belt",
+                            "material_item": product,
+                            "block_id": block_id,
+                            "flow_id": route_id,
+                            "template_role": "source-egress-belt",
+                            "source_network_route": True,
+                            "source_network_primary": is_primary,
+                            "source_route_index": route_index,
+                            "depends_on": dependencies,
+                        },
+                    )
+                )
+            port = BlueprintPort(
+                (
+                    f"{block_id}:source:{product}"
+                    if is_primary
+                    else f"{route_id}:merge-source"
+                ),
+                "item",
+                "output",
+                source_position,
+                key[0],
+                900,
+                product,
+            )
+            selected = (tuple(egresses), tuple(belts), port)
+            break
+        if selected is None:
+            raise CompactLayoutError(
+                f"block {block_id} output row {row_index} has no clear "
+                "collector corridor"
+            )
+        egresses, belts, port = selected
+        row_networks.append((key, egresses, belts, port))
+        occupied.update(_occupied_tiles((*egresses, *belts)))
+
+    primary = next(
+        value for value in row_networks if value[0] == primary_key
+    )
+    primary_belts = primary[2]
+    primary_port = primary[3]
+    generated: list[BlueprintEntity] = [
+        entity
+        for _key, egresses, belts, _port in row_networks
+        for entity in (*egresses, *belts)
+    ]
+    tunnel_occupancy: set[tuple[int, int, int]] = set()
+    endpoint_occupancy: set[tuple[int, int, int]] = set()
+    _register_underground_occupancy(
+        ir.entities,
+        tunnel_occupancy,
+        endpoint_occupancy,
+    )
+    reserved_ports = {
+        _tile(port.position) for _key, _egresses, _belts, port in row_networks
+    }
+    primary_route = BlueprintIR(
+        label=f"{block_id} primary output collector",
+        entities=primary_belts,
+        capability_fingerprint=ir.capability_fingerprint,
+    )
+    secondary_rows = tuple(
+        value for value in row_networks if value[0] != primary_key
+    )
+    for merge_index, (_key, _egresses, belts, source) in enumerate(
+        secondary_rows,
+        1,
+    ):
+        route_id = f"{block_id}:source:row-merge:{merge_index:02d}"
+        branch, _merge_entity_id = _route_endpoint_merge(
+            route_id,
+            source,
+            primary_route,
+            (occupied | reserved_ports) - {_tile(source.position)},
+            _underground_belts_available(catalog),
+            tunnel_occupancy,
+            endpoint_occupancy,
+            ir.capability_fingerprint,
+        )
+        annotated: list[BlueprintEntity] = []
+        previous_id = belts[-1].id
+        for entity in sorted(
+            branch.entities,
+            key=lambda value: (
+                int(value.metadata.get("route_index", 0)),
+                value.id,
+            ),
+        ):
+            annotated_entity = replace(
+                entity,
+                metadata={
+                    **entity.metadata,
+                    "material_item": product,
+                    "block_id": block_id,
+                    "source_network_route": True,
+                    "source_network_primary": False,
+                    "depends_on": [previous_id],
+                },
+            )
+            annotated.append(annotated_entity)
+            previous_id = annotated_entity.id
+        branch_entities = tuple(annotated)
+        generated.extend(branch_entities)
+        _register_underground_occupancy(
+            branch_entities,
+            tunnel_occupancy,
+            endpoint_occupancy,
+        )
+        occupied.update(_occupied_tiles(branch_entities))
+        reserved_ports.discard(_tile(source.position))
+
+    combined = BlueprintIR(
+        label=f"{block_id} output collector",
+        entities=(*ir.entities, *generated),
+        capability_fingerprint=ir.capability_fingerprint,
+    )
+    combined.validate(catalog).require()
+    return tuple(generated), primary_port
+
+
+def _emit_routed_buffer_source_network(
+    ir: BlueprintIR,
+    catalog: PrototypeCatalog,
+    block_id: str,
+    product: str,
+    output_port: BlueprintPort,
+    buffers: tuple[BlueprintEntity, ...],
+    logistics: _SolidLogistics,
+) -> tuple[tuple[BlueprintEntity, ...], BlueprintPort]:
+    output_inserters = tuple(
+        entity
+        for entity in ir.entities
+        if entity.metadata.get("template_role") == "output-inserter"
+    )
+    if not output_inserters:
+        raise CompactLayoutError(
+            f"block {block_id} has output buffers but no output inserters"
+        )
+    outward_by_buffer: dict[str, tuple[int, int]] = {}
+    for buffer in buffers:
+        inserter = min(
+            output_inserters,
+            key=lambda value: (
+                math.hypot(
+                    value.position.x - buffer.position.x,
+                    value.position.y - buffer.position.y,
+                ),
+                value.id,
+            ),
+        )
+        outward = (
+            int(round(buffer.position.x - inserter.position.x)),
+            int(round(buffer.position.y - inserter.position.y)),
+        )
+        if outward not in {(0, -1), (1, 0), (0, 1), (-1, 0)}:
+            raise CompactLayoutError(
+                f"block {block_id} output buffer {buffer.id} has no "
+                "cardinal machine-output inserter"
+            )
+        outward_by_buffer[buffer.id] = outward
+
+    primary_buffer = min(
+        buffers,
+        key=lambda value: (
+            math.hypot(
+                value.position.x - output_port.position.x,
+                value.position.y - output_port.position.y,
+            ),
+            value.id,
+        ),
+    )
+    occupied = _occupied_tiles(ir.entities)
+    occupied.update(_incompatible_belt_exit_tiles(ir.entities, product))
+    primary_outward = outward_by_buffer[primary_buffer.id]
+    output_outward = _direction_vector(output_port.facing)
+    primary_directions = tuple(
+        dict.fromkeys(
+            (
+                output_outward,
+                primary_outward,
+                (primary_outward[1], -primary_outward[0]),
+                (-primary_outward[1], primary_outward[0]),
+                (-primary_outward[0], -primary_outward[1]),
+            )
+        )
+    )
+    trunk_length = max(2, math.ceil((len(buffers) - 1) / 2) + 1)
+    primary_geometry: tuple[
+        BlueprintEntity,
+        tuple[BlueprintEntity, ...],
+        BlueprintPort,
+    ] | None = None
+    for outward in primary_directions:
+        inserter_position = _offset(primary_buffer.position, outward, 1)
+        belt_positions = tuple(
+            _offset(primary_buffer.position, outward, distance)
+            for distance in range(2, 2 + trunk_length)
+        )
+        source_position = _offset(
+            primary_buffer.position,
+            outward,
+            2 + trunk_length,
+        )
+        candidate_tiles = {
+            _tile(position)
+            for position in (inserter_position, *belt_positions)
+        }
+        if (
+            candidate_tiles & occupied
+            or _tile(source_position) in occupied
+            or _tile(source_position) in candidate_tiles
+        ):
+            continue
+        direction = _vector_direction(outward)
+        egress = BlueprintEntity(
+            f"{block_id}:source:inserter",
+            logistics.inserter_name,
+            inserter_position,
+            (direction + 8) % 16,
+            entity_type="inserter",
+            metadata={
+                "item": _entity_item(catalog, logistics.inserter_name),
+                "filter_item": product,
+                "block_id": block_id,
+                "template_role": "source-egress-inserter",
+                "source_network_primary": True,
+                "depends_on": [primary_buffer.id],
+            },
+        )
+        trunk: list[BlueprintEntity] = []
+        for route_index, position in enumerate(belt_positions):
+            trunk.append(
+                BlueprintEntity(
+                    (
+                        f"{block_id}:source:belt"
+                        if route_index == 0
+                        else f"{block_id}:source:trunk:{route_index:03d}"
+                    ),
+                    "transport-belt",
+                    position,
+                    direction,
+                    entity_type="transport-belt",
+                    metadata={
+                        "item": "transport-belt",
+                        "material_item": product,
+                        "block_id": block_id,
+                        "flow_id": f"{block_id}:source:trunk",
+                        "template_role": "source-egress-belt",
+                        "source_network_route": True,
+                        "source_network_primary": True,
+                        "source_route_index": route_index,
+                        "depends_on": [
+                            egress.id if route_index == 0 else trunk[-1].id
+                        ],
+                    },
+                )
+            )
+        primary_geometry = (
+            egress,
+            tuple(trunk),
+            BlueprintPort(
+                f"{block_id}:source:{product}",
+                "item",
+                "output",
+                source_position,
+                direction,
+                900,
+                product,
+            ),
+        )
+        break
+    if primary_geometry is None:
+        raise CompactLayoutError(
+            f"block {block_id} primary output buffer has no clear egress"
+        )
+
+    primary_egress, primary_belts, primary_port = primary_geometry
+    generated: list[BlueprintEntity] = [
+        primary_egress,
+        *primary_belts,
+    ]
+    occupied.update(_occupied_tiles(generated))
+    primary_route = BlueprintIR(
+        label=f"{block_id} output trunk",
+        entities=primary_belts,
+        capability_fingerprint=ir.capability_fingerprint,
+    )
+    tunnel_occupancy: set[tuple[int, int, int]] = set()
+    endpoint_occupancy: set[tuple[int, int, int]] = set()
+    _register_underground_occupancy(
+        ir.entities,
+        tunnel_occupancy,
+        endpoint_occupancy,
+    )
+    errors: list[str] = []
+    secondary_buffers = tuple(
+        sorted(
+            (value for value in buffers if value.id != primary_buffer.id),
+            key=lambda value: value.id,
+        )
+    )
+    primary_side_tiles = tuple(
+        (
+            _tile(belt.position)[0] + side[0],
+            _tile(belt.position)[1] + side[1],
+        )
+        for belt in primary_belts
+        for side in (
+            (
+                -_direction_vector(belt.direction)[1],
+                _direction_vector(belt.direction)[0],
+            ),
+            (
+                _direction_vector(belt.direction)[1],
+                -_direction_vector(belt.direction)[0],
+            ),
+        )
+    )
+    for buffer_index, buffer in enumerate(secondary_buffers, 1):
+        local_outward = outward_by_buffer[buffer.id]
+        drop_directions = tuple(
+            dict.fromkeys(
+                (
+                    (local_outward[1], -local_outward[0]),
+                    (-local_outward[1], local_outward[0]),
+                    local_outward,
+                    (-local_outward[0], -local_outward[1]),
+                )
+            )
+        )
+        selected: tuple[BlueprintEntity, BlueprintEntity, tuple[BlueprintEntity, ...]] | None = None
+        for drop in drop_directions:
+            inserter_position = _offset(buffer.position, drop, 1)
+            belt_position = _offset(buffer.position, drop, 2)
+            if {
+                _tile(inserter_position),
+                _tile(belt_position),
+            } & occupied:
+                continue
+            forward_directions = sorted(
+                ((0, -1), (1, 0), (0, 1), (-1, 0)),
+                key=lambda value: (
+                    min(
+                        abs(_tile(_offset(belt_position, value, 1))[0] - target[0])
+                        + abs(_tile(_offset(belt_position, value, 1))[1] - target[1])
+                        for target in primary_side_tiles
+                    ),
+                    _vector_direction(value),
+                ),
+            )
+            for forward in forward_directions:
+                source_position = _offset(belt_position, forward, 1)
+                source_tile = _tile(source_position)
+                if (
+                    source_tile in occupied
+                    or source_tile == _tile(inserter_position)
+                    or source_tile == _tile(primary_port.position)
+                ):
+                    continue
+                egress = BlueprintEntity(
+                    (
+                        f"{block_id}:source:collector:{buffer_index:03d}:"
+                        "inserter"
+                    ),
+                    logistics.inserter_name,
+                    inserter_position,
+                    _vector_direction((-drop[0], -drop[1])),
+                    entity_type="inserter",
+                    metadata={
+                        "item": _entity_item(
+                            catalog,
+                            logistics.inserter_name,
+                        ),
+                        "filter_item": product,
+                        "block_id": block_id,
+                        "template_role": "source-egress-inserter",
+                        "source_network_primary": False,
+                        "depends_on": [buffer.id],
+                    },
+                )
+                stub = BlueprintEntity(
+                    (
+                        f"{block_id}:source:collector:{buffer_index:03d}:"
+                        "belt"
+                    ),
+                    "transport-belt",
+                    belt_position,
+                    _vector_direction(forward),
+                    entity_type="transport-belt",
+                    metadata={
+                        "item": "transport-belt",
+                        "material_item": product,
+                        "block_id": block_id,
+                        "flow_id": (
+                            f"{block_id}:source:collector:"
+                            f"{buffer_index:03d}:stub"
+                        ),
+                        "template_role": "source-egress-belt",
+                        "source_network_route": True,
+                        "source_network_primary": False,
+                        "source_route_index": 0,
+                        "depends_on": [egress.id],
+                    },
+                )
+                source = BlueprintPort(
+                    (
+                        f"{block_id}:source:collector:{buffer_index:03d}:"
+                        "merge-source"
+                    ),
+                    "item",
+                    "output",
+                    source_position,
+                    stub.direction,
+                    900,
+                    product,
+                )
+                try:
+                    branch, _merge_entity_id = _route_endpoint_merge(
+                        (
+                            f"{block_id}:source:collector:"
+                            f"{buffer_index:03d}:route"
+                        ),
+                        source,
+                        primary_route,
+                        (
+                            occupied
+                            | {
+                                _tile(inserter_position),
+                                _tile(belt_position),
+                                _tile(primary_port.position),
+                            }
+                        )
+                        - {source_tile},
+                        _underground_belts_available(catalog),
+                        tunnel_occupancy,
+                        endpoint_occupancy,
+                        ir.capability_fingerprint,
+                    )
+                except CompactLayoutError as exc:
+                    errors.append(str(exc))
+                    continue
+                annotated: list[BlueprintEntity] = []
+                previous_id = stub.id
+                for entity in sorted(
+                    branch.entities,
+                    key=lambda value: (
+                        int(value.metadata.get("route_index", 0)),
+                        value.id,
+                    ),
+                ):
+                    annotated_entity = replace(
+                        entity,
+                        metadata={
+                            **entity.metadata,
+                            "material_item": product,
+                            "block_id": block_id,
+                            "source_network_route": True,
+                            "source_network_primary": False,
+                            "depends_on": [previous_id],
+                        },
+                    )
+                    annotated.append(annotated_entity)
+                    previous_id = annotated_entity.id
+                selected = (egress, stub, tuple(annotated))
+                break
+            if selected is not None:
+                break
+        if selected is None:
+            raise CompactLayoutError(
+                f"block {block_id} output buffer {buffer.id} cannot reach "
+                "the shared source trunk: "
+                + "; ".join(errors[-3:])
+            )
+        egress, stub, branch_entities = selected
+        generated.extend((egress, stub, *branch_entities))
+        _register_underground_occupancy(
+            branch_entities,
+            tunnel_occupancy,
+            endpoint_occupancy,
+        )
+        occupied.update(
+            _occupied_tiles((egress, stub, *branch_entities))
+        )
+
+    combined = BlueprintIR(
+        label=f"{block_id} routed output collector",
+        entities=(*ir.entities, *generated),
+        capability_fingerprint=ir.capability_fingerprint,
+    )
+    combined.validate(catalog).require()
+    return tuple(generated), primary_port
+
+
+def _source_collector_route_contracts(
+    ir: BlueprintIR,
+) -> tuple[dict[str, Any], ...]:
+    routes: dict[str, list[BlueprintEntity]] = defaultdict(list)
+    for entity in ir.entities:
+        route_id = str(entity.metadata.get("flow_id", ""))
+        if route_id and entity.metadata.get("source_network_route") is True:
+            routes[route_id].append(entity)
+    return tuple(
+        {
+            "id": route_id,
+            "kind": "internal-output",
+            "material_name": str(
+                values[0].metadata.get(
+                    "material_item",
+                    values[0].metadata.get("material_name", ""),
+                )
+            ),
+            "entity_ids": [
+                value.id
+                for value in sorted(
+                    values,
+                    key=lambda entity: (
+                        int(entity.metadata.get("route_index", 0)),
+                        entity.id,
+                    ),
+                )
+            ],
+            "tile_count": len(values),
+        }
+        for route_id, values in sorted(routes.items())
+    )
 
 
 def _bind_full_port_ids(ir: BlueprintIR) -> BlueprintIR:
@@ -2131,6 +4079,8 @@ def _route_endpoint_merge(
     primary_route: BlueprintIR,
     blocked: set[tuple[int, int]],
     allow_underground: bool,
+    tunnel_occupancy: set[tuple[int, int, int]],
+    endpoint_occupancy: set[tuple[int, int, int]],
     capability_fingerprint: str,
 ) -> tuple[BlueprintIR, str]:
     candidates: list[tuple[BlueprintEntity, tuple[int, int]]] = []
@@ -2174,6 +4124,8 @@ def _route_endpoint_merge(
                 item_name="transport-belt",
                 blocked_tiles=blocked,
                 allow_underground=allow_underground,
+                tunnel_occupancy=tunnel_occupancy,
+                endpoint_occupancy=endpoint_occupancy,
                 capability_fingerprint=capability_fingerprint,
                 ),
                 main.id,
@@ -2184,6 +4136,67 @@ def _route_endpoint_merge(
         f"could not merge endpoint route {route_id}: "
         + "; ".join(errors[-3:])
     )
+
+
+def _register_underground_occupancy(
+    entities: Iterable[BlueprintEntity],
+    tunnel_occupancy: set[tuple[int, int, int]],
+    endpoint_occupancy: set[tuple[int, int, int]],
+) -> None:
+    routes: dict[str, list[BlueprintEntity]] = defaultdict(list)
+    for entity in entities:
+        route_id = str(entity.metadata.get("flow_id", ""))
+        if entity.name == "underground-belt" and route_id:
+            routes[route_id].append(entity)
+    for route_id, values in sorted(routes.items()):
+        ordered = sorted(
+            values,
+            key=lambda value: (
+                int(value.metadata.get("route_index", 0)),
+                value.id,
+            ),
+        )
+        for entrance, exit_entity in zip(ordered, ordered[1:]):
+            if (
+                entrance.belt_to_ground_type != "input"
+                or exit_entity.belt_to_ground_type != "output"
+            ):
+                continue
+            entrance_tile = _tile(entrance.position)
+            exit_tile = _tile(exit_entity.position)
+            if (
+                entrance_tile[0] != exit_tile[0]
+                and entrance_tile[1] != exit_tile[1]
+            ):
+                raise CompactLayoutError(
+                    f"underground route {route_id} has diagonal endpoints"
+                )
+            axis = 0 if entrance_tile[1] == exit_tile[1] else 1
+            minimum = min(entrance_tile[axis], exit_tile[axis])
+            maximum = max(entrance_tile[axis], exit_tile[axis])
+            fixed = entrance_tile[1 - axis]
+            occupied = {
+                (
+                    value if axis == 0 else fixed,
+                    fixed if axis == 0 else value,
+                    axis,
+                )
+                for value in range(minimum, maximum + 1)
+            }
+            conflict = occupied & tunnel_occupancy
+            if conflict:
+                tile = min(conflict)
+                raise CompactLayoutError(
+                    f"underground route {route_id} overlaps another "
+                    f"same-axis tunnel at {tile[0]},{tile[1]}"
+                )
+            tunnel_occupancy.update(occupied)
+            endpoint_occupancy.update(
+                {
+                    (*entrance_tile, axis),
+                    (*exit_tile, axis),
+                }
+            )
 
 
 def _ensure_power_coverage(
@@ -2356,7 +4369,11 @@ def _connect_power(
     existing_power: tuple[tuple[Position, str], ...],
     blocked: set[tuple[int, int]],
     capability_fingerprint: str,
-) -> tuple[BlueprintIR, tuple[dict[str, Any], ...]]:
+) -> tuple[
+    BlueprintIR,
+    tuple[dict[str, Any], ...],
+    dict[str, dict[str, Any]],
+]:
     poles = [
         value
         for ir in values
@@ -2392,8 +4409,9 @@ def _connect_power(
     )
     entities: list[BlueprintEntity] = []
     route_contracts: list[dict[str, Any]] = []
-    connected: list[tuple[Position, str]] = [
-        (source_position, source_name)
+    target_parents: dict[str, dict[str, Any]] = {}
+    connected: list[tuple[Position, str, str]] = [
+        (source_position, source_name, "")
     ]
     remaining = list(sorted(poles, key=lambda value: value.id))
     occupied = set(blocked)
@@ -2416,7 +4434,7 @@ def _connect_power(
                 value[1][0].x,
             ),
         )
-        parent_position, parent_name = parent
+        parent_position, parent_name, parent_entity_id = parent
         distance = math.hypot(
             parent_position.x - target.position.x,
             parent_position.y - target.position.y,
@@ -2464,15 +4482,27 @@ def _connect_power(
                             parent_position.to_dict()
                         ),
                         "power_parent_entity": parent_name,
+                        "power_parent_entity_id": parent_entity_id,
+                        "depends_on": (
+                            [parent_entity_id]
+                            if parent_entity_id
+                            else []
+                        ),
                     },
                 )
                 entities.append(pole)
                 route_ids.append(pole.id)
                 occupied.update(_occupied_tiles((pole,)))
-                connected.append((position, pole_name))
+                connected.append((position, pole_name, pole.id))
                 parent_position = position
                 parent_name = pole_name
-        connected.append((target.position, target.name))
+                parent_entity_id = pole.id
+        target_parents[target.id] = {
+            "power_parent_position": parent_position.to_dict(),
+            "power_parent_entity": parent_name,
+            "power_parent_entity_id": parent_entity_id,
+        }
+        connected.append((target.position, target.name, target.id))
         remaining.remove(target)
         route_contracts.append(
             {
@@ -2492,7 +4522,24 @@ def _connect_power(
     return (
         result,
         tuple(route_contracts),
+        target_parents,
     )
+
+
+def _bind_power_parent(
+    entity: BlueprintEntity,
+    parent: dict[str, Any] | None,
+) -> BlueprintEntity:
+    if not parent:
+        return entity
+    metadata = dict(entity.metadata)
+    metadata.update(parent)
+    parent_entity_id = str(parent.get("power_parent_entity_id", ""))
+    dependencies = list(metadata.get("depends_on", []))
+    if parent_entity_id and parent_entity_id not in dependencies:
+        dependencies.append(parent_entity_id)
+    metadata["depends_on"] = dependencies
+    return replace(entity, metadata=metadata)
 
 
 def _production_block(
@@ -2508,10 +4555,22 @@ def _production_block(
         port
         for port in value.ir.ports
         if port.direction == "input"
-        and port.material_kind == "item"
-        and port.material_name in value.prepared.input_order
+        and (
+            (
+                port.material_kind == "item"
+                and port.material_name in value.prepared.input_order
+            )
+            or (
+                port.material_kind == "fluid"
+                and port.material_name
+                in value.prepared.fluid_input_order
+            )
+        )
     ]
-    input_by_item = {port.material_name: port for port in inputs}
+    input_by_material = {
+        (port.material_kind, port.material_name): port
+        for port in inputs
+    }
     return ProductionBlock(
         value.prepared.id,
         value.prepared.node.recipe.name,
@@ -2526,13 +4585,24 @@ def _production_block(
         {value.prepared.product: value.prepared.output_rate},
         tuple(
             {
-                "id": input_by_item[item].id,
+                "id": input_by_material[material_kind, item].id,
                 "item": item,
                 "rate_per_minute": value.prepared.input_rates[item],
-                "kind": f"template-input-{index}",
+                "kind": (
+                    f"template-input-{index}"
+                    if material_kind == "item"
+                    else f"template-fluid-input-{index}"
+                ),
+                "material_kind": material_kind,
             }
-            for index, item in enumerate(
-                value.prepared.input_order,
+            for index, (material_kind, item) in enumerate(
+                (
+                    *(('item', item) for item in value.prepared.input_order),
+                    *(
+                        ('fluid', fluid)
+                        for fluid in value.prepared.fluid_input_order
+                    ),
+                ),
                 1,
             )
         ),
@@ -2671,6 +4741,25 @@ def _packing_tiles(ir: BlueprintIR) -> set[tuple[int, int]]:
     return occupied
 
 
+def _prototype_footprint_tiles(
+    catalog: PrototypeCatalog,
+    entity_name: str,
+    position: Position,
+) -> set[tuple[int, int]]:
+    prototype = catalog.entities.get(entity_name)
+    if prototype is None:
+        prototype = catalog.machines.get(entity_name)
+    width = max(1, int(getattr(prototype, "width", 1)))
+    height = max(1, int(getattr(prototype, "height", 1)))
+    left = math.floor(position.x - width / 2)
+    top = math.floor(position.y - height / 2)
+    return {
+        (left + x, top + y)
+        for x in range(width)
+        for y in range(height)
+    }
+
+
 def _fluid_port_service_tiles(
     ports: Iterable[BlueprintPort],
 ) -> set[tuple[int, int]]:
@@ -2735,7 +4824,12 @@ def _record_belt_exits(
     default_material: str = "",
 ) -> None:
     for entity in entities:
-        if entity.name != "transport-belt":
+        if entity.name not in {"transport-belt", "underground-belt"}:
+            continue
+        if (
+            entity.name == "underground-belt"
+            and entity.belt_to_ground_type == "input"
+        ):
             continue
         vector = _direction_vector(entity.direction)
         tile = _tile(entity.position)
@@ -2754,17 +4848,53 @@ def _record_belt_exits(
         ].add(material)
 
 
+def _incompatible_belt_exit_tiles(
+    entities: Iterable[BlueprintEntity],
+    material: str,
+) -> set[tuple[int, int]]:
+    result: set[tuple[int, int]] = set()
+    for entity in entities:
+        if entity.name not in {"transport-belt", "underground-belt"}:
+            continue
+        if (
+            entity.name == "underground-belt"
+            and entity.belt_to_ground_type == "input"
+        ):
+            continue
+        carried = str(
+            entity.metadata.get(
+                "material_item",
+                entity.metadata.get("material_name", ""),
+            )
+        )
+        if not carried or carried == material:
+            continue
+        tile = _tile(entity.position)
+        vector = _direction_vector(entity.direction)
+        result.add((tile[0] + vector[0], tile[1] + vector[1]))
+    return result
+
+
 def _input_port(ir: BlueprintIR, item: str) -> BlueprintPort:
+    return _material_input_port(ir, "item", item)
+
+
+def _material_input_port(
+    ir: BlueprintIR,
+    material_kind: str,
+    material_name: str,
+) -> BlueprintPort:
     candidates = [
         value
         for value in ir.ports
-        if value.material_kind == "item"
+        if value.material_kind == material_kind
         and value.direction == "input"
-        and value.material_name == item
+        and value.material_name == material_name
     ]
     if not candidates:
         raise CompactLayoutError(
-            f"{ir.label} has no input port for {item}"
+            f"{ir.label} has no {material_kind} input port for "
+            f"{material_name}"
         )
     return min(candidates, key=lambda value: value.id)
 
@@ -2906,6 +5036,36 @@ def _source_prefix_ids(
     item: str,
     source_port: BlueprintPort,
 ) -> tuple[str, ...]:
+    network_belts = sorted(
+        (
+            value
+            for value in ir.entities
+            if value.metadata.get("template_role")
+            == "source-egress-belt"
+            and value.metadata.get("source_network_primary") is True
+            and value.metadata.get("material_item") == item
+        ),
+        key=lambda value: (
+            int(value.metadata.get("source_route_index", 0)),
+            value.id,
+        ),
+    )
+    if network_belts:
+        network_inserters = sorted(
+            (
+                value
+                for value in ir.entities
+                if value.metadata.get("template_role")
+                == "source-egress-inserter"
+                and value.metadata.get("source_network_primary") is True
+                and value.metadata.get("filter_item") == item
+            ),
+            key=lambda value: value.id,
+        )
+        return (
+            *(value.id for value in network_inserters),
+            *(value.id for value in network_belts),
+        )
     outward = _direction_vector(source_port.facing)
     expected = (
         _tile(source_port.position)[0] - outward[0],
@@ -3079,3 +5239,4 @@ def _safe_id(value: str) -> str:
         character if character.isalnum() or character == "-" else "-"
         for character in value
     ).strip("-")
+    compile_fluid_pipe_routes,

@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from typing import Callable, Protocol
 
 from .copilot_models import GoalSpec
+from .compact_production import COMPACT_MIXED_PLANNER_VERSION
 from .factory_skills import create_factory_task
 from .generic_production import GenericProductionCompiler
 from .models import BridgeEvent, WorldSnapshot
@@ -208,7 +209,11 @@ class TaskEngine:
             catalog = PrototypeCatalog.from_dict(self.catalog_provider(goal.force))
         active_planner = self.planner or ProceduralPlanner()
         if (
-            previous.planner_version == GenericProductionCompiler.id
+            previous.planner_version
+            in {
+                GenericProductionCompiler.id,
+                COMPACT_MIXED_PLANNER_VERSION,
+            }
             or (
                 catalog is not None
                 and _catalog_requires_generic_production(

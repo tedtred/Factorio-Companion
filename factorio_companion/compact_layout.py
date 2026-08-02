@@ -82,6 +82,8 @@ class PackFlow:
     rate_per_minute: float
     source_port_id: str = ""
     target_port_id: str = ""
+    material_kind: str = "item"
+    material_name: str = ""
 
 
 @dataclass(frozen=True)

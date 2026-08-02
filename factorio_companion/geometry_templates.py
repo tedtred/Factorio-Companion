@@ -18,6 +18,8 @@ from .blueprint_ir import (
     SparseSpatialIndex,
 )
 from .copilot_models import (
+    FluidAllocation,
+    FluidEndpoint,
     GeometryTemplateInstance,
     GeometryTemplateSpec,
     GoalSpec,
@@ -41,6 +43,7 @@ from .procedural_planner import (
 
 TEMPLATE_MANIFEST_SCHEMA = 1
 BLUEPRINT_MODULAR_PLANNER_VERSION = "blueprint-modular-v1"
+POWER_CONSTRUCTION_ACCESS_RADIUS = 12.0
 DEFAULT_TEMPLATE_MANIFEST = (
     Path(__file__).resolve().parent
     / "data"
@@ -498,6 +501,9 @@ class BlueprintActionCompiler:
         package_count: int = 2,
         input_endpoints: tuple[InputEndpoint, ...] = (),
         input_allocations: tuple[InputAllocation, ...] = (),
+        fluid_endpoints: tuple[FluidEndpoint, ...] = (),
+        fluid_allocations: tuple[FluidAllocation, ...] = (),
+        planner_version: str = BLUEPRINT_MODULAR_PLANNER_VERSION,
         expected_metrics: dict[str, float] | None = None,
     ) -> PlanRevision:
         ir.validate(catalog).require()
@@ -511,6 +517,12 @@ class BlueprintActionCompiler:
             entity.id: f"layout-build-{index:05d}"
             for index, entity in enumerate(ordered_entities, 1)
         }
+        power_access_dependencies = _power_access_dependencies(
+            ordered_entities
+        )
+        underground_pair_dependencies = (
+            _underground_pair_dependencies(ordered_entities)
+        )
         for entity in ordered_entities:
             action_id = action_id_by_entity[entity.id]
             item = str(
@@ -557,9 +569,30 @@ class BlueprintActionCompiler:
                 payload["material_item"] = entity.metadata[
                     "material_name"
                 ]
+            if (
+                entity.name in {"pipe", "pipe-to-ground"}
+                and entity.metadata.get("material_kind") == "fluid"
+                and entity.metadata.get("material_name")
+            ):
+                payload["material_kind"] = "fluid"
+                payload["fluid"] = entity.metadata["material_name"]
             dependency_entities = tuple(
-                str(value)
-                for value in entity.metadata.get("depends_on", [])
+                dict.fromkeys(
+                    (
+                        *(
+                            str(value)
+                            for value in entity.metadata.get(
+                                "depends_on",
+                                [],
+                            )
+                        ),
+                        *power_access_dependencies.get(entity.id, ()),
+                        *underground_pair_dependencies.get(
+                            entity.id,
+                            (),
+                        ),
+                    )
+                )
             )
             missing_dependencies = tuple(
                 value
@@ -575,6 +608,18 @@ class BlueprintActionCompiler:
                 action_id_by_entity[value]
                 for value in dependency_entities
             )
+            power_parent_entity_id = str(
+                entity.metadata.get("power_parent_entity_id", "")
+            )
+            if power_parent_entity_id:
+                if power_parent_entity_id not in action_id_by_entity:
+                    raise GeometryTemplateError(
+                        f"blueprint entity {entity.id} has unknown power "
+                        f"parent {power_parent_entity_id}"
+                    )
+                payload["power_parent_action_id"] = (
+                    action_id_by_entity[power_parent_entity_id]
+                )
             actions.append(
                 PlanAction(
                     action_id,
@@ -633,7 +678,7 @@ class BlueprintActionCompiler:
             risk=risk or RiskAssessment(),
             anchor=anchor,
             expected_metrics=dict(expected_metrics or {}),
-            planner_version=BLUEPRINT_MODULAR_PLANNER_VERSION,
+            planner_version=planner_version,
             input_endpoints=input_endpoints,
             work_packages=tuple(packages),
             verification=verification,
@@ -641,8 +686,75 @@ class BlueprintActionCompiler:
             production_blocks=production_blocks,
             material_flows=material_flows,
             input_allocations=input_allocations,
+            fluid_endpoints=fluid_endpoints,
+            fluid_allocations=fluid_allocations,
             layout_contract=layout_contract,
         )
+
+
+def _power_access_dependencies(
+    entities: Iterable[BlueprintEntity],
+) -> dict[str, tuple[str, ...]]:
+    values = tuple(entities)
+    poles = tuple(
+        entity
+        for entity in values
+        if (
+            "electric-pole" in entity.entity_type
+            or entity.name.endswith("-electric-pole")
+            or entity.name == "substation"
+        )
+    )
+    pole_ids = {pole.id for pole in poles}
+    return {
+        entity.id: tuple(
+            pole.id
+            for pole in sorted(
+                poles,
+                key=lambda value: (
+                    math.hypot(
+                        entity.position.x - value.position.x,
+                        entity.position.y - value.position.y,
+                    ),
+                    value.id,
+                ),
+            )
+            if math.hypot(
+                entity.position.x - pole.position.x,
+                entity.position.y - pole.position.y,
+            )
+            <= POWER_CONSTRUCTION_ACCESS_RADIUS
+        )
+        for entity in values
+        if entity.id not in pole_ids
+    }
+
+
+def _underground_pair_dependencies(
+    entities: Iterable[BlueprintEntity],
+) -> dict[str, tuple[str, ...]]:
+    routes: dict[str, list[BlueprintEntity]] = {}
+    for entity in entities:
+        route_id = str(entity.metadata.get("flow_id", ""))
+        if entity.name != "underground-belt" or not route_id:
+            continue
+        routes.setdefault(route_id, []).append(entity)
+    dependencies: dict[str, tuple[str, ...]] = {}
+    for route in routes.values():
+        ordered = sorted(
+            route,
+            key=lambda value: (
+                int(value.metadata.get("route_index", 0)),
+                value.id,
+            ),
+        )
+        for entrance, exit_entity in zip(ordered, ordered[1:]):
+            if (
+                entrance.belt_to_ground_type == "input"
+                and exit_entity.belt_to_ground_type == "output"
+            ):
+                dependencies[exit_entity.id] = (entrance.id,)
+    return dependencies
 
 
 def make_layout_contract(
@@ -657,6 +769,7 @@ def make_layout_contract(
     routes: Iterable[dict[str, Any]] = (),
     production_core_bounds: dict[str, float] | None = None,
     catalog: PrototypeCatalog | None = None,
+    compiler_version: str = BLUEPRINT_MODULAR_PLANNER_VERSION,
 ) -> LayoutContract:
     bounds = ir.bounds
     site_context_hash = hashlib.sha256(
@@ -667,7 +780,7 @@ def make_layout_contract(
         ).encode("utf-8")
     ).hexdigest()
     return LayoutContract(
-        compiler_version=BLUEPRINT_MODULAR_PLANNER_VERSION,
+        compiler_version=compiler_version,
         template_manifest_hash=registry.manifest_hash,
         blueprint_ir_fingerprint=ir.fingerprint,
         capability_fingerprint=capability_fingerprint,

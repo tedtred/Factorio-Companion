@@ -1,5 +1,8 @@
 import unittest
+from copy import deepcopy
 from dataclasses import replace
+import math
+from time import monotonic
 
 from factorio_companion.copilot_models import (
     CapabilitySnapshot,
@@ -9,6 +12,7 @@ from factorio_companion.copilot_models import (
     PlanSketch,
 )
 from factorio_companion.generic_production import (
+    CompactMixedProductionCompiler,
     GenericProductionGraph,
     GenericProductionCompiler,
     validate_generic_topology,
@@ -21,7 +25,6 @@ from factorio_companion.models import (
     WorldSnapshot,
 )
 from factorio_companion.procedural_planner import (
-    MachineSpec,
     ProductionNode,
     ProceduralPlanner,
     PrototypeCatalog,
@@ -183,10 +186,16 @@ class GenericProductionTests(unittest.TestCase):
         )
         self.assertEqual(graph.fluid_requirements, {"lubricant": 90})
 
+        started = monotonic()
         first = compiler.compile(goal, self.snapshot())
+        compile_seconds = monotonic() - started
         second = compiler.compile(goal, self.snapshot())
         self.assertEqual(first.to_dict(), second.to_dict())
-        self.assertEqual(first.planner_version, "generic-production-v1")
+        self.assertEqual(first.planner_version, "blueprint-mixed-v1")
+        self.assertEqual(
+            first.layout_contract.compiler_version,
+            "blueprint-mixed-v1",
+        )
         self.assertEqual(first.revision_schema, 5)
         self.assertEqual(
             [endpoint.id for endpoint in first.fluid_endpoints],
@@ -209,6 +218,536 @@ class GenericProductionTests(unittest.TestCase):
             )
         )
         self.assertEqual(len(first.work_packages), 2)
+        self.assertLess(compile_seconds, 10)
+        core = first.layout_contract.production_core_bounds
+        self.assertLessEqual(core["right"] - core["left"], 64)
+        self.assertLessEqual(core["bottom"] - core["top"], 64)
+        self.assertTrue(
+            any(
+                assignment.get("material_kind") == "fluid"
+                for block in first.production_blocks
+                for assignment in block.port_assignments
+            )
+        )
+        self.assertTrue(
+            any(
+                action.payload.get("entity") == "pipe-to-ground"
+                for action in first.actions
+            )
+        )
+        self.assertTrue(
+            all(
+                action.payload.get("fluid") == "lubricant"
+                for action in first.actions
+                if action.payload.get("entity")
+                in {"pipe", "pipe-to-ground"}
+            )
+        )
+        self.assertIn(
+            "fluid_routes",
+            first.verification.contracts,
+        )
+        final_target = next(
+            target
+            for target in first.verification.targets
+            if target.role == "final"
+        )
+        self.assertEqual(final_target.minimum_rate_per_minute, 5.4)
+
+        pipe_index = next(
+            index
+            for index, action in enumerate(first.actions)
+            if action.payload.get("entity") == "pipe-to-ground"
+        )
+        changed_actions = list(first.actions)
+        changed = changed_actions[pipe_index]
+        changed_actions[pipe_index] = replace(
+            changed,
+            payload={
+                **changed.payload,
+                "direction": (int(changed.payload["direction"]) + 4) % 16,
+            },
+        )
+        self.assertNotEqual(
+            first.revision_hash,
+            replace(first, actions=tuple(changed_actions)).revision_hash,
+        )
+
+    def test_serial_and_four_process_mixed_compilation_match(self):
+        catalog = PrototypeCatalog.from_dict(CATALOG)
+        compiler = GenericProductionCompiler(
+            catalog,
+            ProceduralPlanner(catalog),
+        )
+        goal = GoalSpec(
+            "mixed-process-determinism",
+            "Make electric engines",
+            "Electric engines",
+            1,
+            "player",
+            "nauvis",
+            target_item="electric-engine-unit",
+            target_rate=6,
+            constraints={"require_input_endpoints": True},
+        )
+        snapshot = self.snapshot()
+        item_endpoints = tuple(
+            InputEndpoint.from_dict(value)
+            for value in snapshot.input_endpoints
+        )
+        fluid_endpoints = tuple(
+            FluidEndpoint.from_dict(value)
+            for value in snapshot.fluid_endpoints
+        )
+        graph = compiler.graph(
+            "electric-engine-unit",
+            6,
+            "nauvis",
+            item_terminals={value.item for value in item_endpoints},
+            fluid_terminals={value.fluid for value in fluid_endpoints},
+        )
+        item_allocations = ProceduralPlanner._allocate_inputs(
+            item_endpoints,
+            graph.item_requirements,
+        )
+        fluid_allocations = compiler._allocate_fluids(
+            fluid_endpoints,
+            graph.fluid_requirements,
+        )
+        mixed = CompactMixedProductionCompiler(catalog)
+
+        serial = mixed.compile(
+            goal,
+            snapshot,
+            graph,
+            item_endpoints,
+            item_allocations,
+            fluid_endpoints,
+            fluid_allocations,
+            revision=1,
+            planner_workers=1,
+        )
+        parallel = mixed.compile(
+            goal,
+            snapshot,
+            graph,
+            item_endpoints,
+            item_allocations,
+            fluid_endpoints,
+            fluid_allocations,
+            revision=1,
+            planner_workers=4,
+        )
+
+        self.assertEqual(serial.to_dict(), parallel.to_dict())
+
+    def test_external_fluid_routes_preserve_registered_tile_phase(self):
+        catalog = PrototypeCatalog.from_dict(CATALOG)
+        snapshot = self.snapshot()
+
+        def shifted(position):
+            if position is None:
+                return None
+            return Position(position.x + 0.5, position.y + 0.5)
+
+        item_endpoints = []
+        for raw in snapshot.input_endpoints:
+            endpoint = InputEndpoint.from_dict(raw)
+            item_endpoints.append(
+                replace(
+                    endpoint,
+                    position=shifted(endpoint.position),
+                    source_position=shifted(endpoint.source_position),
+                    egress_inserter_position=shifted(
+                        endpoint.egress_inserter_position
+                    ),
+                    egress_belt_position=shifted(
+                        endpoint.egress_belt_position
+                    ),
+                ).to_dict()
+            )
+        fluid_endpoints = []
+        for raw in snapshot.fluid_endpoints:
+            endpoint = FluidEndpoint.from_dict(raw)
+            fluid_endpoints.append(
+                replace(
+                    endpoint,
+                    position=shifted(endpoint.position),
+                    connection_position=shifted(
+                        endpoint.connection_position
+                    ),
+                ).to_dict()
+            )
+        snapshot = replace(
+            snapshot,
+            input_endpoints=item_endpoints,
+            fluid_endpoints=fluid_endpoints,
+        )
+        plan = GenericProductionCompiler(
+            catalog,
+            ProceduralPlanner(catalog),
+        ).compile(
+            GoalSpec(
+                "half-tile-fluid",
+                "Make electric engines",
+                "Half-tile electric engines",
+                1,
+                "player",
+                "nauvis",
+                target_item="electric-engine-unit",
+                target_rate=6,
+                constraints={"require_input_endpoints": True},
+            ),
+            snapshot,
+        )
+        external = [
+            action
+            for action in plan.actions
+            if action.payload.get("role") == "external-fluid-routing"
+        ]
+
+        self.assertTrue(external)
+        self.assertEqual(
+            {
+                (
+                    round(
+                        action.payload["position"]["x"]
+                        - math.floor(action.payload["position"]["x"]),
+                        6,
+                    ),
+                    round(
+                        action.payload["position"]["y"]
+                        - math.floor(action.payload["position"]["y"]),
+                        6,
+                    ),
+                )
+                for action in external
+            },
+            {(0.5, 0.5)},
+        )
+        source = FluidEndpoint.from_dict(fluid_endpoints[0])
+        self.assertIn(
+            source.connection_position.to_dict(),
+            [action.payload["position"] for action in external],
+        )
+
+    def test_two_fluid_manifolds_are_isolated(self):
+        catalog, snapshot, goal = self._two_fluid_fixture(
+            fluid_only=False
+        )
+        plan = GenericProductionCompiler(
+            catalog,
+            ProceduralPlanner(catalog),
+        ).compile(goal, snapshot)
+        fluid_flows = [
+            flow
+            for flow in plan.material_flows
+            if flow.material_kind == "fluid"
+        ]
+
+        self.assertEqual(
+            {flow.item for flow in fluid_flows},
+            {"lubricant", "water"},
+        )
+        self.assertTrue(
+            set(fluid_flows[0].action_ids).isdisjoint(
+                fluid_flows[1].action_ids
+            )
+        )
+        block = plan.production_blocks[0]
+        self.assertEqual(
+            len(
+                [
+                    value
+                    for value in block.port_assignments
+                    if value.get("material_kind") == "fluid"
+                ]
+            ),
+            2,
+        )
+
+    def test_fluid_only_cell_uses_curated_template(self):
+        catalog, snapshot, goal = self._two_fluid_fixture(
+            fluid_only=True
+        )
+        plan = GenericProductionCompiler(
+            catalog,
+            ProceduralPlanner(catalog),
+        ).compile(goal, snapshot)
+
+        self.assertIn(
+            "fluid-2-input-v1",
+            {value.template_id for value in plan.layout_contract.instances},
+        )
+        self.assertEqual(plan.input_endpoints, ())
+        self.assertEqual(
+            {flow.item for flow in plan.material_flows},
+            {"lubricant", "water"},
+        )
+
+    def test_same_fluid_endpoint_fan_in_is_recorded(self):
+        catalog = PrototypeCatalog.from_dict(CATALOG)
+        snapshot = self.snapshot()
+        endpoints = (
+            FluidEndpoint(
+                "lubricant-west",
+                "lubricant",
+                45,
+                30,
+                Position(-40, 20),
+                Direction.EAST,
+                "player",
+                "nauvis",
+                1,
+                connection_position=Position(-38, 20),
+                connection_direction=Direction.EAST,
+            ),
+            FluidEndpoint(
+                "lubricant-east",
+                "lubricant",
+                45,
+                31,
+                Position(-40, 28),
+                Direction.EAST,
+                "player",
+                "nauvis",
+                1,
+                connection_position=Position(-38, 28),
+                connection_direction=Direction.EAST,
+            ),
+        )
+        snapshot = replace(
+            snapshot,
+            fluid_endpoints=[value.to_dict() for value in endpoints],
+        )
+        goal = GoalSpec(
+            "fluid-fan-in",
+            "Make electric engines",
+            "Electric engines",
+            1,
+            "player",
+            "nauvis",
+            target_item="electric-engine-unit",
+            target_rate=6,
+            constraints={
+                "require_input_endpoints": True,
+                "planner_workers": 1,
+            },
+        )
+        plan = GenericProductionCompiler(
+            catalog,
+            ProceduralPlanner(catalog),
+        ).compile(goal, snapshot)
+        fluid_flows = [
+            flow
+            for flow in plan.material_flows
+            if flow.material_kind == "fluid"
+        ]
+
+        self.assertEqual(
+            {flow.source_fluid_endpoint_id for flow in fluid_flows},
+            {"lubricant-east", "lubricant-west"},
+        )
+        self.assertEqual(
+            {flow.target_block_id for flow in fluid_flows},
+            {"block-00-electric-engine-unit"},
+        )
+
+    def test_temperature_mechanics_are_rejected(self):
+        catalog_payload = deepcopy(CATALOG)
+        catalog_payload["recipes"][0]["ingredients"][2][
+            "minimum_temperature"
+        ] = 100
+        catalog = PrototypeCatalog.from_dict(catalog_payload)
+
+        with self.assertRaisesRegex(ValueError, "temperature mechanics"):
+            GenericProductionCompiler(
+                catalog,
+                ProceduralPlanner(catalog),
+            ).graph(
+                "electric-engine-unit",
+                6,
+                "nauvis",
+                item_terminals={"engine-unit", "electronic-circuit"},
+                fluid_terminals={"lubricant"},
+            )
+
+    def test_more_than_two_fluid_inputs_are_rejected(self):
+        recipe = replace(
+            PrototypeCatalog.from_dict(CATALOG).recipes[
+                "electric-engine-unit"
+            ],
+            ingredients=(
+                RecipeIngredient("water", 1, "fluid", fluidbox_index=1),
+                RecipeIngredient("lubricant", 1, "fluid", fluidbox_index=2),
+                RecipeIngredient("sulfuric-acid", 1, "fluid", fluidbox_index=3),
+            ),
+        )
+
+        with self.assertRaisesRegex(ValueError, "at most two"):
+            GenericProductionCompiler._require_generic_recipe(
+                recipe,
+                "electric-engine-unit",
+            )
+
+    def test_catalyst_graph_can_be_quoted_but_not_compiled(self):
+        catalog_payload = deepcopy(CATALOG)
+        catalog_payload["recipes"][0]["ingredients"][0][
+            "catalyst_amount"
+        ] = 1
+        catalog = PrototypeCatalog.from_dict(catalog_payload)
+        compiler = GenericProductionCompiler(
+            catalog,
+            ProceduralPlanner(catalog),
+        )
+        graph = compiler.graph(
+            "electric-engine-unit",
+            6,
+            "nauvis",
+            item_terminals={"engine-unit", "electronic-circuit"},
+            fluid_terminals={"lubricant"},
+        )
+        self.assertEqual(graph.fluid_requirements, {"lubricant": 90})
+
+        with self.assertRaisesRegex(ValueError, "catalyst mechanics"):
+            compiler.compile(
+                GoalSpec(
+                    "catalyst-mixed",
+                    "Make electric engines",
+                    "Electric engines",
+                    1,
+                    "player",
+                    "nauvis",
+                    target_item="electric-engine-unit",
+                    target_rate=6,
+                    constraints={"require_input_endpoints": True},
+                ),
+                self.snapshot(),
+            )
+
+    def _two_fluid_fixture(self, *, fluid_only: bool):
+        catalog_payload = deepcopy(CATALOG)
+        catalog_payload["machines"][0]["fluidboxes"][0][
+            "pipe_connections"
+        ][0]["positions"] = [
+            {"x": -1, "y": -2},
+            {"x": 2, "y": -1},
+            {"x": 1, "y": 2},
+            {"x": -2, "y": 1},
+        ]
+        catalog_payload["machines"][0]["fluidboxes"].append(
+            {
+                "index": 2,
+                "production_type": "input",
+                "pipe_connections": [
+                    {
+                        "positions": [
+                            {"x": 1, "y": -2},
+                            {"x": 2, "y": 1},
+                            {"x": -1, "y": 2},
+                            {"x": -2, "y": -1},
+                        ],
+                        "direction": 0,
+                    }
+                ],
+            }
+        )
+        ingredients = [] if fluid_only else [
+            {"name": "iron-plate", "amount": 1, "type": "item"}
+        ]
+        ingredients.extend(
+            (
+                {
+                    "name": "water",
+                    "amount": 10,
+                    "type": "fluid",
+                    "fluidbox_index": 1,
+                },
+                {
+                    "name": "lubricant",
+                    "amount": 5,
+                    "type": "fluid",
+                    "fluidbox_index": 2,
+                },
+            )
+        )
+        catalog_payload["recipes"] = [
+            {
+                "name": "widget",
+                "energy": 1,
+                "categories": ["crafting-with-fluid"],
+                "ingredients": ingredients,
+                "products": [
+                    {"name": "widget", "amount": 1, "type": "item"}
+                ],
+            }
+        ]
+        catalog = PrototypeCatalog.from_dict(catalog_payload)
+        item_endpoints = []
+        if not fluid_only:
+            item_endpoints.append(
+                InputEndpoint(
+                    "iron-source",
+                    "iron-plate",
+                    120,
+                    20,
+                    Position(-40, -8),
+                    Direction.EAST,
+                    "player",
+                    "nauvis",
+                    1,
+                ).to_dict()
+            )
+        fluid_endpoints = (
+            FluidEndpoint(
+                "water-source",
+                "water",
+                100,
+                21,
+                Position(-40, 20),
+                Direction.EAST,
+                "player",
+                "nauvis",
+                1,
+                connection_position=Position(-38, 20),
+                connection_direction=Direction.EAST,
+            ),
+            FluidEndpoint(
+                "lubricant-source",
+                "lubricant",
+                100,
+                22,
+                Position(-40, 26),
+                Direction.EAST,
+                "player",
+                "nauvis",
+                1,
+                connection_position=Position(-38, 26),
+                connection_direction=Direction.EAST,
+            ),
+        )
+        snapshot = replace(
+            self.snapshot(),
+            input_endpoints=item_endpoints,
+            fluid_endpoints=[
+                value.to_dict() for value in fluid_endpoints
+            ],
+        )
+        goal = GoalSpec(
+            "two-fluid-widget",
+            "Make widgets",
+            "Widgets",
+            1,
+            "player",
+            "nauvis",
+            target_item="widget",
+            target_rate=1,
+            constraints={
+                "require_input_endpoints": not fluid_only,
+                "planner_workers": 1,
+            },
+        )
+        return catalog, snapshot, goal
 
     def test_capability_adapter_uses_fluid_aware_source_requirements(self):
         catalog = PrototypeCatalog.from_dict(CATALOG)

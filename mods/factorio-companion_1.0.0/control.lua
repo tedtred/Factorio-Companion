@@ -8264,15 +8264,15 @@ local function worker_supply_origin(task, surface, items, worker)
         candidate,
         worker
       )
-    -- Workers stop beside a chest or midpoint. Keep two tiles of margin so
-    -- every chest counted here remains reachable from the standing position.
+    -- Workers can finish this movement short of the exact midpoint. Reserve
+    -- that arrival tolerance so every counted chest remains in actual reach.
     local available = {}
     if is_stable then
       available = total_supply_items(
         task.force,
         surface.name,
         candidate,
-        WORKER_REACH_DISTANCE - 2
+        WORKER_REACH_DISTANCE - WORKER_SUPPLY_ARRIVAL_DISTANCE - 0.5
       )
     end
     local sufficient = true
@@ -11540,6 +11540,112 @@ local function connected_entity_at(surface, force, inserter, position)
   return nil
 end
 
+mission_api.direction_between_tiles = function(left, right)
+  if right.x > left.x then
+    return defines.direction.east
+  elseif right.x < left.x then
+    return defines.direction.west
+  elseif right.y > left.y then
+    return defines.direction.south
+  end
+  return defines.direction.north
+end
+
+mission_api.planned_pipe_nodes_connected = function(left, right)
+  local delta_x = right.position.x - left.position.x
+  local delta_y = right.position.y - left.position.y
+  local distance_tiles = math.abs(delta_x) + math.abs(delta_y)
+  if distance_tiles == 1 then
+    local toward_right = mission_api.direction_between_tiles(
+      left.position,
+      right.position
+    )
+    local toward_left = mission_api.direction_between_tiles(
+      right.position,
+      left.position
+    )
+    local left_open = left.entity ~= "pipe-to-ground" or
+      left.direction == toward_right
+    local right_open = right.entity ~= "pipe-to-ground" or
+      right.direction == toward_left
+    return left_open and right_open
+  end
+  if distance_tiles < 2 or distance_tiles > 10 or
+    left.entity ~= "pipe-to-ground" or
+    right.entity ~= "pipe-to-ground" or
+    (delta_x ~= 0 and delta_y ~= 0) then
+    return false
+  end
+  local left_direction = mission_api.direction_between_tiles(
+    right.position,
+    left.position
+  )
+  local right_direction = mission_api.direction_between_tiles(
+    left.position,
+    right.position
+  )
+  return left.direction == left_direction and
+    right.direction == right_direction
+end
+
+mission_api.validate_planned_fluid_flow = function(flow, actions)
+  local expected_fluid = tostring(flow.item or "")
+  local nodes = {}
+  local node_by_action = {}
+  for _, action_id in ipairs(flow.action_ids or {}) do
+    local key = tostring(action_id)
+    local action = actions[key]
+    local payload = action and plan_action_payload(action) or {}
+    if payload.entity == "pipe" or
+      payload.entity == "pipe-to-ground" then
+      local position = table_to_position(payload.position)
+      if position == nil or tostring(payload.fluid or "") ~= expected_fluid then
+        return false,
+          "fluid flow " .. tostring(flow.id) ..
+          " has an invalid pipe action " .. key,
+          {}
+      end
+      if node_by_action[key] == nil then
+        local node = {
+          action_id = key,
+          entity = tostring(payload.entity),
+          direction = tonumber(payload.direction) or defines.direction.north,
+          position = position,
+          fluid = expected_fluid
+        }
+        node_by_action[key] = node
+        table.insert(nodes, node)
+      end
+    end
+  end
+  if #nodes == 0 then
+    return false,
+      "material flow " .. tostring(flow.id) .. " has no pipe actions",
+      {}
+  end
+  local connected = {[nodes[1].action_id] = true}
+  local pending = {nodes[1]}
+  while #pending > 0 do
+    local current = table.remove(pending)
+    for _, candidate in ipairs(nodes) do
+      if connected[candidate.action_id] == nil and
+        mission_api.planned_pipe_nodes_connected(current, candidate) then
+        connected[candidate.action_id] = true
+        table.insert(pending, candidate)
+      end
+    end
+  end
+  for _, node in ipairs(nodes) do
+    if connected[node.action_id] == nil then
+      return false,
+        "fluid flow " .. tostring(flow.id) ..
+        " has disconnected pipe action " .. node.action_id,
+        nodes
+    end
+  end
+  return true, nil, nodes
+end
+
 local function verify_structure(plan, surface, force)
   local missing = {}
   local unpowered = {}
@@ -11568,14 +11674,22 @@ local function verify_structure(plan, surface, force)
             entity,
             payload.direction
           ) then
-          table.insert(missing, tostring(payload.entity) .. " has the wrong direction")
+          table.insert(
+            missing,
+            tostring(action.id) .. " " .. tostring(payload.entity) ..
+              "@" .. tostring(position.x) .. "," .. tostring(position.y) ..
+              " has direction " .. tostring(entity.direction) ..
+              " instead of " .. tostring(payload.direction)
+          )
         end
         if payload.entity == "underground-belt" and
           payload.belt_to_ground_type ~= nil and
           entity.belt_to_ground_type ~= payload.belt_to_ground_type then
           table.insert(
             missing,
-            tostring(payload.entity) .. " has underground endpoint type " ..
+            tostring(action.id) .. " " .. tostring(payload.entity) ..
+              "@" .. tostring(position.x) .. "," .. tostring(position.y) ..
+              " has underground endpoint type " ..
               tostring(entity.belt_to_ground_type) .. " instead of " ..
               tostring(payload.belt_to_ground_type)
           )
@@ -11745,21 +11859,23 @@ local function verify_structure(plan, surface, force)
   end
   if tonumber(plan.revision_schema or 1) >= 2 then
     local actions = planned_action_map(plan)
+    local fluid_pipe_by_position = {}
     for _, flow in ipairs(plan.material_flows or {}) do
       if tostring(flow.material_kind or "item") == "fluid" then
-        local has_pipe = false
-        for _, action_id in ipairs(flow.action_ids or {}) do
-          local action = actions[tostring(action_id)]
-          local payload = action and plan_action_payload(action) or {}
-          if payload.entity == "pipe" or
-            payload.entity == "pipe-to-ground" then
-            has_pipe = true
-            break
-          end
+        local valid, flow_error, nodes =
+          mission_api.validate_planned_fluid_flow(flow, actions)
+        if not valid then
+          return false, flow_error, false
         end
-        if not has_pipe then
-          return false, "material flow " .. tostring(flow.id) ..
-            " has no pipe actions", false
+        for _, node in ipairs(nodes) do
+          local key = tostring(math.floor(node.position.x)) .. ":" ..
+            tostring(math.floor(node.position.y))
+          local existing = fluid_pipe_by_position[key]
+          if existing ~= nil and existing.fluid ~= node.fluid then
+            return false, "approved fluid routes mix " ..
+              existing.fluid .. " with " .. node.fluid, false
+          end
+          fluid_pipe_by_position[key] = node
         end
       else
       local belt_steps = {}
@@ -11827,6 +11943,24 @@ local function verify_structure(plan, surface, force)
           end
         end
       end
+      end
+    end
+    for key, pipe in pairs(fluid_pipe_by_position) do
+      local separator = string.find(key, ":", 1, true)
+      local x = tonumber(string.sub(key, 1, separator - 1))
+      local y = tonumber(string.sub(key, separator + 1))
+      for _, offset in ipairs({
+        {x = 1, y = 0},
+        {x = 0, y = 1}
+      }) do
+        local other = fluid_pipe_by_position[
+          tostring(x + offset.x) .. ":" .. tostring(y + offset.y)
+        ]
+        if other ~= nil and other.fluid ~= pipe.fluid and
+          mission_api.planned_pipe_nodes_connected(pipe, other) then
+          return false, "approved " .. pipe.fluid .. " and " ..
+            other.fluid .. " pipe networks touch", false
+        end
       end
     end
   end

@@ -6,16 +6,24 @@ from dataclasses import dataclass, replace
 from typing import Any, Iterable
 
 from .capability_coverage import generic_recipe_supported
+from .compact_production import (
+    COMPACT_MIXED_PLANNER_VERSION,
+    CompactSolidProductionCompiler,
+)
 from .copilot_models import (
     CapabilitySnapshot,
     FluidAllocation,
     FluidEndpoint,
     GoalSpec,
+    InputAllocation,
+    InputEndpoint,
     MaterialFlow,
     PlanAction,
     PlanRevision,
     PlanSketch,
+    RiskAssessment,
     ValidationIssue,
+    VerificationTarget,
 )
 from .foreman_tools import reject_geometry_payload
 from .models import Direction, Position, WorldSnapshot
@@ -27,6 +35,7 @@ from .procedural_planner import (
     compile_fluid_pipe_routes,
     fluid_connection_points,
     _make_work_packages,
+    _select_anchor,
     _site_blocker_tiles,
     _tile,
 )
@@ -37,6 +46,84 @@ class GenericProductionGraph:
     nodes: tuple[ProductionNode, ...]
     item_requirements: dict[str, float]
     fluid_requirements: dict[str, float]
+
+
+class CompactMixedProductionCompiler:
+    """Compile mixed registered-source graphs through one complete IR."""
+
+    id = COMPACT_MIXED_PLANNER_VERSION
+
+    def __init__(self, catalog: PrototypeCatalog):
+        self.catalog = catalog
+        self.compiler = CompactSolidProductionCompiler()
+
+    def compile(
+        self,
+        goal: GoalSpec,
+        snapshot: WorldSnapshot,
+        graph: GenericProductionGraph,
+        item_endpoints: tuple[InputEndpoint, ...],
+        item_allocations: tuple[InputAllocation, ...],
+        fluid_endpoints: tuple[FluidEndpoint, ...],
+        fluid_allocations: tuple[FluidAllocation, ...],
+        *,
+        revision: int,
+        planner_workers: int | None = None,
+    ) -> PlanRevision:
+        targets: list[VerificationTarget] = []
+        for node in graph.nodes:
+            product = next(
+                (
+                    value
+                    for value in node.recipe.products
+                    if value.type == "item"
+                ),
+                None,
+            )
+            if product is None:
+                raise ValueError(
+                    f"{node.recipe.name} has no primary item output"
+                )
+            rate = node.crafts_per_minute * product.amount
+            is_final = product.name == goal.target_item
+            targets.append(
+                VerificationTarget(
+                    product.name,
+                    rate,
+                    rate * (0.9 if is_final else 0.8),
+                    "final" if is_final else "intermediate",
+                )
+            )
+        targets.sort(
+            key=lambda value: (
+                value.role != "intermediate",
+                value.item,
+            )
+        )
+        return self.compiler.compile(
+            goal,
+            snapshot,
+            self.catalog,
+            list(graph.nodes),
+            item_endpoints,
+            tuple(item_allocations),
+            _select_anchor(goal, snapshot),
+            revision,
+            verification_targets=tuple(targets),
+            risk=RiskAssessment(),
+            fluid_endpoints=fluid_endpoints,
+            fluid_allocations=fluid_allocations,
+            compiler_version=self.id,
+            planner_workers=(
+                planner_workers
+                if planner_workers is not None
+                else (
+                    int(goal.constraints["planner_workers"])
+                    if goal.constraints.get("planner_workers") is not None
+                    else None
+                )
+            ),
+        )
 
 
 def validate_generic_topology(
@@ -309,29 +396,39 @@ class GenericProductionCompiler:
             raise ValueError(
                 "generic production requires a target and positive rate"
             )
-        item_endpoints = tuple(
+        item_endpoint_values = tuple(
             sorted(
                 (
-                    value
+                    endpoint
                     for value in snapshot.input_endpoints
-                    if str(value.get("force", "player")) == goal.force
-                    and str(value.get("surface", "nauvis")) == goal.surface
+                    for endpoint in (
+                        value
+                        if isinstance(value, InputEndpoint)
+                        else InputEndpoint.from_dict(value),
+                    )
+                    if endpoint.force == goal.force
+                    and endpoint.surface == goal.surface
                 ),
                 key=lambda value: (
-                    str(value.get("item", "")),
-                    float((value.get("position") or {}).get("y", 0)),
-                    float((value.get("position") or {}).get("x", 0)),
-                    str(value.get("id", "")),
+                    value.item,
+                    value.position.y,
+                    value.position.x,
+                    value.id,
                 ),
             )
         )
         fluid_endpoints = tuple(
             sorted(
                 (
-                    FluidEndpoint.from_dict(value)
+                    endpoint
                     for value in snapshot.fluid_endpoints
-                    if str(value.get("force", "player")) == goal.force
-                    and str(value.get("surface", "nauvis")) == goal.surface
+                    for endpoint in (
+                        value
+                        if isinstance(value, FluidEndpoint)
+                        else FluidEndpoint.from_dict(value),
+                    )
+                    if endpoint.force == goal.force
+                    and endpoint.surface == goal.surface
                 ),
                 key=lambda value: (
                     value.fluid,
@@ -346,7 +443,7 @@ class GenericProductionCompiler:
             target_rate,
             goal.surface,
             item_terminals={
-                str(value.get("item", "")) for value in item_endpoints
+                value.item for value in item_endpoint_values
             },
             fluid_terminals={
                 endpoint.fluid for endpoint in fluid_endpoints
@@ -356,6 +453,22 @@ class GenericProductionCompiler:
             fluid_endpoints,
             graph.fluid_requirements,
         )
+        if graph.fluid_requirements:
+            self._require_mixed_graph_compilable(graph)
+            item_allocations = self.procedural_planner._allocate_inputs(
+                item_endpoint_values,
+                graph.item_requirements,
+            )
+            return CompactMixedProductionCompiler(self.catalog).compile(
+                goal,
+                snapshot,
+                graph,
+                item_endpoint_values,
+                item_allocations,
+                fluid_endpoints,
+                allocations,
+                revision=revision,
+            )
         solid_catalog = self._solidized_catalog(graph.nodes)
         base = self.procedural_planner.plan(
             goal,
@@ -363,18 +476,10 @@ class GenericProductionCompiler:
             catalog=solid_catalog,
             revision=revision,
         )
-        if not graph.fluid_requirements:
-            return replace(
-                base,
-                planner_version=self.id,
-                revision_schema=max(4, base.revision_schema),
-            )
-        return self._attach_fluid_routes(
+        return replace(
             base,
-            graph,
-            fluid_endpoints,
-            allocations,
-            goal,
+            planner_version=self.id,
+            revision_schema=max(4, base.revision_schema),
         )
 
     def _solidized_catalog(
@@ -401,6 +506,23 @@ class GenericProductionCompiler:
             strict_machines=self.catalog.strict_machines,
             strict_entities=self.catalog.strict_entities,
         )
+
+    @staticmethod
+    def _require_mixed_graph_compilable(
+        graph: GenericProductionGraph,
+    ) -> None:
+        for node in graph.nodes:
+            recipe = node.recipe
+            if any(
+                value.catalyst_amount
+                for value in (
+                    *recipe.ingredients,
+                    *recipe.products,
+                )
+            ):
+                raise ValueError(
+                    f"{recipe.name} has catalyst mechanics"
+                )
 
     @staticmethod
     def _allocate_fluids(
@@ -899,11 +1021,40 @@ class GenericProductionCompiler:
             raise ValueError(
                 f"{recipe.name} has probabilistic or alternate output"
             )
+        if product.type != "item":
+            raise ValueError(
+                f"{recipe.name} does not have a primary item output"
+            )
+        fluid_ingredients = tuple(
+            ingredient
+            for ingredient in recipe.ingredients
+            if ingredient.type == "fluid"
+        )
+        item_ingredients = tuple(
+            ingredient
+            for ingredient in recipe.ingredients
+            if ingredient.type == "item"
+        )
+        if fluid_ingredients and len(item_ingredients) > 3:
+            raise ValueError(
+                f"{recipe.name} has {len(item_ingredients)} item inputs; "
+                "mixed production supports at most three"
+            )
+        if len(fluid_ingredients) > 2:
+            raise ValueError(
+                f"{recipe.name} has {len(fluid_ingredients)} fluid inputs; "
+                "mixed production supports at most two"
+            )
         if product.temperature is not None:
             raise ValueError(
                 f"{recipe.name} has temperature mechanics"
             )
         for ingredient in recipe.ingredients:
+            if ingredient.type not in {"item", "fluid"}:
+                raise ValueError(
+                    f"{recipe.name} has unsupported material kind "
+                    f"{ingredient.type}"
+                )
             if (
                 ingredient.minimum_temperature is not None
                 or ingredient.maximum_temperature is not None

@@ -4,11 +4,16 @@ from dataclasses import replace
 
 from factorio_companion.compact_production import (
     CompactSolidProductionCompiler,
-    _endpoint_egress_direction,
     _compact_failure_scope,
+    _decorate_solid_block,
+    _endpoint_egress_direction,
     _reserved_endpoint_egress_tiles,
+    _select_solid_logistics,
+    _source_port,
 )
 from factorio_companion.copilot_models import GoalSpec, InputEndpoint
+from factorio_companion.geometry_emitters import emit_machine_grid
+from factorio_companion.geometry_templates import GeometryTemplateRegistry
 from factorio_companion.models import Direction, Position, WorldSnapshot
 from factorio_companion.procedural_planner import (
     ProceduralPlanner,
@@ -58,6 +63,214 @@ CATALOG = {
 
 
 class CompactProductionTests(unittest.TestCase):
+    def test_three_input_output_collector_connects_every_machine(self):
+        entity_names = (
+            "transport-belt",
+            "underground-belt",
+            "fast-inserter",
+            "long-handed-inserter",
+            "steel-chest",
+            "medium-electric-pole",
+            "assembling-machine-2",
+        )
+        catalog = PrototypeCatalog.from_dict(
+            {
+                "recipes": [
+                    {
+                        "name": "engine-unit",
+                        "energy": 10,
+                        "categories": ["crafting"],
+                        "ingredients": [
+                            {"name": "steel-plate", "amount": 1},
+                            {"name": "iron-gear-wheel", "amount": 1},
+                            {"name": "pipe", "amount": 2},
+                        ],
+                        "products": [
+                            {"name": "engine-unit", "amount": 1}
+                        ],
+                    }
+                ],
+                "machines": [
+                    {
+                        "name": "assembling-machine-2",
+                        "item": "assembling-machine-2",
+                        "crafting_speed": 0.75,
+                        "categories": ["crafting"],
+                        "collision_box": {
+                            "left_top": {"x": -1.4, "y": -1.4},
+                            "right_bottom": {"x": 1.4, "y": 1.4},
+                        },
+                    }
+                ],
+                "items": [{"name": name} for name in entity_names],
+                "entities": [
+                    {
+                        "name": name,
+                        "item": name,
+                        "type": (
+                            "transport-belt"
+                            if name == "transport-belt"
+                            else "underground-belt"
+                            if name == "underground-belt"
+                            else "inserter"
+                            if "inserter" in name
+                            else "container"
+                            if name == "steel-chest"
+                            else "electric-pole"
+                        ),
+                    }
+                    for name in entity_names
+                    if name != "assembling-machine-2"
+                ],
+            }
+        )
+        logistics = _select_solid_logistics(
+            catalog,
+            requires_long_handed=True,
+        )
+        _instances, grid, _routes = emit_machine_grid(
+            GeometryTemplateRegistry.load_default(),
+            "solid-three-input-v1",
+            "block-engine-unit",
+            Position(0, 0),
+            catalog,
+            machine_count=2,
+            machines_per_row=4,
+            machine_spacing=5,
+            row_spacing=16,
+            block_id="block-engine-unit",
+            recipe="engine-unit",
+            machine_name="assembling-machine-2",
+            substitutions={
+                "input-inserter-1": logistics.inserter_name,
+                "input-inserter-2": (
+                    logistics.long_handed_inserter_name
+                ),
+                "input-inserter-3": logistics.inserter_name,
+                "output-inserter": logistics.inserter_name,
+                "output-buffer": logistics.chest_name,
+                "power": logistics.pole_name,
+            },
+            port_bindings={
+                "input-1": "pipe",
+                "input-2": "steel-plate",
+                "input-3": "iron-gear-wheel",
+                "output": "engine-unit",
+            },
+            inserter_counts={
+                "input-inserter-1": 1,
+                "input-inserter-2": 1,
+                "input-inserter-3": 1,
+                "output-inserter": 1,
+            },
+        )
+        decorated = _decorate_solid_block(
+            grid,
+            catalog,
+            "block-engine-unit",
+            "engine-unit",
+            output_rate=6,
+            has_downstream=True,
+            logistics=logistics,
+        )
+        decorated.validate(catalog).require()
+
+        buffers = {
+            entity.id
+            for entity in decorated.entities
+            if entity.metadata.get("template_role") == "output-buffer"
+        }
+        egresses = [
+            entity
+            for entity in decorated.entities
+            if entity.metadata.get("template_role")
+            == "source-egress-inserter"
+        ]
+        self.assertEqual(len(buffers), 2)
+        self.assertEqual(len(egresses), 2)
+        self.assertEqual(
+            {
+                str(entity.metadata["depends_on"][0])
+                for entity in egresses
+            },
+            buffers,
+        )
+
+        source = _source_port(decorated, "engine-unit")
+        direction_offset = {
+            int(Direction.NORTH): (0, -1),
+            int(Direction.EAST): (1, 0),
+            int(Direction.SOUTH): (0, 1),
+            int(Direction.WEST): (-1, 0),
+        }
+        product_belts = {
+            (
+                round(entity.position.x),
+                round(entity.position.y),
+            ): entity
+            for entity in decorated.entities
+            if entity.name in {"transport-belt", "underground-belt"}
+            and (
+                entity.metadata.get("material_item") == "engine-unit"
+                or entity.metadata.get("material_name") == "engine-unit"
+            )
+        }
+        source_tile = (
+            round(source.position.x),
+            round(source.position.y),
+        )
+        for egress in egresses:
+            drop = direction_offset[(int(egress.direction) + 8) % 16]
+            current = (
+                round(egress.position.x) + drop[0],
+                round(egress.position.y) + drop[1],
+            )
+            visited = set()
+            for _step in range(128):
+                self.assertIn(current, product_belts)
+                self.assertNotIn(current, visited)
+                visited.add(current)
+                belt = product_belts[current]
+                offset = direction_offset[int(belt.direction)]
+                if (
+                    belt.name == "underground-belt"
+                    and belt.belt_to_ground_type == "input"
+                ):
+                    exit_tile = next(
+                        (
+                            (
+                                current[0] + offset[0] * distance,
+                                current[1] + offset[1] * distance,
+                            )
+                            for distance in range(2, 6)
+                            if (
+                                current[0] + offset[0] * distance,
+                                current[1] + offset[1] * distance,
+                            )
+                            in product_belts
+                            and product_belts[
+                                (
+                                    current[0] + offset[0] * distance,
+                                    current[1] + offset[1] * distance,
+                                )
+                            ].belt_to_ground_type
+                            == "output"
+                        ),
+                        None,
+                    )
+                    self.assertIsNotNone(exit_tile)
+                    current = exit_tile
+                    continue
+                following = (
+                    current[0] + offset[0],
+                    current[1] + offset[1],
+                )
+                if following == source_tile:
+                    break
+                current = following
+            else:
+                self.fail("output collector did not reach its source port")
+
     def test_compact_failures_distinguish_anchor_dependent_work(self):
         endpoints = {"iron-plate", "copper-plate"}
 

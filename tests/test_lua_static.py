@@ -5,10 +5,27 @@ import unittest
 
 
 CONTROL = Path("mods/factorio-companion_1.0.0/control.lua").read_text(encoding="utf-8")
+PRODUCTION_FIXTURE = Path(
+    "mods/factorio-companion-test-helper_1.0.0/fixture.lua"
+).read_text(encoding="utf-8")
 PRODUCTION_MOD_LIST = json.loads(Path("mods/mod-list.json").read_text(encoding="utf-8"))
 
 
 class LuaStaticTests(unittest.TestCase):
+    def test_production_fixture_cannot_be_interrupted_by_enemy_attacks(self):
+        self.assertIn(
+            "game.map_settings.pollution.enabled = false",
+            PRODUCTION_FIXTURE,
+        )
+        self.assertIn(
+            "force.set_cease_fire(enemy, true)",
+            PRODUCTION_FIXTURE,
+        )
+        self.assertIn(
+            "enemy.set_cease_fire(force, true)",
+            PRODUCTION_FIXTURE,
+        )
+
     def test_control_chunk_keeps_headroom_below_lua_local_limit(self):
         local_bindings = 0
         for line in CONTROL.splitlines():
@@ -70,6 +87,24 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("contaminated_items", CONTROL)
         self.assertIn("science_delivery_started_tick", CONTROL)
         self.assertIn("science delivery deadline:", CONTROL)
+
+    def test_fluid_flows_require_connected_isolated_pipe_graphs(self):
+        self.assertIn(
+            "mission_api.validate_planned_fluid_flow",
+            CONTROL,
+        )
+        self.assertIn(
+            "mission_api.planned_pipe_nodes_connected",
+            CONTROL,
+        )
+        self.assertIn(
+            "has disconnected pipe action",
+            CONTROL,
+        )
+        self.assertIn(
+            "pipe networks touch",
+            CONTROL,
+        )
 
     def test_crafting_is_time_gated(self):
         self.assertIn("record.crafting", CONTROL)
@@ -138,7 +173,18 @@ class LuaStaticTests(unittest.TestCase):
             "distance(worker.position, origin) > WORKER_REACH_DISTANCE",
             supply_trip,
         )
-        self.assertIn("WORKER_REACH_DISTANCE - 2", CONTROL)
+        self.assertIn(
+            "WORKER_REACH_DISTANCE - WORKER_SUPPLY_ARRIVAL_DISTANCE - 0.5",
+            CONTROL,
+        )
+        supply_origin = CONTROL[
+            CONTROL.index("local function worker_supply_origin") :
+            CONTROL.index("local function worker_logistic_network")
+        ]
+        self.assertIn(
+            "WORKER_REACH_DISTANCE - WORKER_SUPPLY_ARRIVAL_DISTANCE - 0.5",
+            supply_origin,
+        )
         self.assertIn("local WORKER_SUPPLY_ARRIVAL_DISTANCE = 2.5", CONTROL)
         self.assertIn("mission_api.finish_worker_movement", supply_trip)
         self.assertIn("source_positions[first].x + source_positions[second].x", CONTROL)

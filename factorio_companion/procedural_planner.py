@@ -1170,7 +1170,11 @@ class PrototypeCatalog:
         candidates.sort(key=lambda recipe: (recipe.name != product, recipe.energy, recipe.name))
         return candidates[0] if candidates else None
 
-    def machine_for_category(self, category: str, surface: str) -> MachineSpec:
+    def machines_for_category(
+        self,
+        category: str,
+        surface: str,
+    ) -> tuple[MachineSpec, ...]:
         candidates = [
             machine
             for machine in self.machines.values()
@@ -1180,12 +1184,24 @@ class PrototypeCatalog:
             platform_candidates = [machine for machine in candidates if "space" in machine.name or "crusher" in machine.name]
             if platform_candidates:
                 candidates = platform_candidates
-        candidates.sort(key=lambda machine: (-machine.crafting_speed, machine.energy_usage_kw, machine.name))
+        candidates.sort(key=lambda machine: machine.name)
         if candidates:
-            return candidates[0]
+            return tuple(candidates)
         if self.strict_machines:
             raise ValueError(f"no currently available machine can craft category {category}")
-        return MachineSpec("assembling-machine-2", "assembling-machine-2", 0.75, (category,))
+        return (
+            MachineSpec(
+                "assembling-machine-2",
+                "assembling-machine-2",
+                0.75,
+                (category,),
+            ),
+        )
+
+    def machine_for_category(self, category: str, surface: str) -> MachineSpec:
+        candidates = list(self.machines_for_category(category, surface))
+        candidates.sort(key=lambda machine: (-machine.crafting_speed, machine.energy_usage_kw, machine.name))
+        return candidates[0]
 
     def _add_fallbacks(self) -> None:
         fallback_machines = [
@@ -4634,14 +4650,6 @@ class ProceduralPlanner:
         for recipe_name in reversed(expansion_order):
             recipe = recipes_by_name[recipe_name]
             crafts_per_minute = crafts_by_recipe[recipe_name]
-            machine = catalog.machine_for_category(recipe.category, surface)
-            if machine.entity_type not in {"assembling-machine", ""}:
-                raise ValueError(
-                    f"{recipe.name} requires unsupported machine type {machine.entity_type}"
-                )
-            crafting_count = math.ceil(
-                crafts_per_minute * recipe.energy / (60 * machine.crafting_speed)
-            )
             ingredient_rates = sorted(
                 (crafts_per_minute * ingredient.amount for ingredient in recipe.ingredients),
                 reverse=True,
@@ -4666,7 +4674,49 @@ class ProceduralPlanner:
             )
             output_rate = crafts_per_minute * recipe.products[0].amount
             handling_count = max(handling_count, math.ceil(output_rate / (120.0 * 3)))
-            machine_count = max(1, crafting_count, handling_count)
+            machine_options = [
+                machine
+                for machine in catalog.machines_for_category(
+                    recipe.category,
+                    surface,
+                )
+                if machine.entity_type in {"assembling-machine", ""}
+            ]
+            if not machine_options:
+                raise ValueError(
+                    f"{recipe.name} requires an unsupported machine type"
+                )
+            machine, machine_count = min(
+                (
+                    (
+                        machine,
+                        max(
+                            1,
+                            handling_count,
+                            math.ceil(
+                                crafts_per_minute
+                                * recipe.energy
+                                / (60 * machine.crafting_speed)
+                            ),
+                        ),
+                    )
+                    for machine in machine_options
+                ),
+                key=lambda value: (
+                    round(
+                        value[1]
+                        * 60
+                        * value[0].crafting_speed
+                        / recipe.energy
+                        * recipe.products[0].amount
+                        - output_rate,
+                        9,
+                    ),
+                    value[1],
+                    value[1] * value[0].energy_usage_kw,
+                    value[0].name,
+                ),
+            )
             if len(recipe.ingredients) >= 2 and catalog.strict_entities:
                 long_inserter = catalog.entities.get("long-handed-inserter")
                 if long_inserter is None or not long_inserter.available:
@@ -6461,10 +6511,16 @@ def _validate_dedicated_belt_connections(actions: Iterable[PlanAction]) -> None:
     belt_by_tile = {
         _tile(Position.from_dict(action.payload.get("position"))): action
         for action in actions
-        if action.payload.get("entity") == "transport-belt"
+        if action.payload.get("entity")
+        in {"transport-belt", "underground-belt"}
     }
     for tile, action in belt_by_tile.items():
         material = str(action.payload.get("material_item", ""))
+        if (
+            action.payload.get("entity") == "underground-belt"
+            and action.payload.get("belt_to_ground_type") == "input"
+        ):
+            continue
         offset = _belt_direction_offset(
             int(action.payload.get("direction", Direction.NORTH))
         )

@@ -675,6 +675,51 @@ class ParametricGeometryEmitterTests(unittest.TestCase):
         self.assertEqual(first.fingerprint, second.fingerprint)
         self.assertFalse(positions & {(2, 0), (3, 0), (4, 0)})
         self.assertLessEqual(len(first.entities) - 1, 21)
+        self.assertEqual(first.entities[0].direction, source.facing)
+        self.assertEqual(
+            first.entities[-1].direction,
+            (target.facing + 8) % 16,
+        )
+
+    def test_underground_port_route_respects_endpoint_facings(self):
+        source = BlueprintPort(
+            "source",
+            "item",
+            "output",
+            Position(0, 0),
+            4,
+            900,
+            "iron-plate",
+        )
+        target = BlueprintPort(
+            "target",
+            "item",
+            "input",
+            Position(6, 0),
+            12,
+            900,
+            "iron-plate",
+        )
+
+        route = emit_port_connection(
+            "underground-facing-route",
+            source,
+            target,
+            entity_name="transport-belt",
+            entity_type="transport-belt",
+            blocked_tiles={(2, 0), (3, 0), (4, 0)},
+            maximum_tiles=6,
+            allow_underground=True,
+        )
+
+        self.assertTrue(
+            any(value.name == "underground-belt" for value in route.entities)
+        )
+        self.assertEqual(route.entities[0].direction, source.facing)
+        self.assertEqual(
+            route.entities[-1].direction,
+            (target.facing + 8) % 16,
+        )
 
     def test_resource_patch_emitter_uses_observed_tiles_and_blockers(self):
         live_catalog = catalog()
