@@ -243,6 +243,7 @@ release_task_workers = function(task)
       worker.current_task = nil
       worker.current_package = nil
       worker.destination = nil
+      unindex_worker_movement(worker)
       worker.path_request_id = nil
       worker.path = {}
       local entity = resolve_entity(worker, "character")
@@ -691,6 +692,18 @@ function worker_retry_destination(record, fallback)
   return fallback, false
 end
 
+function index_worker_movement(record)
+  if record ~= nil and tostring(record.id or "") ~= "" then
+    ensure_storage().active_movers[tostring(record.id)] = true
+  end
+end
+
+function unindex_worker_movement(record)
+  if record ~= nil and tostring(record.id or "") ~= "" then
+    ensure_storage().active_movers[tostring(record.id)] = nil
+  end
+end
+
 function set_worker_destination(
   record,
   entity,
@@ -702,6 +715,7 @@ function set_worker_destination(
   record.destination = position_to_table(destination)
   record.status = "moving"
   record.current_task = task_id
+  index_worker_movement(record)
   if changed then
     record.last_progress_tick = game.tick
     record.last_position = position_to_table(entity.position)
@@ -746,6 +760,7 @@ mission_api.finish_worker_movement = function(record, worker, status)
   record.last_waypoint = nil
   record.last_waypoint_distance = nil
   record.status = status or (record.current_task and "working" or "idle")
+  unindex_worker_movement(record)
   worker.walking_state = {
     walking = false,
     direction = defines.direction.north

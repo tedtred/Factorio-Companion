@@ -1,6 +1,7 @@
 local _ENV = require("fc.runtime_environment")
 
-MOD_VERSION = "1.0.0"
+state_repository = require("fc.state_repository")
+MOD_VERSION = state_repository.MOD_VERSION
 mission_api = {}
 COMMAND_NAME = "fc"
 BRIDGE_COMMAND_NAME = "fcbridge"
@@ -14,7 +15,7 @@ MAX_WATER_ROW_RUNS = 8192
 WORKER_REACH_DISTANCE = 12
 WORKER_APPROACH_MARGIN = 4
 WORKER_SUPPLY_ARRIVAL_DISTANCE = 2.5
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = state_repository.SCHEMA_VERSION
 DEFAULT_MAX_WORKERS_PER_PLAYER_SURFACE = 2
 MAX_IDEMPOTENCY_RECORDS = 2000
 GUI_TOGGLE = "fc_toggle_button"
@@ -81,206 +82,7 @@ function bridge_print(payload)
 end
 
 function ensure_storage()
-  storage.fc = storage.fc or {}
-  local state = storage.fc
-  state.version = state.version or MOD_VERSION
-  state.schema_version = state.schema_version or 1
-  state.paused = state.paused or false
-  state.events = state.events or {}
-  state.plans = state.plans or {}
-  state.tasks = state.tasks or {}
-  state.supply_chests = state.supply_chests or {}
-  state.input_endpoints = state.input_endpoints or {}
-  state.input_rate_allocations = state.input_rate_allocations or {}
-  state.fluid_endpoints = state.fluid_endpoints or {}
-  state.fluid_rate_allocations = state.fluid_rate_allocations or {}
-  state.topology_drafts = state.topology_drafts or {}
-  state.catalog_profiles = state.catalog_profiles or {}
-  state.catalog_ledgers = state.catalog_ledgers or {}
-  state.architecture_quotes = state.architecture_quotes or {}
-  state.module_templates = state.module_templates or {}
-  state.module_instances = state.module_instances or {}
-  state.rail_networks = state.rail_networks or {}
-  state.rail_services = state.rail_services or {}
-  state.rail_deliveries = state.rail_deliveries or {}
-  state.world_profiles = state.world_profiles or {}
-  state.survey_sectors = state.survey_sectors or {}
-  state.resource_patches = state.resource_patches or {}
-  state.bootstrap_states = state.bootstrap_states or {}
-  state.geometry_template_catalog =
-    state.geometry_template_catalog or {}
-  state.fixture_rail_feeder_repairs =
-    state.fixture_rail_feeder_repairs or {}
-  state.fixture_intermediate_flow_repairs =
-    state.fixture_intermediate_flow_repairs or {}
-  state.workers = state.workers or {}
-  state.reservations = state.reservations or {}
-  state.executed_actions = state.executed_actions or {}
-  state.idempotency = state.idempotency or {}
-  state.idempotency_order = state.idempotency_order or {}
-  state.conversations = state.conversations or {}
-  state.personalities = state.personalities or {}
-  state.alerts = state.alerts or {}
-  state.missions = state.missions or {}
-  state.mission_grants = state.mission_grants or {}
-  state.research_actions = state.research_actions or {}
-  state.capability_fingerprints = state.capability_fingerprints or {}
-  state.preview_renderings = state.preview_renderings or {}
-  state.gui_open = state.gui_open or {}
-  state.path_requests = state.path_requests or {}
-  state.next_event_id = state.next_event_id or 1
-  state.next_plan_sequence = state.next_plan_sequence or 1
-  state.next_worker_sequence = state.next_worker_sequence or 1
-  state.next_mission_sequence = state.next_mission_sequence or 1
-  state.next_resource_patch_sequence =
-    state.next_resource_patch_sequence or 1
-  state.last_service_tick = state.last_service_tick or nil
-  if state.schema_version < 2 then
-    for key, worker in pairs(state.workers) do
-      worker.id = worker.id or ("legacy-" .. tostring(key))
-      worker.owner_player = worker.owner_player or 0
-      worker.force = worker.force or tostring(key)
-      worker.slot = worker.slot or 1
-    end
-    state.schema_version = 2
-  end
-  if state.schema_version < 3 then
-    for _, task in pairs(state.tasks) do
-      task.work_packages = task.work_packages or {}
-      task.verification = task.verification or {}
-      task.verification_state = task.verification_state or {}
-    end
-    state.schema_version = 3
-  end
-  if state.schema_version < 4 then
-    for _, plan in pairs(state.plans) do
-      plan.production_blocks = plan.production_blocks or {}
-      plan.material_flows = plan.material_flows or {}
-      plan.input_allocations = plan.input_allocations or {}
-    end
-    for _, task in pairs(state.tasks) do
-      task.dependency_waits = task.dependency_waits or {}
-      task.verification = task.verification or {}
-      task.verification.targets = task.verification.targets or {}
-      task.verification_state = task.verification_state or {}
-      task.verification_state.samples_by_item =
-        task.verification_state.samples_by_item or {}
-      task.verification_state.measured_rates =
-        task.verification_state.measured_rates or {}
-    end
-    state.schema_version = 4
-  end
-  if state.schema_version < 5 then
-    for mission_id, mission in pairs(state.missions) do
-      mission.id = mission.id or mission_id
-      mission.status = mission.status or "drafted"
-      mission.stages = mission.stages or {}
-      mission.current_stage_id = mission.current_stage_id or ""
-      mission.consumed_materials = mission.consumed_materials or {}
-      mission.consumed_power_kw = mission.consumed_power_kw or 0
-      mission.consumed_area_tiles = mission.consumed_area_tiles or 0
-      mission.active_plan_ids = mission.active_plan_ids or {}
-      mission.research_plans = mission.research_plans or {}
-      mission.input_allocations = mission.input_allocations or {}
-      mission.capability_fingerprint = mission.capability_fingerprint or ""
-      mission.revision = mission.revision or 1
-      mission.blocker = mission.blocker or ""
-    end
-    state.schema_version = 5
-  end
-  if state.schema_version < 6 then
-    state.fluid_endpoints = state.fluid_endpoints or {}
-    state.fluid_rate_allocations = state.fluid_rate_allocations or {}
-    state.topology_drafts = state.topology_drafts or {}
-    for _, plan in pairs(state.plans) do
-      plan.fluid_endpoints = plan.fluid_endpoints or {}
-      plan.fluid_allocations = plan.fluid_allocations or {}
-    end
-    for _, mission in pairs(state.missions) do
-      mission.fluid_allocations = mission.fluid_allocations or {}
-    end
-    state.schema_version = 6
-  end
-  if state.schema_version < 7 then
-    state.catalog_profiles = state.catalog_profiles or {}
-    state.catalog_ledgers = state.catalog_ledgers or {}
-    state.architecture_quotes = state.architecture_quotes or {}
-    state.module_templates = state.module_templates or {}
-    state.module_instances = state.module_instances or {}
-    state.rail_networks = state.rail_networks or {}
-    for mission_id, mission in pairs(state.missions) do
-      mission.catalog_ledger = mission.catalog_ledger or nil
-      mission.architecture_quotes = mission.architecture_quotes or {}
-      mission.module_instances = mission.module_instances or {}
-      mission.rail_network_ids = mission.rail_network_ids or {}
-      mission.requested_architecture =
-        mission.requested_architecture or ""
-      if mission.catalog_ledger ~= nil then
-        state.catalog_ledgers[mission_id] = mission.catalog_ledger
-      end
-      for _, instance in ipairs(mission.module_instances) do
-        if trim(instance.id) ~= "" then
-          state.module_instances[tostring(instance.id)] = instance
-        end
-      end
-    end
-    state.schema_version = 7
-  end
-  if state.schema_version < 8 then
-    state.world_profiles = state.world_profiles or {}
-    state.survey_sectors = state.survey_sectors or {}
-    state.resource_patches = state.resource_patches or {}
-    state.bootstrap_states = state.bootstrap_states or {}
-    state.next_resource_patch_sequence =
-      state.next_resource_patch_sequence or 1
-    state.schema_version = 8
-  end
-  if state.schema_version < 9 then
-    state.geometry_template_catalog =
-      state.geometry_template_catalog or {}
-    for _, bootstrap in pairs(state.bootstrap_states) do
-      bootstrap.mode = bootstrap.mode or (
-        bootstrap.synthetic_start and "headless-marker" or "joined"
-      )
-      bootstrap.mission_id = bootstrap.mission_id or ""
-      bootstrap.mission_envelope_hash =
-        bootstrap.mission_envelope_hash or ""
-      bootstrap.active_plan_id = bootstrap.active_plan_id or ""
-      bootstrap.inventory_manifest_hash =
-        bootstrap.inventory_manifest_hash or ""
-      bootstrap.inventory_ledger =
-        bootstrap.inventory_ledger or {
-          initial = bootstrap.initial_inventory or {},
-          current = bootstrap.initial_inventory or {},
-          produced = {},
-          consumed = {},
-          reserved = {}
-        }
-      bootstrap.survey_queue = bootstrap.survey_queue or {}
-      bootstrap.action_progress = bootstrap.action_progress or {}
-      bootstrap.phase_checkpoints =
-        bootstrap.phase_checkpoints or {}
-      bootstrap.checkpoint = bootstrap.checkpoint or {}
-      bootstrap.worker_ids = bootstrap.worker_ids or {}
-      bootstrap.worker_state = bootstrap.worker_state or {}
-      bootstrap.depot = bootstrap.depot or {}
-      bootstrap.depot_unit_number =
-        tonumber(bootstrap.depot_unit_number) or 0
-      bootstrap.verification_state =
-        bootstrap.verification_state or {}
-      bootstrap.measured_rates = bootstrap.measured_rates or {}
-      bootstrap.craft_trigger_progress =
-        bootstrap.craft_trigger_progress or {}
-      bootstrap.selected_patch_ids =
-        bootstrap.selected_patch_ids or {}
-      bootstrap.selected_site = bootstrap.selected_site or {}
-      bootstrap.blocker = bootstrap.blocker or ""
-      bootstrap.updated_tick =
-        tonumber(bootstrap.updated_tick) or game.tick
-    end
-    state.schema_version = 9
-  end
-  return state
+  return state_repository.ensure()
 end
 
 function add_event(event_type, payload)
@@ -1539,10 +1341,13 @@ function worker_status_text(player_index, force_name)
 end
 
 function handle_fc(command)
-  ensure_storage()
   local player = find_player(command.player_index)
   if player == nil then
     bridge_print({ok = false, error = "/fc is intended for in-game players."})
+    return
+  end
+  if not state_repository.is_active() then
+    print_to_player(player, state_repository.inert_reason())
     return
   end
 
@@ -1557,6 +1362,10 @@ function handle_fc(command)
   end
   if parameter == "status" then
     print_to_player(player, status_text())
+    return
+  end
+  if parameter == "diagnostics" then
+    print_to_player(player, json_encode(bridge_diagnostics({})))
     return
   end
 

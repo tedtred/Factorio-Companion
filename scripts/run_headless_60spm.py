@@ -237,6 +237,8 @@ class HeadlessScenario:
                 return
             except Exception as exc:
                 last_error = str(exc)
+                if "requires a fresh save" in last_error.lower():
+                    raise RuntimeError(last_error) from exc
                 time.sleep(0.5)
             finally:
                 bridge.close()

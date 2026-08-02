@@ -1,5 +1,7 @@
 local _ENV = require("fc.runtime_environment")
 
+bridge_registry = require("fc.bridge_registry")
+
 function bridge_secret()
   local setting = settings.global["fc-bridge-secret"]
   if setting == nil then
@@ -282,11 +284,308 @@ mission_api.bridge_rail_networks = function(payload)
   }
 end
 
+function bridge_ping(_payload)
+  return {
+    ok = true,
+    version = MOD_VERSION,
+    protocol_version = 2,
+    schema_version = SCHEMA_VERSION,
+    plan_revision_schema = state_repository.PLAN_REVISION_SCHEMA,
+    tick = game.tick
+  }
+end
+
+function bridge_work_queue(payload)
+  local state = ensure_storage()
+  local records = {}
+  for execution_id, task in pairs(state.tasks) do
+    local status = tostring(task.status or "")
+    if status == "active" or status == "working" or
+      status == "blocked" or status == "awaiting_approval" then
+      local summary = mission_api.runtime_task_summary(task)
+      summary.execution_id = execution_id
+      table.insert(records, summary)
+    end
+  end
+  table.sort(records, function(left, right)
+    return tostring(left.execution_id or left.id or "") <
+      tostring(right.execution_id or right.id or "")
+  end)
+  local first, last, next_cursor = page_bounds(payload, #records)
+  local page = {}
+  for index = first, last do
+    table.insert(page, records[index])
+  end
+  return {
+    ok = true,
+    work = page,
+    total_active = #records,
+    next_cursor = next_cursor
+  }
+end
+
+function bridge_diagnostics(_payload)
+  local state = ensure_storage()
+  local active_workers = 0
+  local moving_workers = 0
+  for _, worker in pairs(state.workers) do
+    active_workers = active_workers + 1
+    if worker.status == "moving" then
+      moving_workers = moving_workers + 1
+    end
+  end
+  local active_executions = 0
+  for _, task in pairs(state.tasks) do
+    local status = tostring(task.status or "")
+    if status == "active" or status == "working" or status == "blocked" then
+      active_executions = active_executions + 1
+    end
+  end
+  state_repository.set_gauge("execution.active", active_executions)
+  state_repository.set_gauge("worker.records", active_workers)
+  state_repository.set_gauge("worker.moving", moving_workers)
+  local diagnostics = state_repository.diagnostics()
+  diagnostics.ok = true
+  diagnostics.tick = game.tick
+  diagnostics.operations = bridge_registry.descriptors(false)
+  diagnostics.execution = {
+    active = active_executions,
+    total_records = task_count_by_status(),
+    executed_action_records = #sorted_keys(state.executed_actions),
+    reservations = #sorted_keys(state.reservations)
+  }
+  diagnostics.workers = {
+    total = active_workers,
+    moving = moving_workers,
+    indexed_movers = #sorted_keys(state.active_movers)
+  }
+  return diagnostics
+end
+
+function bridge_work_package_burst(payload)
+  local maximum_actions = math.max(
+    1,
+    math.min(32, math.floor(tonumber(payload.max_actions) or 1))
+  )
+  local response = nil
+  local committed_actions = 0
+  for _ = 1, maximum_actions do
+    local burst_task = ensure_storage().tasks[tostring(payload.task_id or "")]
+    local burst_package = burst_task and find_work_package(
+      burst_task,
+      tostring(payload.package_id or "")
+    ) or nil
+    local before_batch = burst_package and
+      (tonumber(burst_package.current_batch) or 0) or -1
+    local before_action = burst_package and
+      (tonumber(burst_package.current_action) or 0) or -1
+    response = bridge_work_package_step(payload)
+    if not response.ok then
+      break
+    end
+    burst_task = ensure_storage().tasks[tostring(payload.task_id or "")]
+    burst_package = burst_task and find_work_package(
+      burst_task,
+      tostring(payload.package_id or "")
+    ) or nil
+    local committed = burst_package ~= nil and
+      (tonumber(burst_package.current_batch) or 0) == before_batch and
+      (tonumber(burst_package.current_action) or 0) == before_action + 1
+    if not committed then
+      break
+    end
+    committed_actions = committed_actions + 1
+  end
+  response = response or {ok = false, error = "work package did not advance"}
+  response.burst_committed = committed_actions
+  return response
+end
+
+function bridge_bootstrap_step(payload)
+  if payload.finalize == true then
+    return mission_api.bridge_bootstrap_finalize(payload)
+  end
+  if trim(payload.task_id) ~= "" and trim(payload.package_id) ~= "" then
+    local response = bridge_work_package_step(payload)
+    local bootstrap_status = mission_api.bridge_bootstrap_status(payload)
+    response.bootstrap_state = bootstrap_status.bootstrap_state
+    return response
+  end
+  local response = mission_api.bridge_bootstrap_status(payload)
+  response.status = response.bootstrap_state and
+    response.bootstrap_state.status or "not_started"
+  return response
+end
+
+function register_bridge_operation(
+  name,
+  kind,
+  permission,
+  handler,
+  paginated,
+  cache_result,
+  legacy
+)
+  bridge_registry.register(name, {
+    kind = kind,
+    permission = permission,
+    handler = handler,
+    idempotent = true,
+    paginated = paginated == true,
+    cache_result = cache_result == true,
+    legacy = legacy == true
+  })
+end
+
+register_bridge_operation("ping", "query", "read", bridge_ping)
+register_bridge_operation("poll", "query", "read", bridge_poll, true)
+register_bridge_operation("ack", "mutation", "read", bridge_ack)
+register_bridge_operation("snapshot", "query", "read", function(payload)
+  return {ok = true, snapshot = build_snapshot(payload)}
+end)
+register_bridge_operation("observe", "query", "read", bridge_observe)
+register_bridge_operation("catalog", "query", "read", bridge_catalog, true)
+register_bridge_operation(
+  "technologies", "query", "read", mission_api.bridge_technologies, true
+)
+register_bridge_operation(
+  "capabilities", "query", "read", mission_api.bridge_capabilities
+)
+register_bridge_operation("inputs", "query", "read", bridge_inputs, true)
+register_bridge_operation(
+  "fluid_inputs", "query", "read", bridge_fluid_inputs, true
+)
+register_bridge_operation(
+  "site_context", "query", "read", bridge_site_context, true
+)
+register_bridge_operation(
+  "world_profile", "query", "read", mission_api.bridge_world_profile
+)
+register_bridge_operation(
+  "world_survey", "query", "read", mission_api.bridge_world_survey
+)
+register_bridge_operation(
+  "survey_sectors", "query", "read", mission_api.bridge_survey_sectors, true
+)
+register_bridge_operation(
+  "resource_patches", "query", "read", mission_api.bridge_resource_patches, true
+)
+register_bridge_operation(
+  "begin_bootstrap", "mutation", "mission", mission_api.bridge_begin_bootstrap,
+  false, true
+)
+register_bridge_operation(
+  "bootstrap_state", "query", "read", mission_api.bridge_bootstrap_state
+)
+register_bridge_operation(
+  "bootstrap_start", "mutation", "mission", mission_api.bridge_bootstrap_start,
+  false, true
+)
+register_bridge_operation(
+  "bootstrap_status", "query", "read", mission_api.bridge_bootstrap_status
+)
+register_bridge_operation(
+  "bootstrap_step", "mutation", "execute", bridge_bootstrap_step
+)
+register_bridge_operation(
+  "bootstrap_cancel", "mutation", "mission", mission_api.bridge_bootstrap_cancel,
+  false, true
+)
+register_bridge_operation(
+  "template_catalog", "query", "read", mission_api.bridge_template_catalog, true
+)
+register_bridge_operation(
+  "layout_quote", "query", "plan", mission_api.bridge_layout_quote
+)
+register_bridge_operation(
+  "rail_services", "query", "read", mission_api.bridge_rail_services, true
+)
+register_bridge_operation(
+  "catalog_profile", "query", "read", mission_api.bridge_catalog_profile
+)
+register_bridge_operation(
+  "catalog_status", "query", "read", mission_api.bridge_catalog_status
+)
+register_bridge_operation(
+  "architecture_quotes", "query", "plan", mission_api.bridge_architecture_quotes
+)
+register_bridge_operation(
+  "select_architecture", "mutation", "mission",
+  mission_api.bridge_select_architecture, false, true
+)
+register_bridge_operation(
+  "module_templates", "query", "read", mission_api.bridge_module_templates, true
+)
+register_bridge_operation(
+  "rail_networks", "query", "read", mission_api.bridge_rail_networks, true
+)
+register_bridge_operation(
+  "stage_plan", "mutation", "plan", bridge_stage_plan, false, true
+)
+register_bridge_operation(
+  "missions", "query", "read", mission_api.bridge_list, true
+)
+register_bridge_operation(
+  "stage_mission", "mutation", "mission", mission_api.bridge_stage, false, true
+)
+register_bridge_operation(
+  "approve_mission", "mutation", "mission", mission_api.bridge_approve,
+  false, true
+)
+register_bridge_operation(
+  "cancel_mission", "mutation", "mission", mission_api.bridge_cancel, false, true
+)
+register_bridge_operation(
+  "mission_step", "mutation", "mission", mission_api.bridge_step
+)
+register_bridge_operation(
+  "queue_research", "mutation", "research", mission_api.bridge_queue_research,
+  false, true
+)
+register_bridge_operation(
+  "validate_plan", "query", "plan", bridge_validate_plan
+)
+register_bridge_operation(
+  "preview_plan", "mutation", "plan", bridge_preview_plan, false, true
+)
+register_bridge_operation("plans", "query", "read", bridge_plans, true)
+register_bridge_operation(
+  "work_queue", "query", "read", bridge_work_queue, true
+)
+register_bridge_operation(
+  "work_package_step", "mutation", "execute", bridge_work_package_burst
+)
+register_bridge_operation(
+  "diagnostics", "query", "read", bridge_diagnostics
+)
+register_bridge_operation(
+  "say", "mutation", "conversation", bridge_say, false, true
+)
+register_bridge_operation(
+  "publish_alert", "mutation", "conversation", bridge_publish_alert, false, true
+)
+
+register_bridge_operation(
+  "propose", "mutation", "plan", bridge_propose, false, true, true
+)
+register_bridge_operation(
+  "apply", "mutation", "execute", bridge_apply, false, true, true
+)
+register_bridge_operation("tasks", "query", "read", bridge_tasks, true, false, true)
+register_bridge_operation(
+  "upsert_task", "mutation", "execute", bridge_upsert_task, false, true, true
+)
+register_bridge_operation(
+  "worker_step", "mutation", "execute", bridge_worker_step, false, false, true
+)
+
 function handle_bridge(command)
-  ensure_storage()
   if command.player_index ~= nil then
     local player = find_player(command.player_index)
-    print_to_player(player, "The companion bridge is only available through RCON.")
+    print_to_player(
+      player,
+      "The companion bridge is only available through RCON."
+    )
     return
   end
 
@@ -304,192 +603,67 @@ function handle_bridge(command)
 
   local action = tostring(payload.action or "")
   local request_id = tostring(payload.request_id or "")
+  if not state_repository.is_active() then
+    bridge_print({
+      ok = false,
+      inert = true,
+      error = state_repository.inert_reason(),
+      request_id = request_id,
+      version = 2,
+      mod_version = MOD_VERSION,
+      protocol_version = 2,
+      schema_version = SCHEMA_VERSION
+    })
+    return
+  end
+
+  local descriptor = bridge_registry.lookup(action)
+  if descriptor == nil then
+    bridge_print({
+      ok = false,
+      error = "unknown bridge action: " .. action,
+      request_id = request_id,
+      version = 2
+    })
+    return
+  end
+
+  state_repository.increment("bridge.requests", 1)
+  state_repository.increment("bridge.operation." .. action, 1)
   local idempotency_key = trim(payload.idempotency_key)
-  local cacheable = idempotency_key ~= "" and action ~= "worker_step" and
-    action ~= "work_package_step" and action ~= "inputs" and
-    action ~= "fluid_inputs" and action ~= "site_context" and
-    action ~= "world_profile" and action ~= "world_survey" and
-    action ~= "survey_sectors" and action ~= "resource_patches" and
-    action ~= "bootstrap_state" and action ~= "bootstrap_status" and
-    action ~= "bootstrap_step" and action ~= "template_catalog" and
-    action ~= "layout_quote" and
-    action ~= "rail_services" and
-    action ~= "catalog_profile" and action ~= "catalog_status" and
-    action ~= "architecture_quotes" and
-    action ~= "module_templates" and action ~= "rail_networks" and
-    action ~= "poll" and action ~= "snapshot" and action ~= "observe" and
-    action ~= "catalog" and action ~= "technologies" and action ~= "capabilities" and
-    action ~= "missions" and action ~= "plans" and action ~= "tasks" and
-    action ~= "validate_plan" and action ~= "ping"
+  local cacheable = descriptor.cache_result and idempotency_key ~= ""
   if cacheable then
     local cached = ensure_storage().idempotency[idempotency_key]
     if cached ~= nil then
       local cached_response = cached.response
       cached_response.request_id = request_id
-      cached_response.version = tonumber(payload.version) or 1
+      cached_response.version = 2
       cached_response.duplicate = true
+      state_repository.increment("bridge.idempotent_replays", 1)
       bridge_print(cached_response)
       return
     end
   end
 
-  local response
-  if action == "ping" then
-    response = {
-      ok = true,
-      version = MOD_VERSION,
-      protocol_version = 2,
-      schema_version = SCHEMA_VERSION,
-      tick = game.tick
-    }
-  elseif action == "poll" then
-    response = bridge_poll(payload)
-  elseif action == "ack" then
-    response = bridge_ack(payload)
-  elseif action == "snapshot" then
-    response = {ok = true, snapshot = build_snapshot(payload)}
-  elseif action == "observe" then
-    response = bridge_observe(payload)
-  elseif action == "catalog" then
-    response = bridge_catalog(payload)
-  elseif action == "technologies" then
-    response = mission_api.bridge_technologies(payload)
-  elseif action == "capabilities" then
-    response = mission_api.bridge_capabilities(payload)
-  elseif action == "inputs" then
-    response = bridge_inputs(payload)
-  elseif action == "fluid_inputs" then
-    response = bridge_fluid_inputs(payload)
-  elseif action == "site_context" then
-    response = bridge_site_context(payload)
-  elseif action == "world_profile" then
-    response = mission_api.bridge_world_profile(payload)
-  elseif action == "world_survey" then
-    response = mission_api.bridge_world_survey(payload)
-  elseif action == "survey_sectors" then
-    response = mission_api.bridge_survey_sectors(payload)
-  elseif action == "resource_patches" then
-    response = mission_api.bridge_resource_patches(payload)
-  elseif action == "begin_bootstrap" then
-    response = mission_api.bridge_begin_bootstrap(payload)
-  elseif action == "bootstrap_state" then
-    response = mission_api.bridge_bootstrap_state(payload)
-  elseif action == "bootstrap_start" then
-    response = mission_api.bridge_bootstrap_start(payload)
-  elseif action == "bootstrap_status" then
-    response = mission_api.bridge_bootstrap_status(payload)
-  elseif action == "bootstrap_cancel" then
-    response = mission_api.bridge_bootstrap_cancel(payload)
-  elseif action == "template_catalog" then
-    response = mission_api.bridge_template_catalog(payload)
-  elseif action == "layout_quote" then
-    response = mission_api.bridge_layout_quote(payload)
-  elseif action == "rail_services" then
-    response = mission_api.bridge_rail_services(payload)
-  elseif action == "catalog_profile" then
-    response = mission_api.bridge_catalog_profile(payload)
-  elseif action == "catalog_status" then
-    response = mission_api.bridge_catalog_status(payload)
-  elseif action == "architecture_quotes" then
-    response = mission_api.bridge_architecture_quotes(payload)
-  elseif action == "select_architecture" then
-    response = mission_api.bridge_select_architecture(payload)
-  elseif action == "module_templates" then
-    response = mission_api.bridge_module_templates(payload)
-  elseif action == "rail_networks" then
-    response = mission_api.bridge_rail_networks(payload)
-  elseif action == "propose" then
-    response = bridge_propose(payload)
-  elseif action == "stage_plan" then
-    response = bridge_stage_plan(payload)
-  elseif action == "missions" then
-    response = mission_api.bridge_list(payload)
-  elseif action == "stage_mission" then
-    response = mission_api.bridge_stage(payload)
-  elseif action == "approve_mission" then
-    response = mission_api.bridge_approve(payload)
-  elseif action == "cancel_mission" then
-    response = mission_api.bridge_cancel(payload)
-  elseif action == "mission_step" then
-    response = mission_api.bridge_step(payload)
-  elseif action == "queue_research" then
-    response = mission_api.bridge_queue_research(payload)
-  elseif action == "validate_plan" then
-    response = bridge_validate_plan(payload)
-  elseif action == "preview_plan" then
-    response = bridge_preview_plan(payload)
-  elseif action == "apply" then
-    response = bridge_apply(payload)
-  elseif action == "plans" then
-    response = bridge_plans(payload)
-  elseif action == "tasks" then
-    response = bridge_tasks(payload)
-  elseif action == "upsert_task" then
-    response = bridge_upsert_task(payload)
-  elseif action == "worker_step" then
-    response = bridge_worker_step(payload)
-  elseif action == "work_package_step" then
-    local maximum_actions = math.max(
-      1,
-      math.min(32, math.floor(tonumber(payload.max_actions) or 1))
-    )
-    local committed_actions = 0
-    for _ = 1, maximum_actions do
-      local burst_task = ensure_storage().tasks[tostring(payload.task_id or "")]
-      local burst_package = burst_task and find_work_package(
-        burst_task,
-        tostring(payload.package_id or "")
-      ) or nil
-      local before_batch = burst_package and
-        (tonumber(burst_package.current_batch) or 0) or -1
-      local before_action = burst_package and
-        (tonumber(burst_package.current_action) or 0) or -1
-      response = bridge_work_package_step(payload)
-      if not response.ok then
-        break
-      end
-      burst_task = ensure_storage().tasks[tostring(payload.task_id or "")]
-      burst_package = burst_task and find_work_package(
-        burst_task,
-        tostring(payload.package_id or "")
-      ) or nil
-      local committed = burst_package ~= nil and
-        (tonumber(burst_package.current_batch) or 0) == before_batch and
-        (tonumber(burst_package.current_action) or 0) == before_action + 1
-      if not committed then
-        break
-      end
-      committed_actions = committed_actions + 1
-    end
-    response.burst_committed = committed_actions
-  elseif action == "bootstrap_step" then
-    if payload.finalize == true then
-      response = mission_api.bridge_bootstrap_finalize(payload)
-    elseif trim(payload.task_id) ~= "" and
-      trim(payload.package_id) ~= "" then
-      response = bridge_work_package_step(payload)
-      local bootstrap_status =
-        mission_api.bridge_bootstrap_status(payload)
-      response.bootstrap_state =
-        bootstrap_status.bootstrap_state
-    else
-      response = mission_api.bridge_bootstrap_status(payload)
-      response.status = response.bootstrap_state and
-        response.bootstrap_state.status or "not_started"
-    end
-  elseif action == "say" then
-    response = bridge_say(payload)
-  elseif action == "publish_alert" then
-    response = bridge_publish_alert(payload)
-  else
-    response = {ok = false, error = "unknown bridge action: " .. action}
+  local ok_dispatch, response, dispatch_error = pcall(
+    bridge_registry.dispatch,
+    action,
+    payload
+  )
+  if not ok_dispatch then
+    dispatch_error = response
+    response = nil
   end
-
+  if response == nil then
+    local message = tostring(dispatch_error or "bridge handler returned no response")
+    state_repository.increment("bridge.errors", 1)
+    state_repository.record_error(action, message)
+    response = {ok = false, error = message}
+  end
   response.request_id = request_id
-  response.version = tonumber(payload.version) or 1
+  response.version = 2
   if cacheable and response.ok then
     remember_idempotent_response(idempotency_key, response)
   end
   bridge_print(response)
 end
-

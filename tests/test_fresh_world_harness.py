@@ -37,6 +37,9 @@ CONTROL = CONTROL_ROOT + "\n" + "\n".join(
     ).read_text(encoding="utf-8")
     for module in re.findall(r'require\("([^"]+)"\)', CONTROL_ROOT)
 )
+CONTROL += "\n" + (
+    PRODUCTION_MOD_ROOT / "fc" / "state_repository.lua"
+).read_text(encoding="utf-8")
 
 
 class FreshWorldHarnessTests(unittest.TestCase):
@@ -226,6 +229,13 @@ class FreshWorldHarnessTests(unittest.TestCase):
                 checkpoint.read_bytes(),
                 b"authoritative-save",
             )
+
+    def test_runner_fails_fast_for_a_legacy_companion_save(self):
+        runner = Path("scripts/run_headless_60spm.py").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn('"requires a fresh save" in last_error.lower()', runner)
 
     def test_power_gate_requires_both_engines_on_one_powered_network(self):
         class Bridge:

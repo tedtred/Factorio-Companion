@@ -183,7 +183,9 @@ mission_api.register_research_event = function(event_name, lifecycle_name)
   local event_id = defines.events[event_name]
   if event_id ~= nil then
     script.on_event(event_id, function(event)
-      mission_api.handle_research_lifecycle(lifecycle_name, event)
+      if state_repository.is_active() then
+        mission_api.handle_research_lifecycle(lifecycle_name, event)
+      end
     end)
   end
 end
@@ -529,7 +531,9 @@ mission_api.register_rocket_event = function(event_name, lifecycle_name)
   local event_id = defines.events[event_name]
   if event_id ~= nil then
     script.on_event(event_id, function(event)
-      mission_api.handle_rocket_event(lifecycle_name, event)
+      if state_repository.is_active() then
+        mission_api.handle_rocket_event(lifecycle_name, event)
+      end
     end)
   end
 end
@@ -545,20 +549,31 @@ remote.add_interface("factorio_companion", {
 })
 
 script.on_init(function()
-  ensure_storage()
+  local active, error_message = state_repository.initialize()
+  if not active then
+    game.print(error_message)
+    return
+  end
   for _, player in pairs(game.players) do
     ensure_gui_toggle(player)
   end
 end)
 
 script.on_configuration_changed(function()
-  ensure_storage()
+  local active, error_message = state_repository.initialize()
+  if not active then
+    game.print(error_message)
+    return
+  end
   for _, player in pairs(game.players) do
     ensure_gui_toggle(player)
   end
 end)
 
 script.on_event(defines.events.on_tick, function(event)
+  if not state_repository.is_active() then
+    return
+  end
   tick_worker_movement()
   if event.tick % 30 == 0 then
     mission_api.tick_fixture_intermediate_flow_repairs()
@@ -577,6 +592,9 @@ script.on_event(defines.events.on_tick, function(event)
 end)
 
 script.on_event(defines.events.on_player_created, function(event)
+  if not state_repository.is_active() then
+    return
+  end
   local player = find_player(event.player_index)
   if player ~= nil then
     ensure_gui_toggle(player)
@@ -585,17 +603,39 @@ end)
 
 script.on_event(defines.events.on_player_joined_game, function(event)
   local player = find_player(event.player_index)
+  if not state_repository.is_active() then
+    if player ~= nil then
+      print_to_player(player, state_repository.inert_reason())
+    end
+    return
+  end
   if player ~= nil then
     ensure_gui_toggle(player)
   end
 end)
 
-script.on_event(defines.events.on_gui_click, handle_gui_click)
-script.on_event(defines.events.on_gui_confirmed, handle_gui_confirmed)
-script.on_event(defines.events.on_script_path_request_finished, handle_path_request_finished)
+script.on_event(defines.events.on_gui_click, function(event)
+  if state_repository.is_active() then
+    handle_gui_click(event)
+  end
+end)
+script.on_event(defines.events.on_gui_confirmed, function(event)
+  if state_repository.is_active() then
+    handle_gui_confirmed(event)
+  end
+end)
+script.on_event(defines.events.on_script_path_request_finished, function(event)
+  if state_repository.is_active() then
+    handle_path_request_finished(event)
+  end
+end)
 script.on_event(
   defines.events.on_train_changed_state,
-  mission_api.handle_train_changed_state
+  function(event)
+    if state_repository.is_active() then
+      mission_api.handle_train_changed_state(event)
+    end
+  end
 )
 
 mission_api.register_research_event("on_research_started", "started")

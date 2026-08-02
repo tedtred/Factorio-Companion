@@ -656,14 +656,19 @@ function register_command(name, help, handler)
 end
 
 function register_commands()
-  register_command(COMMAND_NAME, "Factorio Companion. Usage: /fc, /fc <message>, /fc missions, /fc mission approve|cancel|status <id>, /fc mission architecture <auto|hybrid-rail|rail-city-block|main-bus> [id], /fc mission catalog [id], /fc bootstrap start [--clear-wrecks] [mission-id]|status|cancel, /fc plans, /fc tasks, /fc approve <id>, /fc preview <plan-id>, /fc cancel <task-id>, /fc persona <style>, /fc input add|remove|list, /fc fluid add|remove|list, /fc supply add|remove|list, /fc worker status", handle_fc)
+  register_command(COMMAND_NAME, "Factorio Companion. Usage: /fc, /fc <message>, /fc status, /fc diagnostics, /fc missions, /fc mission approve|cancel|status <id>, /fc mission architecture <auto|hybrid-rail|rail-city-block|main-bus> [id], /fc mission catalog [id], /fc bootstrap start [--clear-wrecks] [mission-id]|status|cancel, /fc plans, /fc tasks, /fc approve <id>, /fc preview <plan-id>, /fc cancel <task-id>, /fc persona <style>, /fc input add|remove|list, /fc fluid add|remove|list, /fc supply add|remove|list, /fc worker status", handle_fc)
   register_command(BRIDGE_COMMAND_NAME, "Private Factorio Companion RCON bridge.", handle_bridge)
 end
 
 function tick_worker_movement()
   local state = ensure_storage()
-  for _, record in pairs(state.workers) do
-    if record.destination ~= nil then
+  local visits = 0
+  for worker_id in pairs(state.active_movers) do
+    local record = state.workers[worker_id]
+    if record == nil or record.destination == nil then
+      state.active_movers[worker_id] = nil
+    else
+      visits = visits + 1
       local entity = resolve_entity(record, "character")
       local destination = table_to_position(record.destination)
       if entity ~= nil and entity.valid and destination ~= nil then
@@ -714,6 +719,7 @@ function tick_worker_movement()
                 record.path_status = "failed"
                 record.status = "blocked"
                 record.blocker = "path request timed out twice"
+                unindex_worker_movement(record)
               end
             end
           elseif record.path_status == "ready" or record.path_status == "complete" then
@@ -765,6 +771,7 @@ function tick_worker_movement()
                 record.status = "blocked"
                 record.path_status = "failed"
                 record.blocker = "worker remained stuck after a second path request"
+                unindex_worker_movement(record)
               end
             end
           else
@@ -775,9 +782,15 @@ function tick_worker_movement()
         record.destination = nil
         record.status = "blocked"
         record.blocker = "worker or destination disappeared during movement"
+        unindex_worker_movement(record)
       end
     end
   end
+  state_repository.increment("worker.tick_iterations", visits)
+  state_repository.set_gauge(
+    "worker.active_movers",
+    #sorted_keys(state.active_movers)
+  )
 end
 
 function handle_path_request_finished(event)

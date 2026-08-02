@@ -157,6 +157,7 @@ function bridge_worker_step(payload)
       worker.walking_state = {walking = false, direction = defines.direction.north}
       record.status = "working"
       record.destination = nil
+      unindex_worker_movement(record)
       message = "arrived at the approved build position"
     else
       set_worker_destination(record, worker, destination, task_id)

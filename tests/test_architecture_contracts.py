@@ -1,5 +1,6 @@
 import ast
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -7,6 +8,7 @@ from factorio_companion.contracts import ACTION_CODECS, PROTOCOL_VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "factorio_companion"
+PRODUCTION_MOD = ROOT / "mods" / "factorio-companion_1.0.0"
 NEW_LAYERS = (
     PACKAGE / "contracts",
     PACKAGE / "domain",
@@ -74,6 +76,25 @@ class ArchitectureContractTests(unittest.TestCase):
         }
         self.assertEqual(manifest["action_types"], expected)
 
+    def test_lua_bridge_registry_matches_protocol_manifest(self):
+        manifest = json.loads(
+            (PACKAGE / "data" / "contracts" / "protocol-v2.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        bridge = (PRODUCTION_MOD / "fc" / "bridge.lua").read_text(
+            encoding="utf-8"
+        )
+        registered = set(
+            re.findall(
+                r'register_bridge_operation\(\s*"([^"]+)"',
+                bridge,
+            )
+        )
+        removed = set(manifest["removed_operations"])
+        self.assertTrue(removed.issubset(registered))
+        self.assertEqual(registered - removed, set(manifest["operations"]))
+
     def test_module_and_function_size_debt_is_explicit(self):
         exemptions = json.loads(
             (
@@ -105,6 +126,69 @@ class ArchitectureContractTests(unittest.TestCase):
                         f"large function without exemption: {relative}:{node.name}"
                     )
         self.assertEqual(failures, [])
+
+    def test_lua_composition_root_and_module_sizes(self):
+        exemptions = json.loads(
+            (
+                PACKAGE
+                / "data"
+                / "contracts"
+                / "architecture-exemptions.json"
+            ).read_text(encoding="utf-8")
+        )
+        large_modules = exemptions["large_lua_modules"]
+        control = (PRODUCTION_MOD / "control.lua").read_text(encoding="utf-8")
+        self.assertLessEqual(len(control.splitlines()), 300)
+        top_level_locals = sum(
+            1 for line in control.splitlines() if line.startswith("local ")
+        )
+        self.assertLessEqual(top_level_locals, 50)
+
+        failures = []
+        for path in sorted(PRODUCTION_MOD.rglob("*.lua")):
+            relative = path.relative_to(ROOT).as_posix()
+            line_count = len(path.read_text(encoding="utf-8").splitlines())
+            if line_count > 2_000 and relative not in large_modules:
+                failures.append(
+                    f"large Lua module without exemption: {relative} ({line_count})"
+                )
+        self.assertEqual(failures, [])
+
+    def test_only_state_repository_touches_factorio_storage(self):
+        failures = []
+        repository = PRODUCTION_MOD / "fc" / "state_repository.lua"
+        for path in sorted(PRODUCTION_MOD.rglob("*.lua")):
+            if path == repository:
+                continue
+            source = path.read_text(encoding="utf-8")
+            if "storage." in source or "storage[" in source:
+                failures.append(str(path.relative_to(ROOT)))
+        self.assertEqual(failures, [])
+
+    def test_lua_2_0_state_has_no_migration_chain(self):
+        repository = (
+            PRODUCTION_MOD / "fc" / "state_repository.lua"
+        ).read_text(encoding="utf-8")
+        self.assertIn('repository.MOD_VERSION = "2.0.0"', repository)
+        self.assertIn("repository.SCHEMA_VERSION = 1", repository)
+        self.assertIn("repository.PLAN_REVISION_SCHEMA = 6", repository)
+        self.assertNotIn("schema_version <", repository)
+        self.assertNotIn("storage.fc =", repository)
+
+    def test_worker_tick_uses_only_the_active_mover_index(self):
+        movement = (PRODUCTION_MOD / "fc" / "gui.lua").read_text(
+            encoding="utf-8"
+        )
+        start = movement.index("function tick_worker_movement()")
+        end = movement.index("function handle_path_request_finished", start)
+        tick = movement[start:end]
+        self.assertIn("for worker_id in pairs(state.active_movers)", tick)
+        self.assertNotIn("pairs(state.workers)", tick)
+        worker_runtime = (
+            PRODUCTION_MOD / "fc" / "worker_supply.lua"
+        ).read_text(encoding="utf-8")
+        self.assertIn("function index_worker_movement", worker_runtime)
+        self.assertIn("function unindex_worker_movement", worker_runtime)
 
     @staticmethod
     def _forbidden_imports(path, prefixes):

@@ -1835,6 +1835,7 @@ function apply_task_result(state, task, step, record, status, message)
         record.status = "idle"
         record.current_task = nil
         record.destination = nil
+        unindex_worker_movement(record)
       end
       if release_task_workers ~= nil then
         release_task_workers(task)

@@ -12,6 +12,9 @@ CONTROL = CONTROL_ROOT + "\n" + "\n".join(
     )
     for module in re.findall(r'require\("([^"]+)"\)', CONTROL_ROOT)
 )
+CONTROL += "\n" + (MOD_ROOT / "fc" / "state_repository.lua").read_text(
+    encoding="utf-8"
+)
 PRODUCTION_FIXTURE = Path(
     "mods/factorio-companion-test-helper_1.0.0/fixture.lua"
 ).read_text(encoding="utf-8")
@@ -19,6 +22,12 @@ PRODUCTION_MOD_LIST = json.loads(Path("mods/mod-list.json").read_text(encoding="
 
 
 class LuaStaticTests(unittest.TestCase):
+    def assert_bridge_operation(self, name):
+        self.assertRegex(
+            CONTROL,
+            rf'register_bridge_operation\(\s*"{re.escape(name)}"',
+        )
+
     def test_production_fixture_cannot_be_interrupted_by_enemy_attacks(self):
         self.assertIn(
             "game.map_settings.pollution.enabled = false",
@@ -71,7 +80,7 @@ class LuaStaticTests(unittest.TestCase):
     def test_task_and_worker_actions_are_exposed(self):
         self.assertIn('"upsert_task"', CONTROL)
         self.assertIn('"worker_step"', CONTROL)
-        self.assertIn('action == "tasks"', CONTROL)
+        self.assert_bridge_operation("tasks")
         self.assertIn("worker_build_entity", CONTROL)
 
     def test_worker_requires_approval_and_materials(self):
@@ -139,7 +148,10 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("defines.inventory.chest", CONTROL)
 
     def test_protocol_v2_is_durable_and_idempotent(self):
-        self.assertIn('action == "ack"', CONTROL)
+        self.assertIn(
+            'register_bridge_operation("ack", "mutation", "read", bridge_ack)',
+            CONTROL,
+        )
         self.assertIn("state.executed_actions", CONTROL)
         self.assertIn("idempotency_key", CONTROL)
         self.assertIn("revision_hash", CONTROL)
@@ -488,8 +500,8 @@ class LuaStaticTests(unittest.TestCase):
         )
 
     def test_richer_observations_and_catalog_are_exposed(self):
-        self.assertIn('action == "observe"', CONTROL)
-        self.assertIn('action == "catalog"', CONTROL)
+        self.assert_bridge_operation("observe")
+        self.assert_bridge_operation("catalog")
         self.assertIn("get_item_production_statistics", CONTROL)
         self.assertIn("crafting_categories", CONTROL)
         self.assertIn("offshore_pump_placements", CONTROL)
@@ -570,7 +582,7 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("mission_api.worker_configure_train", CONTROL)
         self.assertIn("mission_api.rail_carriage_action_valid", CONTROL)
         self.assertIn('domain == "rail-deliveries"', CONTROL)
-        self.assertIn('action == "rail_services"', CONTROL)
+        self.assert_bridge_operation("rail_services")
         self.assertIn("state.rail_services", CONTROL)
         self.assertIn("state.rail_deliveries", CONTROL)
         self.assertIn(
@@ -684,8 +696,14 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn('domain ~= "supply-stock"', CONTROL)
         self.assertIn('if domain == "supply-stock" then', CONTROL)
 
-    def test_schema_nine_campaigns_world_state_and_package_execution_are_present(self):
-        self.assertIn("SCHEMA_VERSION = 9", CONTROL)
+    def test_schema_one_context_state_and_package_execution_are_present(self):
+        self.assertIn("repository.SCHEMA_VERSION = 1", CONTROL)
+        self.assertIn('root_key = "factorio_companion"', CONTROL)
+        self.assertIn('missions = "mission"', CONTROL)
+        self.assertIn('plans = "planning"', CONTROL)
+        self.assertIn('executions = "execution"', CONTROL)
+        self.assertIn('input_endpoints = "world"', CONTROL)
+        self.assertIn("repository.FRESH_SAVE_ERROR", CONTROL)
         self.assertIn("state.catalog_profiles", CONTROL)
         self.assertIn("state.catalog_ledgers", CONTROL)
         self.assertIn("state.architecture_quotes", CONTROL)
@@ -769,18 +787,18 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("game.get_entity_by_unit_number", CONTROL)
         self.assertIn("force.set_cease_fire(enemy, true)", CONTROL)
         self.assertIn("enemy.set_cease_fire(force, true)", CONTROL)
-        self.assertIn('action == "inputs"', CONTROL)
-        self.assertIn('action == "fluid_inputs"', CONTROL)
+        self.assert_bridge_operation("inputs")
+        self.assert_bridge_operation("fluid_inputs")
         self.assertIn("state.fluid_endpoints", CONTROL)
         self.assertIn("state.fluid_rate_allocations", CONTROL)
         self.assertIn("mission_api.store_fluid_endpoint", CONTROL)
         self.assertIn("mission_api.worker_register_fluid", CONTROL)
         self.assertIn('action_type == "register_fluid"', CONTROL)
         self.assertIn('if action == "fluid" then', CONTROL)
-        self.assertIn('action == "site_context"', CONTROL)
+        self.assert_bridge_operation("site_context")
         self.assertIn("prototype.mineable_properties", CONTROL)
         self.assertIn("mineable_products = mineable_products", CONTROL)
-        self.assertIn('action == "work_package_step"', CONTROL)
+        self.assert_bridge_operation("work_package_step")
         self.assertIn("runtime_work_package_summary", CONTROL)
         self.assertIn("payload.runtime_summary == true", CONTROL)
         self.assertIn("payload.compact == true", CONTROL)
@@ -799,11 +817,11 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("local cutoff_tick = game.tick - window_ticks", CONTROL)
         self.assertIn("worker_id = record.id", CONTROL)
         self.assertIn("queued behind overlapping reservation", CONTROL)
-        self.assertIn('action == "technologies"', CONTROL)
-        self.assertIn('action == "capabilities"', CONTROL)
-        self.assertIn('action == "stage_mission"', CONTROL)
-        self.assertIn('action == "mission_step"', CONTROL)
-        self.assertIn('action == "queue_research"', CONTROL)
+        self.assert_bridge_operation("technologies")
+        self.assert_bridge_operation("capabilities")
+        self.assert_bridge_operation("stage_mission")
+        self.assert_bridge_operation("mission_step")
+        self.assert_bridge_operation("queue_research")
         self.assertIn("state.mission_grants", CONTROL)
         self.assertIn("state.input_rate_allocations", CONTROL)
         self.assertIn("mission input capacity exceeded", CONTROL)
@@ -813,29 +831,29 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("pause_and_release_inputs_on_complete", CONTROL)
         self.assertIn("entity.active = false", CONTROL)
         self.assertIn("force.add_research", CONTROL)
-        self.assertIn("state.world_profiles", CONTROL)
+        self.assertIn('world_profiles = "world"', CONTROL)
         self.assertIn("state.survey_sectors", CONTROL)
         self.assertIn("state.resource_patches", CONTROL)
         self.assertIn("state.bootstrap_states", CONTROL)
-        self.assertIn('action == "world_profile"', CONTROL)
-        self.assertIn('action == "world_survey"', CONTROL)
-        self.assertIn('action == "survey_sectors"', CONTROL)
-        self.assertIn('action == "resource_patches"', CONTROL)
-        self.assertIn('action == "begin_bootstrap"', CONTROL)
-        self.assertIn('action == "bootstrap_state"', CONTROL)
-        self.assertIn('action == "bootstrap_start"', CONTROL)
-        self.assertIn('action == "bootstrap_status"', CONTROL)
-        self.assertIn('action == "bootstrap_step"', CONTROL)
+        self.assert_bridge_operation("world_profile")
+        self.assert_bridge_operation("world_survey")
+        self.assert_bridge_operation("survey_sectors")
+        self.assert_bridge_operation("resource_patches")
+        self.assert_bridge_operation("begin_bootstrap")
+        self.assert_bridge_operation("bootstrap_state")
+        self.assert_bridge_operation("bootstrap_start")
+        self.assert_bridge_operation("bootstrap_status")
+        self.assert_bridge_operation("bootstrap_step")
         self.assertIn("mission_api.bridge_bootstrap_finalize", CONTROL)
         self.assertIn(
             "bootstrap requires construction commits from two workers",
             CONTROL,
         )
         self.assertIn('"bootstrap_complete"', CONTROL)
-        self.assertIn('action == "bootstrap_cancel"', CONTROL)
-        self.assertIn('action == "template_catalog"', CONTROL)
-        self.assertIn('action == "layout_quote"', CONTROL)
-        self.assertIn("state.geometry_template_catalog", CONTROL)
+        self.assert_bridge_operation("bootstrap_cancel")
+        self.assert_bridge_operation("template_catalog")
+        self.assert_bridge_operation("layout_quote")
+        self.assertIn('geometry_template_catalog = "planning"', CONTROL)
         self.assertIn("bootstrap.inventory_manifest_hash", CONTROL)
         self.assertIn("bootstrap.inventory_ledger", CONTROL)
         self.assertIn("bootstrap.action_progress", CONTROL)

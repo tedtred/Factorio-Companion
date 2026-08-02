@@ -1193,6 +1193,7 @@ mission_api.bridge_bootstrap_cancel = function(payload)
       record.current_package = nil
       record.destination = nil
       record.path = {}
+      unindex_worker_movement(record)
     end
     if worker ~= nil and worker.valid then
       worker.walking_state = {
