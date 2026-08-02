@@ -8,7 +8,6 @@
   "large_functions": {
     "factorio_companion/capabilities/mining.py": "behavior-preserving mining-field compiler transaction",
     "factorio_companion/capabilities/smelting.py": "behavior-preserving smelting and input-route transactions",
-    "factorio_companion/capabilities/sulfuric_electronics.py": "behavior-preserving sulfuric-electronics compiler transaction",
     "factorio_companion/fresh_bootstrap.py": "1.x bootstrap compiler decomposition debt",
     "factorio_companion/adapters/mission_coordinator.py": "behavior-preserving mission coordination transactions",
     "factorio_companion/rail_planner.py": "1.x rail compiler decomposition debt"
