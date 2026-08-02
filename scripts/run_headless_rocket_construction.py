@@ -187,7 +187,7 @@ def drive(
             )
         completed_actions = sum(
             len(package.completed_action_ids)
-            for package in task.work_packages
+            for package in task.packages
         )
         if (
             exercise_restarts
@@ -234,7 +234,7 @@ def drive(
             package_progress = ", ".join(
                 f"{package.id}:{package.status.value}"
                 f"/{package.current_batch}:{package.current_action}"
-                for package in task.work_packages
+                for package in task.packages
             )
             parts = ""
             if report and report.get("rocket_silos"):
@@ -430,6 +430,7 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=600)
     parser.add_argument("--keep-container", action="store_true")
     parser.add_argument("--skip-restarts", action="store_true")
+    parser.add_argument("--validate-only", action="store_true")
     args = parser.parse_args()
 
     scenario = HeadlessScenario(
@@ -438,11 +439,14 @@ def main() -> int:
         ROOT / "artifacts" / "headless-rocket-construction",
         args.keep_container,
     )
+    stage = "startup"
     try:
+        stage = "prepare"
         scenario.prepare()
         scenario.start(scenario.create_save())
         prepare_world(scenario)
         bridge = scenario.bridge()
+        stage = "compile"
         plan, mission = make_plan(bridge)
         (scenario.artifact_dir / "plan.json").write_text(
             json.dumps(plan.to_dict(), indent=2, sort_keys=True),
@@ -462,6 +466,10 @@ def main() -> int:
             f"{dict(sorted(counts.items()))}",
             flush=True,
         )
+        if args.validate_only:
+            scenario.assert_clean_logs()
+            return 0
+        stage = "stage"
         bridge.stage_mission(mission)
         approval = scenario.remote(
             "factorio_companion_test_helper",
@@ -478,12 +486,14 @@ def main() -> int:
                 f"mission envelope did not grant subplan: {staged}"
             )
         task_id = execution_id_for_plan(plan.to_dict())
+        stage = "execute"
         bridge, restarts = drive(
             scenario,
             task_id,
             args.timeout,
             exercise_restarts=not args.skip_restarts,
         )
+        stage = "verify"
         result = assert_acceptance(
             scenario,
             bridge,
@@ -499,12 +509,17 @@ def main() -> int:
         )
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
-    except (
-        AssertionError,
-        BridgeError,
-        RuntimeError,
-        TimeoutError,
-    ) as exc:
+    except Exception as exc:
+        scenario.capture_failure(
+            exc,
+            stage=stage,
+            command=(
+                "python scripts/run_headless_rocket_construction.py "
+                f"--timeout {args.timeout:g}"
+                + (" --skip-restarts" if args.skip_restarts else "")
+                + (" --validate-only" if args.validate_only else "")
+            ),
+        )
         print(
             f"headless rocket construction scenario failed: {exc}",
             file=sys.stderr,

@@ -131,3 +131,11 @@ matching hashes, and created zero duplicates. Its balanced advanced-oil graph
 consumed all three refinery fractions and measured `12.02` rocket fuel/min
 against the approved `9.0` minimum. Evidence is in
 `artifacts/headless-rocket-fuel/result.json`.
+
+Rocket construction was certified with `401` typed actions and two physical
+workers contributing `219` and `182` commits. The execution survived a service
+restart and a save reload while the silo was charging, retained exact material
+accounting and matching hashes, created zero duplicates, and replayed completed
+packages without mutation. The approved silo completed all `50` Base 2.0 rocket
+parts and held an assembled rocket. Evidence is in
+`artifacts/headless-rocket-construction/result.json`.

@@ -438,6 +438,20 @@ class ArchitectureContractTests(unittest.TestCase):
         adapter = (PACKAGE / "adapters" / "rcon.py").read_text(encoding="utf-8")
         self.assertNotIn('_required_mapping(response, "task")', adapter)
 
+    def test_headless_drivers_use_the_execution_state_package_projection(self):
+        failures = []
+        for path in sorted((ROOT / "scripts").glob("run_headless_*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Attribute)
+                    and node.attr == "work_packages"
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id in {"execution", "task"}
+                ):
+                    failures.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+        self.assertEqual(failures, [])
+
     @staticmethod
     def _forbidden_imports(path, prefixes):
         failures = []

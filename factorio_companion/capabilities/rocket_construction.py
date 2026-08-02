@@ -15,6 +15,9 @@ from factorio_companion.capabilities.site_support import (
     distance_squared as _distance_squared,
 )
 from factorio_companion.capabilities.site_support import (
+    position_in_zone as _position_in_zone,
+)
+from factorio_companion.capabilities.site_support import (
     position_tile as _position_tile,
 )
 from factorio_companion.capabilities.site_support import (
@@ -108,8 +111,12 @@ class RocketConstructionCapabilityPlanner:
             reasons.append(f"placement item {machine.item} is not currently available")
         if not self._silo_endpoints(machine.item):
             reasons.append("no registered rocket-silo construction item is available")
-        if not (self.snapshot.site_context or {}).get("power_poles"):
-            reasons.append("rocket construction has no existing power anchor")
+        zone = self._approved_zone()
+        if not any(
+            _position_in_zone(Position.from_dict(value.get("position")), zone)
+            for value in (self.snapshot.site_context or {}).get("power_poles", [])
+        ):
+            reasons.append("rocket construction has no in-zone power anchor")
         return not reasons, tuple(dict.fromkeys(reasons))
 
     def quote(
@@ -214,6 +221,7 @@ class RocketConstructionCapabilityPlanner:
         )
         silo_endpoint = self._silo_endpoints(machine.item)[0]
         context = self.snapshot.site_context or {}
+        zone = self._approved_zone()
         pole_name = select_pole_name(capabilities)
         if not pole_name:
             raise MissionStrategyRequired(
@@ -571,6 +579,10 @@ class RocketConstructionCapabilityPlanner:
             (
                 Position.from_dict(value.get("position"))
                 for value in context.get("power_poles", [])
+                if _position_in_zone(
+                    Position.from_dict(value.get("position")),
+                    zone,
+                )
             ),
             key=lambda position: (
                 _distance_squared(position, silo_position),
@@ -587,6 +599,22 @@ class RocketConstructionCapabilityPlanner:
             belt_tiles,
             add_build,
         )
+
+        outside = [
+            action
+            for action in actions
+            if action.payload.get("position")
+            and not _position_in_zone(
+                Position.from_dict(action.payload["position"]),
+                zone,
+            )
+        ]
+        if outside:
+            position = Position.from_dict(outside[0].payload["position"])
+            raise MissionStrategyRequired(
+                "rocket-construction geometry leaves the approved zone at "
+                f"{position.x:g},{position.y:g} ({outside[0].id})"
+            )
 
         packages = _make_work_packages(
             actions,
@@ -724,3 +752,11 @@ class RocketConstructionCapabilityPlanner:
         )
         self._compiled[sketch.id] = plan
         return plan
+
+    def _approved_zone(self) -> dict[str, Any]:
+        for zone in self.mission.envelope.expansion_zones:
+            if str(zone.get("surface", "")) == "nauvis":
+                return dict(zone.get("area") or zone)
+        raise MissionStrategyRequired(
+            "rocket construction requires an approved Nauvis expansion zone"
+        )
