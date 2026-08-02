@@ -3,19 +3,13 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
-from factorio_companion.contracts.models.world import (
-    Observation,
-)
 from factorio_companion.contracts.models.factory import (
     ArchitectureQuote,
     CatalogProfile,
-)
-from factorio_companion.contracts.models.topology import (
-    PlanSketch,
-    StrategyCandidate,
 )
 from factorio_companion.contracts.models.planning import (
     PlanRevision,
@@ -23,16 +17,21 @@ from factorio_companion.contracts.models.planning import (
 from factorio_companion.contracts.models.runtime import (
     Alert,
 )
-from .domain.world import CatalogIdentity, CatalogSnapshot
-from .world_state import BootstrapState, SurveySector, WorldProfile
+from factorio_companion.contracts.models.topology import (
+    PlanSketch,
+    StrategyCandidate,
+)
+from factorio_companion.contracts.models.world import (
+    Observation,
+)
 
+from .domain.world import CatalogIdentity, CatalogSnapshot
+from .persistence.schema import FreshDatabaseRequired as FreshDatabaseRequired
+from .persistence.schema import initialize_schema
+from .world_state import BootstrapState, SurveySector, WorldProfile
 
 PRODUCT_MAJOR_VERSION = 2
 SCHEMA_VERSION = 1
-
-
-class FreshDatabaseRequired(RuntimeError):
-    """Raised when a Companion 1.x database is supplied to the 2.0 service."""
 
 
 class CompanionStateStore:
@@ -924,256 +923,8 @@ class CompanionStateStore:
         return row is not None
 
     def _initialize_schema(self) -> None:
-        tables = {
-            str(row[0])
-            for row in self.connection.execute(
-                """
-                SELECT name
-                FROM sqlite_master
-                WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
-                """
-            ).fetchall()
-        }
-        if tables:
-            if "companion_metadata" not in tables:
-                raise FreshDatabaseRequired(
-                    "Factorio Companion 2.0 requires a fresh SQLite database; "
-                    "the existing database was left untouched."
-                )
-            metadata = self.connection.execute(
-                """
-                SELECT product_major, schema_version
-                FROM companion_metadata
-                WHERE singleton = 1
-                """
-            ).fetchone()
-            if metadata is None or (
-                int(metadata["product_major"]) != PRODUCT_MAJOR_VERSION
-                or int(metadata["schema_version"]) != SCHEMA_VERSION
-            ):
-                raise FreshDatabaseRequired(
-                    "Factorio Companion 2.0 requires a fresh SQLite database; "
-                    "the existing database was left untouched."
-                )
-            return
-
-        self.connection.executescript(
-            """
-            CREATE TABLE companion_metadata(
-                singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-                product_major INTEGER NOT NULL,
-                schema_version INTEGER NOT NULL,
-                created_at REAL NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS conversation_turns(
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                player_index INTEGER NOT NULL,
-                role TEXT NOT NULL,
-                content TEXT NOT NULL,
-                created_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_conversation_player
-                ON conversation_turns(player_index, id);
-
-            CREATE TABLE IF NOT EXISTS player_memory(
-                player_index INTEGER NOT NULL,
-                key TEXT NOT NULL,
-                value_json TEXT NOT NULL,
-                updated_at REAL NOT NULL,
-                PRIMARY KEY(player_index, key)
-            );
-
-            CREATE TABLE IF NOT EXISTS observations(
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                player_index INTEGER NOT NULL,
-                category TEXT NOT NULL,
-                tick INTEGER NOT NULL,
-                force_name TEXT NOT NULL,
-                surface TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                created_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_observations_player
-                ON observations(player_index, id);
-
-            CREATE TABLE IF NOT EXISTS planner_artifacts(
-                plan_id TEXT NOT NULL,
-                revision INTEGER NOT NULL,
-                revision_hash TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                created_at REAL NOT NULL,
-                PRIMARY KEY(plan_id, revision)
-            );
-
-            CREATE TABLE IF NOT EXISTS alerts(
-                fingerprint TEXT PRIMARY KEY,
-                player_index INTEGER NOT NULL,
-                kind TEXT NOT NULL,
-                severity TEXT NOT NULL,
-                message TEXT NOT NULL,
-                force_name TEXT NOT NULL,
-                surface TEXT NOT NULL,
-                tick INTEGER NOT NULL,
-                payload_json TEXT NOT NULL,
-                first_seen REAL NOT NULL,
-                last_seen REAL NOT NULL,
-                last_emitted REAL NOT NULL,
-                resolved INTEGER NOT NULL DEFAULT 0
-            );
-
-            CREATE TABLE IF NOT EXISTS model_traces(
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                player_index INTEGER NOT NULL,
-                request_json TEXT NOT NULL,
-                response_json TEXT NOT NULL,
-                error TEXT NOT NULL,
-                created_at REAL NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS tool_traces(
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_kind TEXT NOT NULL,
-                player_index INTEGER NOT NULL,
-                tool_name TEXT NOT NULL,
-                permission TEXT NOT NULL,
-                context_json TEXT NOT NULL,
-                arguments_json TEXT NOT NULL,
-                result_json TEXT NOT NULL,
-                error TEXT NOT NULL,
-                created_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_tool_traces_player
-                ON tool_traces(player_index, id);
-            CREATE INDEX IF NOT EXISTS idx_tool_traces_name
-                ON tool_traces(tool_name, id);
-
-            CREATE TABLE IF NOT EXISTS processed_events(
-                event_id INTEGER PRIMARY KEY,
-                processed_at REAL NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS plan_sketches(
-                sketch_id TEXT PRIMARY KEY,
-                mission_id TEXT NOT NULL,
-                stage_id TEXT NOT NULL,
-                capability_fingerprint TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                created_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_plan_sketches_mission
-                ON plan_sketches(mission_id, stage_id);
-
-            CREATE TABLE IF NOT EXISTS strategy_candidates(
-                candidate_id TEXT PRIMARY KEY,
-                sketch_id TEXT NOT NULL,
-                planner_id TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                created_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_strategy_candidates_sketch
-                ON strategy_candidates(sketch_id, candidate_id);
-
-            CREATE TABLE IF NOT EXISTS mission_summaries(
-                mission_id TEXT PRIMARY KEY,
-                player_index INTEGER NOT NULL,
-                summary TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                updated_at REAL NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS catalog_profiles(
-                profile_id TEXT NOT NULL,
-                manifest_hash TEXT NOT NULL,
-                source_game_version TEXT NOT NULL,
-                runtime_game_version TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                created_at REAL NOT NULL,
-                PRIMARY KEY(profile_id, manifest_hash)
-            );
-
-            CREATE TABLE catalog_snapshots(
-                force_name TEXT NOT NULL,
-                capability_fingerprint TEXT NOT NULL,
-                game_version TEXT NOT NULL,
-                mod_versions_json TEXT NOT NULL,
-                recipes_json TEXT NOT NULL,
-                machines_json TEXT NOT NULL,
-                items_json TEXT NOT NULL,
-                entities_json TEXT NOT NULL,
-                resources_json TEXT NOT NULL,
-                created_at REAL NOT NULL,
-                PRIMARY KEY(
-                    force_name,
-                    capability_fingerprint,
-                    game_version,
-                    mod_versions_json
-                )
-            );
-
-            CREATE TABLE IF NOT EXISTS architecture_quotes(
-                mission_id TEXT NOT NULL,
-                architecture TEXT NOT NULL,
-                capability_fingerprint TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                created_at REAL NOT NULL,
-                PRIMARY KEY(
-                    mission_id,
-                    architecture,
-                    capability_fingerprint
-                )
-            );
-            CREATE INDEX IF NOT EXISTS idx_architecture_quotes_mission
-                ON architecture_quotes(mission_id, created_at);
-
-            CREATE TABLE IF NOT EXISTS catalog_planning(
-                mission_id TEXT PRIMARY KEY,
-                profile_hash TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                updated_at REAL NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS world_profile_cache(
-                profile_fingerprint TEXT PRIMARY KEY,
-                surface TEXT NOT NULL,
-                force_name TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                observed_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_world_profile_surface
-                ON world_profile_cache(surface, force_name, observed_at);
-
-            CREATE TABLE IF NOT EXISTS survey_summaries(
-                profile_fingerprint TEXT NOT NULL,
-                sector_id TEXT NOT NULL,
-                surface TEXT NOT NULL,
-                force_name TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                observed_at REAL NOT NULL,
-                PRIMARY KEY(profile_fingerprint, sector_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_survey_summaries_world
-                ON survey_summaries(
-                    profile_fingerprint,
-                    surface,
-                    force_name
-                );
-
-            CREATE TABLE IF NOT EXISTS bootstrap_notes(
-                bootstrap_id TEXT PRIMARY KEY,
-                profile_fingerprint TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                observed_at REAL NOT NULL
-            );
-            """
+        initialize_schema(
+            self.connection,
+            product_major=PRODUCT_MAJOR_VERSION,
+            schema_version=SCHEMA_VERSION,
         )
-        self.connection.execute(
-            """
-            INSERT INTO companion_metadata(
-                singleton, product_major, schema_version, created_at
-            ) VALUES (1, ?, ?, ?)
-            """,
-            (PRODUCT_MAJOR_VERSION, SCHEMA_VERSION, time.time()),
-        )
-        self.connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-        self.connection.commit()
