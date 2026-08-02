@@ -12,8 +12,8 @@ if str(ROOT) not in sys.path:
 
 from factorio_companion.bridge import BridgeError
 from factorio_companion.copilot_models import MissionStage, MissionStatus
+from factorio_companion.capabilities.rocket_launch import RocketLaunchCapabilityPlanner
 from factorio_companion.mission_engine import (
-    RocketLaunchCapabilityPlanner,
     RuleBasedMissionStrategist,
 )
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot

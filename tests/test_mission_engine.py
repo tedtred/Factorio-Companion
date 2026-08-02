@@ -22,30 +22,32 @@ from factorio_companion.copilot_models import (
     ValidationIssue,
     WorkPackage,
 )
+from factorio_companion.capabilities.advanced_oil import AdvancedOilComponentsCapabilityPlanner
+from factorio_companion.capabilities.fish import FishGatheringCapabilityPlanner
+from factorio_companion.capabilities.fluid_chemistry import FluidChemistryCapabilityPlanner
+from factorio_companion.capabilities.mining import MiningCapabilityPlanner
+from factorio_companion.capabilities.observation import ObservationCapabilityPlanner
+from factorio_companion.capabilities.rocket_construction import RocketConstructionCapabilityPlanner
+from factorio_companion.capabilities.rocket_launch import RocketLaunchCapabilityPlanner
+from factorio_companion.capabilities.science_labs import ScienceLabCapabilityPlanner
+from factorio_companion.capabilities.smelting import SmeltingCapabilityPlanner
+from factorio_companion.capabilities.solid_assembly import SolidAssemblyCapabilityPlanner
+from factorio_companion.capabilities.uranium import UraniumProcessingCapabilityPlanner
+from factorio_companion.capabilities.water_assembly import WaterFedAssemblyCapabilityPlanner
+from factorio_companion.capabilities.site_support import (
+    bind_explicit_power_connections,
+    bounded_outside_corridor_path,
+    planned_natural_clearances,
+    resource_patch_blockers,
+    site_transport_discharge_tiles,
+)
+from factorio_companion.contracts.errors import TopologyValidationError
 from factorio_companion.mission_engine import (
-    AdvancedOilComponentsCapabilityPlanner,
-    FishGatheringCapabilityPlanner,
-    FluidChemistryCapabilityPlanner,
-    MiningCapabilityPlanner,
     MissionBlueprintCompiler,
     MissionEngine,
-    ObservationCapabilityPlanner,
-    RocketConstructionCapabilityPlanner,
-    RocketLaunchCapabilityPlanner,
     RuleBasedMissionStrategist,
-    ScienceLabCapabilityPlanner,
-    SmeltingCapabilityPlanner,
-    SolidAssemblyCapabilityPlanner,
-    TopologyValidationError,
-    UraniumProcessingCapabilityPlanner,
-    WaterFedAssemblyCapabilityPlanner,
-    _bind_explicit_power_connections,
-    _bounded_outside_corridor_path,
-    _planned_natural_clearances,
-    _resource_patch_blockers,
-    _select_strategy_candidate,
-    _site_transport_discharge_tiles,
 )
+from factorio_companion.mission_planner import select_strategy_candidate
 from factorio_companion.models import BridgeEvent, PlayerSnapshot, Position, WorldSnapshot
 from factorio_companion.procedural_planner import (
     Direction,
@@ -189,7 +191,7 @@ class StubProceduralPlanner:
 
 
 class MissionEngineTests(unittest.TestCase):
-    def test_site_transport_discharge_tiles_follow_existing_belt_direction(self):
+    def testsite_transport_discharge_tiles_follow_existing_belt_direction(self):
         context = {
             "blockers": [
                 {
@@ -221,7 +223,7 @@ class MissionEngineTests(unittest.TestCase):
             ]
         }
 
-        discharge = _site_transport_discharge_tiles(context)
+        discharge = site_transport_discharge_tiles(context)
 
         self.assertIn((9, 20), discharge)
         self.assertIn((29, 41), discharge)
@@ -236,8 +238,8 @@ class MissionEngineTests(unittest.TestCase):
         )
         self.assertNotIn((70, 79), discharge)
 
-    def test_resource_patch_blockers_preserve_surveyed_expansion_space(self):
-        blockers = _resource_patch_blockers(
+    def testresource_patch_blockers_preserve_surveyed_expansion_space(self):
+        blockers = resource_patch_blockers(
             {
                 "input_endpoints": [
                     {
@@ -278,8 +280,8 @@ class MissionEngineTests(unittest.TestCase):
             ],
         )
 
-    def test_resource_patch_blockers_reserve_service_margin_for_untouched_patch(self):
-        blockers = _resource_patch_blockers(
+    def testresource_patch_blockers_reserve_service_margin_for_untouched_patch(self):
+        blockers = resource_patch_blockers(
             {
                 "resource_patch_clusters": [
                     {
@@ -545,7 +547,7 @@ class MissionEngineTests(unittest.TestCase):
         self.assertEqual(reasons, ("domain mining is not advanced oil components",))
 
     def test_outside_corridor_router_searches_both_sides(self):
-        path = _bounded_outside_corridor_path(
+        path = bounded_outside_corridor_path(
             Position(0, 0),
             Position(10, 10),
             {
@@ -656,7 +658,7 @@ class MissionEngineTests(unittest.TestCase):
             ),
         )
 
-        bound = _bind_explicit_power_connections(
+        bound = bind_explicit_power_connections(
             plan,
             catalog,
             {
@@ -826,7 +828,7 @@ class MissionEngineTests(unittest.TestCase):
             ),
         )
 
-        bound = _bind_explicit_power_connections(
+        bound = bind_explicit_power_connections(
             plan,
             catalog,
             {
@@ -1540,7 +1542,7 @@ class MissionEngineTests(unittest.TestCase):
             material_quote={"transport-belt": 75},
         )
         self.assertEqual(
-            _select_strategy_candidate(
+            select_strategy_candidate(
                 (modest, refreshed),
                 previous,
                 reconsider=True,
@@ -1548,7 +1550,7 @@ class MissionEngineTests(unittest.TestCase):
             refreshed,
         )
         self.assertEqual(
-            _select_strategy_candidate(
+            select_strategy_candidate(
                 (improved, refreshed),
                 previous,
                 reconsider=True,
@@ -2951,7 +2953,7 @@ class MissionEngineTests(unittest.TestCase):
             ]
         }
 
-        clearances = _planned_natural_clearances(
+        clearances = planned_natural_clearances(
             plan,
             context,
             catalog,
@@ -5391,7 +5393,7 @@ class MissionEngineTests(unittest.TestCase):
         refinery = catalog.machines["oil-refinery"]
         refinery_recipe = catalog.recipes["basic-oil-processing"]
         self.assertEqual(
-            planner._recipe_fluid_connection(
+            planner.infrastructure.recipe_fluid_connection(
                 refinery,
                 refinery_recipe,
                 "crude-oil",
@@ -5403,7 +5405,7 @@ class MissionEngineTests(unittest.TestCase):
             Position(-2.5, 1.5),
         )
         self.assertEqual(
-            planner._recipe_fluid_connection(
+            planner.infrastructure.recipe_fluid_connection(
                 refinery,
                 refinery_recipe,
                 "petroleum-gas",

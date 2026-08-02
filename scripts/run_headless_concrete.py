@@ -16,9 +16,9 @@ from factorio_companion.copilot_models import (
     MissionStage,
     MissionState,
 )
+from factorio_companion.capabilities.water_assembly import WaterFedAssemblyCapabilityPlanner
 from factorio_companion.mission_engine import (
     RuleBasedMissionStrategist,
-    WaterFedAssemblyCapabilityPlanner,
 )
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
 from factorio_companion.procedural_planner import PrototypeCatalog

@@ -17,7 +17,7 @@ from factorio_companion.generic_production import (
     GenericProductionCompiler,
     validate_generic_topology,
 )
-from factorio_companion.mission_engine import GenericProductionCapabilityPlanner
+from factorio_companion.capabilities.generic_production_capability import GenericProductionCapabilityPlanner
 from factorio_companion.models import (
     Direction,
     PlayerSnapshot,

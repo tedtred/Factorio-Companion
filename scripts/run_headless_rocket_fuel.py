@@ -17,8 +17,8 @@ from factorio_companion.copilot_models import (
     MissionStage,
     MissionState,
 )
+from factorio_companion.capabilities.rocket_propellant import RocketPropellantCapabilityPlanner
 from factorio_companion.mission_engine import (
-    RocketPropellantCapabilityPlanner,
     RuleBasedMissionStrategist,
 )
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot

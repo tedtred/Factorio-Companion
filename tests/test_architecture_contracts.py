@@ -105,6 +105,45 @@ class ArchitectureContractTests(unittest.TestCase):
                     )
         self.assertEqual(failures, [])
 
+    def test_gameplay_capabilities_live_outside_mission_engine(self):
+        source = (PACKAGE / "mission_engine.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        embedded = [
+            node.name
+            for node in tree.body
+            if isinstance(node, ast.ClassDef)
+            and node.name.endswith("CapabilityPlanner")
+        ]
+        self.assertEqual(embedded, [])
+
+        required = {"supports", "quote", "compile", "verify"}
+        incomplete = []
+        for path in python_files(PACKAGE / "capabilities"):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in tree.body:
+                if not isinstance(node, ast.ClassDef):
+                    continue
+                if not node.name.endswith("CapabilityPlanner"):
+                    continue
+                members = {
+                    child.name
+                    for child in node.body
+                    if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef)
+                }
+                members.update(
+                    target.id
+                    for child in node.body
+                    if isinstance(child, ast.Assign)
+                    for target in child.targets
+                    if isinstance(target, ast.Name)
+                )
+                missing = required - members
+                if missing:
+                    incomplete.append(
+                        f"{path.relative_to(ROOT)}:{node.name}:{sorted(missing)}"
+                    )
+        self.assertEqual(incomplete, [])
+
     def test_protocol_manifest_matches_action_codecs(self):
         manifest = json.loads(
             (PACKAGE / "data" / "contracts" / "protocol-v2.json").read_text(

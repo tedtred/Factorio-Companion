@@ -1,5 +1,10 @@
 """Stable protocol contracts at the Factorio process boundary."""
 
+from .errors import (
+    MissionEngineError,
+    MissionStrategyRequired,
+    TopologyValidationError,
+)
 from .mission import decode_mission, encode_mission
 from .plan_revision import (
     decode_execution,
@@ -18,6 +23,9 @@ __all__ = [
     "ACTION_CODECS",
     "PROTOCOL_VERSION",
     "ActionCodecError",
+    "MissionEngineError",
+    "MissionStrategyRequired",
+    "TopologyValidationError",
     "decode_action",
     "decode_execution",
     "decode_mission",

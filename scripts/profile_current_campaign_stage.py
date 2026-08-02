@@ -12,9 +12,9 @@ if str(ROOT) not in sys.path:
 
 from factorio_companion.bridge import FactorioBridge
 from factorio_companion import procedural_planner
+from factorio_companion.capabilities.solid_assembly import SolidAssemblyCapabilityPlanner
 from factorio_companion.mission_engine import (
     MissionEngine,
-    SolidAssemblyCapabilityPlanner,
 )
 from factorio_companion.procedural_planner import PrototypeCatalog
 from factorio_companion.rcon import RconClient

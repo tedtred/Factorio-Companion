@@ -55,10 +55,10 @@ from factorio_companion.fresh_foreman import (
 from factorio_companion.geometry_templates import (
     GeometryTemplateRegistry,
 )
+from factorio_companion.capabilities.mining import MiningCapabilityPlanner
+from factorio_companion.capabilities.smelting import SmeltingCapabilityPlanner
 from factorio_companion.mission_engine import (
     MissionEngine,
-    MiningCapabilityPlanner,
-    SmeltingCapabilityPlanner,
 )
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
 from factorio_companion.mission_planner import TechnologyGraph

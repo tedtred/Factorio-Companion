@@ -17,8 +17,8 @@ from factorio_companion.copilot_models import (
     MissionState,
     MissionStatus,
 )
+from factorio_companion.capabilities.fish import FishGatheringCapabilityPlanner
 from factorio_companion.mission_engine import (
-    FishGatheringCapabilityPlanner,
     RuleBasedMissionStrategist,
 )
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot

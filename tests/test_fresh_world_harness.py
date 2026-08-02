@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from factorio_companion.models import Position
-from factorio_companion.mission_engine import MiningCapabilityPlanner
+from factorio_companion.capabilities.mining import MiningCapabilityPlanner
 from scripts.run_headless_60spm import FRESH_TEST_MARKER_MOD
 from scripts.run_headless_fresh_campaign import (
     assert_power_gate,

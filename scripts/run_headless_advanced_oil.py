@@ -17,8 +17,8 @@ from factorio_companion.copilot_models import (
     MissionStage,
     MissionState,
 )
+from factorio_companion.capabilities.advanced_oil import AdvancedOilComponentsCapabilityPlanner
 from factorio_companion.mission_engine import (
-    AdvancedOilComponentsCapabilityPlanner,
     RuleBasedMissionStrategist,
 )
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot

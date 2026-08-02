@@ -17,8 +17,8 @@ from factorio_companion.copilot_models import (
     MissionStage,
     MissionState,
 )
+from factorio_companion.capabilities.fluid_chemistry import FluidChemistryCapabilityPlanner
 from factorio_companion.mission_engine import (
-    FluidChemistryCapabilityPlanner,
     RuleBasedMissionStrategist,
 )
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot

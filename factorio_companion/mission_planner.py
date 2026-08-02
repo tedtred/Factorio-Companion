@@ -530,6 +530,33 @@ def should_replan(
     return material_improved or power_improved or area_improved or headroom_improved
 
 
+def select_strategy_candidate(
+    candidates: Iterable[StrategyCandidate],
+    previous: StrategyCandidate | None,
+    *,
+    reconsider: bool,
+) -> StrategyCandidate | None:
+    supported = [candidate for candidate in candidates if candidate.supported]
+    if not supported:
+        return None
+    best = supported[0]
+    if previous is None:
+        return best
+    refreshed = next(
+        (
+            candidate
+            for candidate in supported
+            if candidate.planner_id == previous.planner_id
+        ),
+        None,
+    )
+    if refreshed is None:
+        return best
+    if not reconsider or best.planner_id == refreshed.planner_id:
+        return refreshed
+    return best if should_replan(previous, best) else refreshed
+
+
 def validate_compiled_plan(
     plan: PlanRevision,
     sketch: PlanSketch,
