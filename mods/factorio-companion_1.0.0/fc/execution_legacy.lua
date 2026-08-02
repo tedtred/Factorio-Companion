@@ -327,13 +327,15 @@ end
 mission_api.work_package_response_compact = false
 
 function work_package_response(task, package, record, worker, status, message)
+  local task_value = mission_api.work_package_response_compact and
+    mission_api.runtime_task_summary(task) or task
   return {
     ok = true,
     status = status,
     message = status ~= "blocked" and message or nil,
     error = status == "blocked" and message or nil,
-    task = mission_api.work_package_response_compact and
-      mission_api.runtime_task_summary(task) or task,
+    execution = task_value,
+    task = task_value,
     package = mission_api.work_package_response_compact and
       mission_api.runtime_work_package_summary(package) or package,
     worker = package_worker_summary(record, worker)
@@ -449,9 +451,15 @@ end
 function bridge_work_package_step(payload)
   mission_api.work_package_response_compact = payload.compact == true
   local state = ensure_storage()
-  local task = state.tasks[tostring(payload.task_id or "")]
+  local execution_id = tostring(
+    payload.execution_id or payload.task_id or ""
+  )
+  local task = state.executions[execution_id] or state.tasks[execution_id]
   if task == nil then
-    return {ok = false, error = "task not found: " .. tostring(payload.task_id)}
+    return {
+      ok = false,
+      error = "execution not found: " .. execution_id
+    }
   end
   local package = find_work_package(task, tostring(payload.package_id or ""))
   if package == nil then

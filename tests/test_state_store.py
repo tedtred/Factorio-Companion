@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,8 +15,11 @@ from factorio_companion.copilot_models import (
     RiskLevel,
     StrategyCandidate,
 )
-from factorio_companion.state_store import CompanionStateStore
 from factorio_companion.models import Position
+from factorio_companion.state_store import (
+    CompanionStateStore,
+    FreshDatabaseRequired,
+)
 from factorio_companion.world_state import (
     BootstrapState,
     SurveySector,
@@ -41,14 +45,24 @@ class StateStoreTests(unittest.TestCase):
         self.assertTrue(self.store.event_processed(9))
 
     def test_observations_plans_and_alert_cooldowns_are_persisted(self):
-        observation = Observation("power", 10, "player", "nauvis", {"satisfaction": 0.5}, 1)
+        observation = Observation(
+            "power",
+            10,
+            "player",
+            "nauvis",
+            {"satisfaction": 0.5},
+            1,
+        )
         self.store.save_observation(observation)
         self.assertEqual(self.store.latest_observations(1)[0], observation)
 
         goal = GoalSpec("goal-1", "power", "Power", 1, "player", "nauvis", 2)
         plan = PlanRevision("plan-1", 1, goal, "Power", "summary", ())
         self.store.save_plan(plan)
-        self.assertEqual(self.store.load_plan("plan-1").revision_hash, plan.revision_hash)
+        self.assertEqual(
+            self.store.load_plan("plan-1").revision_hash,
+            plan.revision_hash,
+        )
 
         alert = Alert(
             "fingerprint",
@@ -102,7 +116,7 @@ class StateStoreTests(unittest.TestCase):
             "stage-1",
         )
 
-    def test_schema_five_persists_campaign_profiles_quotes_and_planning(self):
+    def test_schema_one_persists_campaign_profiles_quotes_and_planning(self):
         profile = CatalogProfile(
             "base-1.0-normal",
             "1.0.0",
@@ -149,9 +163,35 @@ class StateStoreTests(unittest.TestCase):
             self.store.catalog_planning("mission-1")["payload"]["selected"],
             "hybrid-rail",
         )
-        version = self.store.connection.execute(
-            "PRAGMA user_version"
-        ).fetchone()[0]
+        version = self.store.connection.execute("PRAGMA user_version").fetchone()[0]
+        self.assertEqual(version, 1)
+
+    def test_existing_one_x_database_is_rejected_without_mutation(self):
+        path = Path(self.temp_dir.name) / "legacy.db"
+        connection = sqlite3.connect(path)
+        connection.execute("CREATE TABLE legacy_state(id INTEGER PRIMARY KEY)")
+        connection.execute("PRAGMA user_version = 5")
+        connection.commit()
+        connection.close()
+
+        with self.assertRaisesRegex(
+            FreshDatabaseRequired,
+            "requires a fresh SQLite database",
+        ):
+            CompanionStateStore(str(path))
+
+        connection = sqlite3.connect(path)
+        try:
+            tables = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            }
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(tables, {"legacy_state"})
         self.assertEqual(version, 5)
 
     def test_world_state_is_cached_without_becoming_authoritative(self):
@@ -198,15 +238,11 @@ class StateStoreTests(unittest.TestCase):
         self.store.save_bootstrap_state(bootstrap)
 
         self.assertEqual(
-            self.store.load_world_profile(
-                profile.profile_fingerprint
-            ),
+            self.store.load_world_profile(profile.profile_fingerprint),
             profile,
         )
         self.assertEqual(
-            self.store.cached_survey_sectors(
-                profile.profile_fingerprint
-            ),
+            self.store.cached_survey_sectors(profile.profile_fingerprint),
             [sector],
         )
         self.assertEqual(

@@ -15,10 +15,16 @@ from .copilot_models import (
     PlanSketch,
     StrategyCandidate,
 )
+from .domain.world import CatalogIdentity, CatalogSnapshot
 from .world_state import BootstrapState, SurveySector, WorldProfile
 
 
-SCHEMA_VERSION = 5
+PRODUCT_MAJOR_VERSION = 2
+SCHEMA_VERSION = 1
+
+
+class FreshDatabaseRequired(RuntimeError):
+    """Raised when a Companion 1.x database is supplied to the 2.0 service."""
 
 
 class CompanionStateStore:
@@ -29,7 +35,11 @@ class CompanionStateStore:
             database_path.parent.mkdir(parents=True, exist_ok=True)
         self.connection = sqlite3.connect(path)
         self.connection.row_factory = sqlite3.Row
-        self._migrate()
+        try:
+            self._initialize_schema()
+        except Exception:
+            self.connection.close()
+            raise
 
     def close(self) -> None:
         self.connection.close()
@@ -312,6 +322,72 @@ class CompanionStateStore:
             return None
         return CatalogProfile.from_dict(
             json.loads(str(row["payload_json"]))
+        )
+
+    def save_catalog_snapshot(self, snapshot: CatalogSnapshot) -> None:
+        identity = snapshot.identity
+        self.connection.execute(
+            """
+            INSERT INTO catalog_snapshots(
+                force_name, capability_fingerprint, game_version,
+                mod_versions_json, recipes_json, machines_json,
+                items_json, entities_json, resources_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(
+                force_name, capability_fingerprint, game_version,
+                mod_versions_json
+            ) DO UPDATE SET
+                recipes_json = excluded.recipes_json,
+                machines_json = excluded.machines_json,
+                items_json = excluded.items_json,
+                entities_json = excluded.entities_json,
+                resources_json = excluded.resources_json
+            """,
+            (
+                identity.force,
+                identity.capability_fingerprint,
+                identity.game_version,
+                json.dumps(identity.mod_versions, separators=(",", ":")),
+                snapshot.recipes_json,
+                snapshot.machines_json,
+                snapshot.items_json,
+                snapshot.entities_json,
+                snapshot.resources_json,
+                time.time(),
+            ),
+        )
+        self.connection.commit()
+
+    def load_catalog_snapshot(
+        self,
+        identity: CatalogIdentity,
+    ) -> CatalogSnapshot | None:
+        row = self.connection.execute(
+            """
+            SELECT recipes_json, machines_json, items_json,
+                   entities_json, resources_json
+            FROM catalog_snapshots
+            WHERE force_name = ?
+              AND capability_fingerprint = ?
+              AND game_version = ?
+              AND mod_versions_json = ?
+            """,
+            (
+                identity.force,
+                identity.capability_fingerprint,
+                identity.game_version,
+                json.dumps(identity.mod_versions, separators=(",", ":")),
+            ),
+        ).fetchone()
+        if row is None:
+            return None
+        return CatalogSnapshot(
+            identity=identity,
+            recipes_json=str(row["recipes_json"]),
+            machines_json=str(row["machines_json"]),
+            items_json=str(row["items_json"]),
+            entities_json=str(row["entities_json"]),
+            resources_json=str(row["resources_json"]),
         )
 
     def save_architecture_quotes(
@@ -818,9 +894,49 @@ class CompanionStateStore:
         ).fetchone()
         return row is not None
 
-    def _migrate(self) -> None:
+    def _initialize_schema(self) -> None:
+        tables = {
+            str(row[0])
+            for row in self.connection.execute(
+                """
+                SELECT name
+                FROM sqlite_master
+                WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+                """
+            ).fetchall()
+        }
+        if tables:
+            if "companion_metadata" not in tables:
+                raise FreshDatabaseRequired(
+                    "Factorio Companion 2.0 requires a fresh SQLite database; "
+                    "the existing database was left untouched."
+                )
+            metadata = self.connection.execute(
+                """
+                SELECT product_major, schema_version
+                FROM companion_metadata
+                WHERE singleton = 1
+                """
+            ).fetchone()
+            if metadata is None or (
+                int(metadata["product_major"]) != PRODUCT_MAJOR_VERSION
+                or int(metadata["schema_version"]) != SCHEMA_VERSION
+            ):
+                raise FreshDatabaseRequired(
+                    "Factorio Companion 2.0 requires a fresh SQLite database; "
+                    "the existing database was left untouched."
+                )
+            return
+
         self.connection.executescript(
             """
+            CREATE TABLE companion_metadata(
+                singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                product_major INTEGER NOT NULL,
+                schema_version INTEGER NOT NULL,
+                created_at REAL NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS conversation_turns(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 player_index INTEGER NOT NULL,
@@ -947,6 +1063,25 @@ class CompanionStateStore:
                 PRIMARY KEY(profile_id, manifest_hash)
             );
 
+            CREATE TABLE catalog_snapshots(
+                force_name TEXT NOT NULL,
+                capability_fingerprint TEXT NOT NULL,
+                game_version TEXT NOT NULL,
+                mod_versions_json TEXT NOT NULL,
+                recipes_json TEXT NOT NULL,
+                machines_json TEXT NOT NULL,
+                items_json TEXT NOT NULL,
+                entities_json TEXT NOT NULL,
+                resources_json TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                PRIMARY KEY(
+                    force_name,
+                    capability_fingerprint,
+                    game_version,
+                    mod_versions_json
+                )
+            );
+
             CREATE TABLE IF NOT EXISTS architecture_quotes(
                 mission_id TEXT NOT NULL,
                 architecture TEXT NOT NULL,
@@ -1002,6 +1137,14 @@ class CompanionStateStore:
                 observed_at REAL NOT NULL
             );
             """
+        )
+        self.connection.execute(
+            """
+            INSERT INTO companion_metadata(
+                singleton, product_major, schema_version, created_at
+            ) VALUES (1, ?, ?, ?)
+            """,
+            (PRODUCT_MAJOR_VERSION, SCHEMA_VERSION, time.time()),
         )
         self.connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self.connection.commit()

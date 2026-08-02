@@ -358,6 +358,10 @@ mission_api.runtime_work_package_summary = function(package)
   if package.status == "complete" then
     completed_actions = action_count
   end
+  local completed_action_ids = {}
+  for index = 1, math.min(completed_actions, action_count) do
+    table.insert(completed_action_ids, package.action_ids[index])
+  end
   return {
     id = package.id,
     status = package.status,
@@ -368,6 +372,8 @@ mission_api.runtime_work_package_summary = function(package)
     current_action = current_action,
     supply_batch_count = #batches,
     action_count = action_count,
+    action_ids = package.action_ids or {},
+    completed_action_ids = completed_action_ids,
     completed_action_count = math.min(action_count, completed_actions),
     batch_supplied = package.batch_supplied == true,
     supplied_tick = package.supplied_tick,
@@ -377,6 +383,17 @@ end
 
 mission_api.runtime_task_summary = function(task)
   local summary = task_summary(task)
+  summary.execution_id = task.id
+  summary.phase = task.phase or (function()
+    if task.status == "complete" then return "complete" end
+    if task.status == "blocked" then return "blocked" end
+    if task.status == "cancelled" then return "cancelled" end
+    if task.status == "awaiting_approval" then return "inspect" end
+    if tonumber(task.current_step or 0) >= 3 then return "verify" end
+    if tonumber(task.current_step or 0) >= 2 then return "execute_packages" end
+    if tonumber(task.current_step or 0) >= 1 then return "reserve" end
+    return "inspect"
+  end)()
   summary.goal = task.goal or ""
   summary.steps = task.steps or {}
   summary.required_items = task.required_items or {}

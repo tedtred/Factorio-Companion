@@ -713,7 +713,7 @@ end
 function bridge_stage_plan(payload)
   local state = ensure_storage()
   local plan = payload.plan
-  local task = payload.task
+  local task = payload.execution or payload.task
   local ok, error_message = validate_plan_shape(plan)
   if not ok then
     return {ok = false, error = error_message}
@@ -722,7 +722,10 @@ function bridge_stage_plan(payload)
     return {ok = false, error = "plan.revision_hash is required for protocol v2"}
   end
   if type(task) ~= "table" or trim(task.id) == "" then
-    return {ok = false, error = "task is required for a staged protocol v2 plan"}
+    return {
+      ok = false,
+      error = "execution is required for a staged protocol v2 plan"
+    }
   end
   if task.revision_hash ~= plan.revision_hash then
     return {ok = false, error = "task revision hash does not match plan revision"}
@@ -739,10 +742,12 @@ function bridge_stage_plan(payload)
 
   local existing = state.plans[plan.id]
   if existing ~= nil and existing.revision_hash == plan.revision_hash then
-    local existing_task = state.tasks[existing.task_id]
+    local existing_task = state.executions[existing.execution_id] or
+      state.tasks[existing.task_id]
     return {
       ok = true,
       plan = plan_summary(existing),
+      execution = existing_task and task_summary(existing_task) or nil,
       task = existing_task and task_summary(existing_task) or nil
     }
   end
@@ -774,6 +779,7 @@ function bridge_stage_plan(payload)
   plan.created_tick = game.tick
   plan.approved_revision_hash = mission_context and plan.revision_hash or nil
   plan.task_id = task.id
+  plan.execution_id = task.id
   task.status = mission_context and "active" or "awaiting_approval"
   task.plan_id = plan.id
   task.revision_hash = plan.revision_hash
@@ -793,6 +799,7 @@ function bridge_stage_plan(payload)
     package.batch_supplied = package.batch_supplied or false
   end
   state.plans[plan.id] = plan
+  state.executions[task.id] = task
   state.tasks[task.id] = task
   if mission_context ~= nil then
     mission_api.commit_subplan(mission_context, plan, task)
@@ -825,6 +832,7 @@ function bridge_stage_plan(payload)
     status = mission_context and "approved" or "pending_approval",
     rendered = rendered,
     plan = plan_summary(plan),
+    execution = task_summary(task),
     task = task_summary(task)
   }
 end

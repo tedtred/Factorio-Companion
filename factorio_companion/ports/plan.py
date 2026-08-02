@@ -1,22 +1,22 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Protocol
 
-
-class PlanDocument(Protocol):
-    @property
-    def plan_id(self) -> str: ...
-
-    @property
-    def revision_hash(self) -> str: ...
-
-    def to_wire(self) -> Mapping[str, object]: ...
+from factorio_companion.domain.execution import ExecutionState
+from factorio_companion.domain.planning import PlanRevision
 
 
 class PlanPort(Protocol):
-    def validate(self, plan: PlanDocument) -> tuple[str, ...]: ...
+    def validate(
+        self,
+        plan: PlanRevision,
+        execution: ExecutionState,
+    ) -> tuple[str, ...]: ...
 
-    def stage(self, plan: PlanDocument) -> str: ...
+    def stage(
+        self,
+        plan: PlanRevision,
+        execution: ExecutionState,
+    ) -> tuple[str, ExecutionState]: ...
 
     def preview(self, plan_id: str, player_index: int) -> None: ...

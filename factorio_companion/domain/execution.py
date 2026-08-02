@@ -107,9 +107,8 @@ class ExecutionState:
         )
         next_phase = (
             ExecutionPhase.VERIFY
-            if packages and all(
-                value.status == PackageStatus.COMPLETE for value in packages
-            )
+            if packages
+            and all(value.status == PackageStatus.COMPLETE for value in packages)
             else self.phase
         )
         return replace(self, packages=packages, phase=next_phase)

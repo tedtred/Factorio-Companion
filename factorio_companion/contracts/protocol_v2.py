@@ -137,9 +137,7 @@ def decode_action(value: Mapping[str, Any]) -> Action:
         field for field in contract.required_payload_fields if field not in payload
     )
     if missing:
-        raise ActionCodecError(
-            f"{kind.value} action is missing: {', '.join(missing)}"
-        )
+        raise ActionCodecError(f"{kind.value} action is missing: {', '.join(missing)}")
     common: dict[str, Any] = {
         "id": action_id,
         "idempotency_key": idempotency_key,
@@ -289,9 +287,7 @@ def _items(value: object) -> tuple[MaterialAmount, ...]:
     result: list[MaterialAmount] = []
     for item in value:
         material = _mapping(item, "item")
-        result.append(
-            MaterialAmount(str(material["name"]), int(material["amount"]))
-        )
+        result.append(MaterialAmount(str(material["name"]), int(material["amount"])))
     return tuple(result)
 
 

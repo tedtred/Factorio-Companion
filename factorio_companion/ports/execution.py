@@ -14,8 +14,6 @@ class ExecutionPort(Protocol):
 
     def load(self, execution_id: str) -> ExecutionState | None: ...
 
-    def stage(self, execution: ExecutionState) -> ExecutionState: ...
-
     def step_package(
         self,
         execution_id: str,

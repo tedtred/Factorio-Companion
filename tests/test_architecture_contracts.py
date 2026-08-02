@@ -36,7 +36,16 @@ class ArchitectureContractTests(unittest.TestCase):
             )
         for path in python_files(PACKAGE / "application"):
             failures.extend(
-                self._forbidden_imports(path, ("factorio_companion.adapters",))
+                self._forbidden_imports(
+                    path,
+                    (
+                        "factorio_companion.adapters",
+                        "factorio_companion.bridge",
+                        "factorio_companion.capabilities",
+                        "factorio_companion.contracts",
+                        "factorio_companion.state_store",
+                    ),
+                )
             )
         self.assertEqual(failures, [])
 
@@ -63,6 +72,20 @@ class ArchitectureContractTests(unittest.TestCase):
                 failures.append(str(path.relative_to(ROOT)))
         self.assertEqual(failures, [])
 
+    def test_gameplay_capabilities_use_composition_not_inheritance(self):
+        failures = []
+        contracts = PACKAGE / "capabilities" / "contracts.py"
+        for path in python_files(PACKAGE / "capabilities"):
+            if path == contracts:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in tree.body:
+                if isinstance(node, ast.ClassDef) and node.bases:
+                    failures.append(
+                        f"{path.relative_to(ROOT)}:{node.lineno}:{node.name}"
+                    )
+        self.assertEqual(failures, [])
+
     def test_protocol_manifest_matches_action_codecs(self):
         manifest = json.loads(
             (PACKAGE / "data" / "contracts" / "protocol-v2.json").read_text(
@@ -82,9 +105,7 @@ class ArchitectureContractTests(unittest.TestCase):
                 encoding="utf-8"
             )
         )
-        bridge = (PRODUCTION_MOD / "fc" / "bridge.lua").read_text(
-            encoding="utf-8"
-        )
+        bridge = (PRODUCTION_MOD / "fc" / "bridge.lua").read_text(encoding="utf-8")
         registered = set(
             re.findall(
                 r'register_bridge_operation\(\s*"([^"]+)"',
@@ -97,12 +118,9 @@ class ArchitectureContractTests(unittest.TestCase):
 
     def test_module_and_function_size_debt_is_explicit(self):
         exemptions = json.loads(
-            (
-                PACKAGE
-                / "data"
-                / "contracts"
-                / "architecture-exemptions.json"
-            ).read_text(encoding="utf-8")
+            (PACKAGE / "data" / "contracts" / "architecture-exemptions.json").read_text(
+                encoding="utf-8"
+            )
         )
         large_modules = exemptions["large_modules"]
         large_functions = exemptions["large_functions"]
@@ -129,12 +147,9 @@ class ArchitectureContractTests(unittest.TestCase):
 
     def test_lua_composition_root_and_module_sizes(self):
         exemptions = json.loads(
-            (
-                PACKAGE
-                / "data"
-                / "contracts"
-                / "architecture-exemptions.json"
-            ).read_text(encoding="utf-8")
+            (PACKAGE / "data" / "contracts" / "architecture-exemptions.json").read_text(
+                encoding="utf-8"
+            )
         )
         large_modules = exemptions["large_lua_modules"]
         control = (PRODUCTION_MOD / "control.lua").read_text(encoding="utf-8")
@@ -183,9 +198,7 @@ class ArchitectureContractTests(unittest.TestCase):
             self.assertNotIn(value, production)
 
         helper = ROOT / "mods" / "factorio-companion-test-helper_1.0.0"
-        mutation_source = (helper / "mutations.lua").read_text(
-            encoding="utf-8"
-        )
+        mutation_source = (helper / "mutations.lua").read_text(encoding="utf-8")
         self.assertIn("function mutations.dispatch", mutation_source)
         self.assertIn("prepare_campaign_area", mutation_source)
         self.assertIn("create_fluid_input", mutation_source)
@@ -194,21 +207,19 @@ class ArchitectureContractTests(unittest.TestCase):
         lifecycle = (PRODUCTION_MOD / "fc" / "lifecycle.lua").read_text(
             encoding="utf-8"
         )
-        interface = lifecycle.index(
-            'remote.add_interface("factorio_companion"'
-        )
+        interface = lifecycle.index('remote.add_interface("factorio_companion"')
         guard = lifecycle.rfind(
             "if mission_api.test_helper_enabled() then",
             0,
             interface,
         )
         self.assertGreaterEqual(guard, 0)
-        self.assertNotIn("test_mutate", lifecycle[guard:interface + 800])
+        self.assertNotIn("test_mutate", lifecycle[guard : interface + 800])
 
     def test_lua_2_0_state_has_no_migration_chain(self):
-        repository = (
-            PRODUCTION_MOD / "fc" / "state_repository.lua"
-        ).read_text(encoding="utf-8")
+        repository = (PRODUCTION_MOD / "fc" / "state_repository.lua").read_text(
+            encoding="utf-8"
+        )
         self.assertIn('repository.MOD_VERSION = "2.0.0"', repository)
         self.assertIn("repository.SCHEMA_VERSION = 1", repository)
         self.assertIn("repository.PLAN_REVISION_SCHEMA = 6", repository)
@@ -216,17 +227,15 @@ class ArchitectureContractTests(unittest.TestCase):
         self.assertNotIn("storage.fc =", repository)
 
     def test_worker_tick_uses_only_the_active_mover_index(self):
-        movement = (PRODUCTION_MOD / "fc" / "gui.lua").read_text(
-            encoding="utf-8"
-        )
+        movement = (PRODUCTION_MOD / "fc" / "gui.lua").read_text(encoding="utf-8")
         start = movement.index("function tick_worker_movement()")
         end = movement.index("function handle_path_request_finished", start)
         tick = movement[start:end]
         self.assertIn("for worker_id in pairs(state.active_movers)", tick)
         self.assertNotIn("pairs(state.workers)", tick)
-        worker_runtime = (
-            PRODUCTION_MOD / "fc" / "worker_supply.lua"
-        ).read_text(encoding="utf-8")
+        worker_runtime = (PRODUCTION_MOD / "fc" / "worker_supply.lua").read_text(
+            encoding="utf-8"
+        )
         self.assertIn("function index_worker_movement", worker_runtime)
         self.assertIn("function unindex_worker_movement", worker_runtime)
 
@@ -242,7 +251,5 @@ class ArchitectureContractTests(unittest.TestCase):
                 names = [node.module]
             for name in names:
                 if any(name.startswith(prefix) for prefix in prefixes):
-                    failures.append(
-                        f"{path.relative_to(ROOT)}:{node.lineno}:{name}"
-                    )
+                    failures.append(f"{path.relative_to(ROOT)}:{node.lineno}:{name}")
         return failures

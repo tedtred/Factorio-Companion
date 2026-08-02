@@ -11,6 +11,7 @@
     "bootstrap_status": {"kind": "query", "permission": "read", "idempotent": true, "paginated": false},
     "bootstrap_step": {"kind": "mutation", "permission": "execute", "idempotent": true, "paginated": false},
     "cancel_mission": {"kind": "mutation", "permission": "mission", "idempotent": true, "paginated": false},
+    "cancel_execution": {"kind": "mutation", "permission": "execute", "idempotent": true, "paginated": false},
     "capabilities": {"kind": "query", "permission": "read", "idempotent": true, "paginated": false},
     "catalog": {"kind": "query", "permission": "read", "idempotent": true, "paginated": true},
     "catalog_profile": {"kind": "query", "permission": "read", "idempotent": true, "paginated": false},

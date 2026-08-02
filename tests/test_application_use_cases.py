@@ -1,0 +1,120 @@
+import unittest
+
+from factorio_companion.application import AdvanceExecution, HandleOrder, StagePlan
+from factorio_companion.domain.execution import (
+    ExecutionPhase,
+    ExecutionState,
+    PackageProgress,
+    PackageStatus,
+)
+from factorio_companion.domain.mission import Mission, MissionStage
+from factorio_companion.domain.world import WorldObservation
+from factorio_companion.ports.supervisor import PlayerOrder
+from tests.test_domain_planning import make_plan
+
+
+class FakeWorld:
+    def observe(self, force, surface):
+        return WorldObservation(10, force, surface)
+
+
+class FakeSupervisor:
+    def propose(self, order, observation):
+        return Mission(
+            id="mission-1",
+            objective=order.text,
+            owner_player=order.player_index,
+            force=order.force,
+            envelope_hash="envelope-1",
+            material_budget=(),
+            stages=(MissionStage("stage-1", "construction"),),
+        )
+
+
+class FakeMissions:
+    def __init__(self):
+        self.staged = None
+
+    def stage(self, mission):
+        self.staged = mission
+        return mission
+
+
+class FakePlans:
+    def __init__(self):
+        self.staged = None
+
+    def validate(self, plan, execution):
+        return ()
+
+    def stage(self, plan, execution):
+        self.staged = (plan, execution)
+        return plan.plan_id, execution
+
+
+class FakeExecutions:
+    def __init__(self, execution):
+        self.execution = execution
+
+    def load(self, execution_id):
+        return self.execution if execution_id == self.execution.id else None
+
+    def step_package(self, execution_id, package_id, maximum_actions=1):
+        package = self.execution.packages[0]
+        completed = PackageProgress(
+            package.id,
+            package.action_ids,
+            package.action_ids,
+            PackageStatus.COMPLETE,
+            "worker-1",
+        )
+        self.execution = self.execution.package_updated(completed)
+        return self.execution, completed
+
+
+class ApplicationUseCaseTests(unittest.TestCase):
+    def test_handle_order_stages_supervisor_mission(self):
+        missions = FakeMissions()
+        order = PlayerOrder("Build green science", 1, "player", "nauvis")
+
+        mission = HandleOrder(FakeWorld(), FakeSupervisor(), missions).execute(order)
+
+        self.assertIs(missions.staged, mission)
+        self.assertEqual(mission.objective, order.text)
+
+    def test_stage_plan_creates_revision_bound_execution(self):
+        plans = FakePlans()
+        plan = make_plan()
+
+        result = StagePlan(plans).execute(plan)
+
+        self.assertEqual(result.execution.revision_hash, plan.revision_hash)
+        self.assertEqual(
+            tuple(package.id for package in result.execution.packages),
+            ("package-1",),
+        )
+
+    def test_advance_execution_uses_one_ready_package(self):
+        plan = make_plan()
+        execution = ExecutionState(
+            id="execution-1",
+            plan_id=plan.plan_id,
+            revision_hash=plan.revision_hash,
+            owner_player=1,
+            force="player",
+            surface="nauvis",
+            phase=ExecutionPhase.EXECUTE_PACKAGES,
+            packages=(
+                PackageProgress(
+                    "package-1",
+                    tuple(action.id for action in plan.actions),
+                ),
+            ),
+        )
+
+        result = AdvanceExecution(FakeExecutions(execution)).execute(
+            execution.id,
+            maximum_actions=100,
+        )
+
+        self.assertEqual(result.phase, ExecutionPhase.VERIFY)

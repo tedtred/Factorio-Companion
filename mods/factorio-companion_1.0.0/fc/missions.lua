@@ -632,7 +632,13 @@ mission_api.bridge_list = function(payload)
     local owner = tonumber(payload.player_index)
     local force_name = trim(payload.force)
     local status = trim(payload.status)
-    if (owner == nil or owner == 0 or mission_api.owner(mission) == owner) and
+    local requested_id = trim(payload.mission_id)
+    local active_only = payload.active_only == true
+    local terminal = mission.status == "complete" or
+      mission.status == "cancelled"
+    if (requested_id == "" or requested_id == mission_id) and
+      (not active_only or not terminal) and
+      (owner == nil or owner == 0 or mission_api.owner(mission) == owner) and
       (force_name == "" or mission_api.force(mission) == force_name) and
       (status == "" or mission.status == status) then
       filtered[mission_id] = mission

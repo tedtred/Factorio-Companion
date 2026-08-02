@@ -79,6 +79,22 @@ class FactorioBridge:
     def ping(self) -> dict[str, Any]:
         return self._request({"action": "ping"})
 
+    def request(
+        self,
+        operation: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        idempotency_key: str = "",
+    ) -> dict[str, Any]:
+        if not operation:
+            raise ValueError("bridge operation is required")
+        values = dict(payload or {})
+        values["action"] = operation
+        return self._request(
+            values,
+            idempotency_key=idempotency_key or None,
+        )
+
     def poll(self, limit: int = 50, after: int = 0) -> list[BridgeEvent]:
         response = self._request({"action": "poll", "limit": limit, "after": after})
         return [BridgeEvent.from_dict(event) for event in response.get("events", [])]
@@ -869,6 +885,16 @@ class FactorioBridge:
         if max_actions > 1:
             payload["max_actions"] = min(32, int(max_actions))
         return self._request(payload)
+
+    def work_queue(self, page_size: int = 100) -> list[dict[str, Any]]:
+        return self._collect_pages(
+            "work_queue",
+            "work",
+            {"limit": max(1, min(100, int(page_size)))},
+        )
+
+    def diagnostics(self) -> dict[str, Any]:
+        return self.request("diagnostics")
 
     def say(
         self,

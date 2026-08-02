@@ -65,6 +65,17 @@ class Mission:
     consumed_materials: tuple[MaterialAmount, ...] = ()
     active_plan_ids: tuple[str, ...] = ()
     blocker: str = ""
+    approved_surfaces: tuple[str, ...] = ("nauvis",)
+    allowed_actions: tuple[str, ...] = (
+        "construction",
+        "configuration",
+        "research",
+    )
+    power_budget_kw: float = 0
+    area_budget_tiles: int = 0
+    consumed_power_kw: float = 0
+    consumed_area_tiles: int = 0
+    queued_research: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.id or not self.objective or not self.envelope_hash:
@@ -82,6 +93,20 @@ class Mission:
             raise ValueError("consumed mission materials must be unique by item")
         if not set(consumed_names).issubset(budget_names):
             raise ValueError("consumed mission materials require a budget")
+        if not self.approved_surfaces or not self.allowed_actions:
+            raise ValueError("mission surfaces and allowed actions are required")
+        if len(self.approved_surfaces) != len(set(self.approved_surfaces)):
+            raise ValueError("approved mission surfaces must be unique")
+        if len(self.allowed_actions) != len(set(self.allowed_actions)):
+            raise ValueError("mission allowed actions must be unique")
+        if self.power_budget_kw < 0 or self.area_budget_tiles < 0:
+            raise ValueError("mission capacity budgets cannot be negative")
+        if not 0 <= self.consumed_power_kw <= self.power_budget_kw:
+            raise ValueError("mission power consumption exceeds its budget")
+        if not 0 <= self.consumed_area_tiles <= self.area_budget_tiles:
+            raise ValueError("mission area consumption exceeds its budget")
+        if len(self.queued_research) != len(set(self.queued_research)):
+            raise ValueError("queued mission research must be unique")
 
     def approve(self, grant: MissionGrant) -> Mission:
         if self.status != MissionStatus.AWAITING_APPROVAL:
@@ -92,9 +117,7 @@ class Mission:
             stage for stage in self.stages if stage.status == StageStatus.PENDING
         )
         stages = tuple(
-            replace(stage, status=StageStatus.ACTIVE)
-            if stage.id == first.id
-            else stage
+            replace(stage, status=StageStatus.ACTIVE) if stage.id == first.id else stage
             for stage in self.stages
         )
         return replace(
@@ -131,6 +154,35 @@ class Mission:
         return replace(
             self,
             active_plan_ids=tuple(dict.fromkeys((*self.active_plan_ids, plan_id))),
+        )
+
+    def consume_capacity(self, power_kw: float, area_tiles: int) -> Mission:
+        if self.status != MissionStatus.ACTIVE:
+            raise ValueError("only an active mission may consume capacity")
+        next_power = self.consumed_power_kw + power_kw
+        next_area = self.consumed_area_tiles + area_tiles
+        if power_kw < 0 or next_power > self.power_budget_kw:
+            raise ValueError("mission power budget exceeded")
+        if area_tiles < 0 or next_area > self.area_budget_tiles:
+            raise ValueError("mission area budget exceeded")
+        return replace(
+            self,
+            consumed_power_kw=next_power,
+            consumed_area_tiles=next_area,
+        )
+
+    def queue_research(self, technologies: tuple[str, ...]) -> Mission:
+        if self.status != MissionStatus.ACTIVE:
+            raise ValueError("only an active mission may queue research")
+        if "research" not in self.allowed_actions:
+            raise ValueError("mission grant does not permit research")
+        if any(not value for value in technologies):
+            raise ValueError("research technology names cannot be empty")
+        return replace(
+            self,
+            queued_research=tuple(
+                dict.fromkeys((*self.queued_research, *technologies))
+            ),
         )
 
     def complete_stage(self, stage_id: str) -> Mission:

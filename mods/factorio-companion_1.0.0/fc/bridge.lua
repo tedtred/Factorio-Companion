@@ -298,10 +298,14 @@ end
 function bridge_work_queue(payload)
   local state = ensure_storage()
   local records = {}
-  for execution_id, task in pairs(state.tasks) do
+  local source = next(state.executions) ~= nil and
+    state.executions or state.tasks
+  for execution_id, task in pairs(source) do
     local status = tostring(task.status or "")
-    if status == "active" or status == "working" or
-      status == "blocked" or status == "awaiting_approval" then
+    if (trim(payload.execution_id) == "" or
+        trim(payload.execution_id) == tostring(execution_id)) and
+      (status == "active" or status == "working" or
+      status == "blocked" or status == "awaiting_approval") then
       local summary = mission_api.runtime_task_summary(task)
       summary.execution_id = execution_id
       table.insert(records, summary)
@@ -322,6 +326,27 @@ function bridge_work_queue(payload)
     total_active = #records,
     next_cursor = next_cursor
   }
+end
+
+function bridge_cancel_execution(payload)
+  local state = ensure_storage()
+  local execution_id = tostring(payload.execution_id or "")
+  local execution = state.executions[execution_id] or state.tasks[execution_id]
+  if execution == nil then
+    return {ok = false, error = "execution not found: " .. execution_id}
+  end
+  local owner = tonumber(payload.player_index) or
+    tonumber(execution.owner_player) or tonumber(execution.target_player) or 0
+  if owner ~= tonumber(execution.owner_player or execution.target_player) and
+    not payload.admin_override then
+    return {
+      ok = false,
+      error = "only the execution owner or an administrator may cancel it"
+    }
+  end
+  cancel_task_record(execution, "companion service", owner)
+  local summary = mission_api.runtime_task_summary(execution)
+  return {ok = true, execution = summary}
 end
 
 function bridge_diagnostics(_payload)
@@ -369,8 +394,13 @@ function bridge_work_package_burst(payload)
   )
   local response = nil
   local committed_actions = 0
+  local execution_id = tostring(
+    payload.execution_id or payload.task_id or ""
+  )
   for _ = 1, maximum_actions do
-    local burst_task = ensure_storage().tasks[tostring(payload.task_id or "")]
+    local state = ensure_storage()
+    local burst_task = state.executions[execution_id] or
+      state.tasks[execution_id]
     local burst_package = burst_task and find_work_package(
       burst_task,
       tostring(payload.package_id or "")
@@ -383,7 +413,8 @@ function bridge_work_package_burst(payload)
     if not response.ok then
       break
     end
-    burst_task = ensure_storage().tasks[tostring(payload.task_id or "")]
+    state = ensure_storage()
+    burst_task = state.executions[execution_id] or state.tasks[execution_id]
     burst_package = burst_task and find_work_package(
       burst_task,
       tostring(payload.package_id or "")
@@ -554,6 +585,10 @@ register_bridge_operation(
 )
 register_bridge_operation(
   "work_package_step", "mutation", "execute", bridge_work_package_burst
+)
+register_bridge_operation(
+  "cancel_execution", "mutation", "execute", bridge_cancel_execution,
+  false, true
 )
 register_bridge_operation(
   "diagnostics", "query", "read", bridge_diagnostics
