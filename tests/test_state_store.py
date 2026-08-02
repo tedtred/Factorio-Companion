@@ -15,8 +15,8 @@ from factorio_companion.copilot_models import (
     RiskLevel,
     StrategyCandidate,
 )
-from factorio_companion.models import Position
 from factorio_companion.domain.world import CatalogIdentity, CatalogSnapshot
+from factorio_companion.models import Position
 from factorio_companion.state_store import (
     CompanionStateStore,
     FreshDatabaseRequired,
@@ -36,6 +36,30 @@ class StateStoreTests(unittest.TestCase):
     def tearDown(self):
         self.store.close()
         self.temp_dir.cleanup()
+
+    def test_repositories_share_one_connection_and_transaction_manager(self):
+        repositories = (
+            self.store.conversation_repository,
+            self.store.observation_repository,
+            self.store.planning_artifact_repository,
+            self.store.catalog_repository,
+            self.store.world_cache_repository,
+            self.store.trace_repository,
+            self.store.alert_repository,
+            self.store.event_journal_repository,
+        )
+        self.assertTrue(
+            all(
+                repository.transaction_manager is self.store.transactions
+                for repository in repositories
+            )
+        )
+        self.assertTrue(
+            all(
+                repository.connection is self.store.connection
+                for repository in repositories
+            )
+        )
 
     def test_conversation_memory_and_processed_events_survive_reopen(self):
         self.store.append_turn(1, "user", "fix power")
