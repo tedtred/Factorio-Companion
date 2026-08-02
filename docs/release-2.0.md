@@ -61,9 +61,12 @@ The compact science slices were certified on 2026-08-02 from commit
 | --- | --- | ---: | --- | --- |
 | Red science | Passed | 599 | 60.00 science/min; 60.00 gears/min | Service restart and save reload |
 | Logistic science | Passed | 887 | 60.64 science/min; 89.94 gears/min; 179.87 cable/min; 59.61 circuits/min; 60.64 belts/min; 60.13 inserters/min | Service restart and save reload |
+| Mixed electric engines | Passed | 1,057 | 5.88 electric engines/min; all five intermediate targets verified | Service restart and save reload |
 
 Both runs used two physical workers, exact construction-material accounting,
 matching revision and approval hashes, idempotent completed-package replay,
 and produced zero duplicate entities. The machine-readable results are in
 `artifacts/headless-red-60spm/result.json` and
-`artifacts/headless-logistic-60spm/result.json`.
+`artifacts/headless-logistic-60spm/result.json`. The mixed run used a registered
+lubricant source, isolated fluid routing, and retained its result at
+`artifacts/headless-generic-production/result.json`.
