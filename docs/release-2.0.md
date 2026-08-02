@@ -123,3 +123,11 @@ resolved from the compiled machine rotation: the sulfur cell uses an east-facing
 chemical plant and its water and petroleum manifolds remained isolated and
 productive. Evidence is in
 `artifacts/headless-sulfuric-electronics/result.json`.
+
+Rocket propellant was certified with `1,182` typed actions and two physical
+workers contributing `613` and `569` commits. The execution survived both
+service restart and save reload, retained exact material accounting and
+matching hashes, and created zero duplicates. Its balanced advanced-oil graph
+consumed all three refinery fractions and measured `12.02` rocket fuel/min
+against the approved `9.0` minimum. Evidence is in
+`artifacts/headless-rocket-fuel/result.json`.

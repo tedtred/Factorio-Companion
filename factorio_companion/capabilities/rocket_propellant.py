@@ -17,6 +17,12 @@ from factorio_companion.capabilities.site_support import (
     fanout_clearance as _fanout_clearance,
 )
 from factorio_companion.capabilities.site_support import (
+    mission_zone_boundary_tiles as _mission_zone_boundary_tiles,
+)
+from factorio_companion.capabilities.site_support import (
+    position_in_zone as _position_in_zone,
+)
+from factorio_companion.capabilities.site_support import (
     position_tile as _position_tile,
 )
 from factorio_companion.capabilities.site_support import (
@@ -131,14 +137,25 @@ class RocketPropellantCapabilityPlanner:
         if not select_pole_name(capabilities):
             reasons.append("no currently placeable electric pole is available")
         context = self.snapshot.site_context or {}
-        if not context.get("power_poles"):
-            reasons.append("rocket propellant has no existing power anchor")
-        if not context.get("offshore_pump_placements"):
-            reasons.append("bounded survey has no offshore-pump placement")
-        crude_samples = context.get("resource_samples_by_name", {}).get(
-            "crude-oil",
-            [],
-        )
+        zone = self._approved_zone()
+        if not any(
+            _position_in_zone(Position.from_dict(value.get("position")), zone)
+            for value in context.get("power_poles", [])
+        ):
+            reasons.append("rocket propellant has no in-zone power anchor")
+        if not any(
+            _position_in_zone(Position.from_dict(value.get("position")), zone)
+            for value in context.get("offshore_pump_placements", [])
+        ):
+            reasons.append("bounded mission zone has no offshore-pump placement")
+        crude_samples = [
+            value
+            for value in context.get("resource_samples_by_name", {}).get(
+                "crude-oil",
+                [],
+            )
+            if _position_in_zone(Position.from_dict(value.get("position")), zone)
+        ]
         if len(crude_samples) < 4:
             reasons.append("rocket propellant requires four surveyed crude-oil wells")
         return not reasons, tuple(dict.fromkeys(reasons))
@@ -207,6 +224,7 @@ class RocketPropellantCapabilityPlanner:
         )
         rocket_count = max(1, math.ceil(target_rate / rocket_capacity))
         context = self.snapshot.site_context or {}
+        zone = self._approved_zone()
         chest_name = select_chest_name(capabilities)
         pole_name = select_pole_name(capabilities)
         inserter_name = (
@@ -251,6 +269,7 @@ class RocketPropellantCapabilityPlanner:
                 "crude-oil",
                 [],
             )
+            if _position_in_zone(Position.from_dict(value.get("position")), zone)
         ]
         resource_tiles = {_position_tile(position) for position in crude_points}
         water_tiles = _site_water_tiles(context)
@@ -259,6 +278,10 @@ class RocketPropellantCapabilityPlanner:
             *(
                 Position.from_dict(value.get("position"))
                 for value in context.get("offshore_pump_placements", [])
+                if _position_in_zone(
+                    Position.from_dict(value.get("position")),
+                    zone,
+                )
             ),
         ]
         preferred = Position(
@@ -650,7 +673,14 @@ class RocketPropellantCapabilityPlanner:
             )
 
         offshore_placement = min(
-            context.get("offshore_pump_placements", []),
+            (
+                value
+                for value in context.get("offshore_pump_placements", [])
+                if _position_in_zone(
+                    Position.from_dict(value.get("position")),
+                    zone,
+                )
+            ),
             key=offshore_score,
         )
         offshore_position = Position.from_dict(offshore_placement.get("position"))
@@ -821,7 +851,11 @@ class RocketPropellantCapabilityPlanner:
             ),
         )
         base_pipe_blocked = (
-            blocked_world | occupied | belt_tiles | (water_tiles - water_escape)
+            blocked_world
+            | occupied
+            | belt_tiles
+            | (water_tiles - water_escape)
+            | _mission_zone_boundary_tiles(zone)
         )
         pipe_actions: tuple[PlanAction, ...] = ()
         route_action_ids: dict[str, tuple[str, ...]] = {}
@@ -999,6 +1033,10 @@ class RocketPropellantCapabilityPlanner:
             (
                 Position.from_dict(value.get("position"))
                 for value in context.get("power_poles", [])
+                if _position_in_zone(
+                    Position.from_dict(value.get("position")),
+                    zone,
+                )
             ),
             key=lambda value: (
                 min(_distance_squared(value, target) for target, _ in power_targets),
@@ -1015,6 +1053,22 @@ class RocketPropellantCapabilityPlanner:
             belt_tiles,
             add_build,
         )
+
+        outside = [
+            action
+            for action in actions
+            if action.payload.get("position")
+            and not _position_in_zone(
+                Position.from_dict(action.payload["position"]),
+                zone,
+            )
+        ]
+        if outside:
+            position = Position.from_dict(outside[0].payload["position"])
+            raise MissionStrategyRequired(
+                "rocket-propellant geometry leaves the approved zone at "
+                f"{position.x:g},{position.y:g} ({outside[0].id})"
+            )
 
         target = VerificationTarget(
             "rocket-fuel",
@@ -1105,3 +1159,11 @@ class RocketPropellantCapabilityPlanner:
         )
         self._compiled[sketch.id] = plan
         return plan
+
+    def _approved_zone(self) -> dict[str, Any]:
+        for zone in self.mission.envelope.expansion_zones:
+            if str(zone.get("surface", "")) == "nauvis":
+                return dict(zone.get("area") or zone)
+        raise MissionStrategyRequired(
+            "rocket propellant requires an approved Nauvis expansion zone"
+        )
