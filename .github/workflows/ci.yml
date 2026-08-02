@@ -27,6 +27,8 @@ jobs:
           factorio_companion/adapters
           factorio_companion/capabilities
           factorio_companion/geometry
+          factorio_companion/mission_blueprint.py
+          factorio_companion/mission_strategy.py
           tests/test_architecture_contracts.py
           tests/test_domain_actions.py
           tests/test_domain_execution.py
@@ -36,7 +38,26 @@ jobs:
       - name: Enforce architecture contracts
         run: python -m unittest tests.test_architecture_contracts -v
 
-  unit:
+  domain-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run the fast domain and contract suite
+        run: >-
+          python -m unittest -v
+          tests.test_domain_actions
+          tests.test_domain_execution
+          tests.test_domain_mission
+          tests.test_domain_planning
+          tests.test_application_use_cases
+          tests.test_hexagonal_adapters
+          tests.test_architecture_contracts
+
+  planner-regressions:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -50,10 +71,71 @@ jobs:
           python scripts/build_geometry_template_manifest.py
           --check
           --draftsman
-      - name: Run Python and Lua contract tests
-        run: python -m unittest discover -s tests -v
-      - name: Package production mod
+      - name: Run deterministic planner regressions
+        run: >-
+          python -m unittest -v
+          tests.test_blueprint_ir
+          tests.test_compact_layout
+          tests.test_compact_production
+          tests.test_factory_architecture
+          tests.test_fresh_bootstrap
+          tests.test_generic_production
+          tests.test_geometry_templates
+          tests.test_legacy_campaign
+          tests.test_legacy_catalog
+          tests.test_mission_planner
+          tests.test_procedural_planner
+          tests.test_rail_network
+          tests.test_rail_planner
+
+  service-regressions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run bridge, service, model, and Lua regressions
+        run: >-
+          python -m unittest -v
+          tests.test_bridge
+          tests.test_campaign_models
+          tests.test_capability_coverage
+          tests.test_copilot_models
+          tests.test_crafting
+          tests.test_foreman_tools
+          tests.test_fresh_world_harness
+          tests.test_live_bridge
+          tests.test_lua_static
+          tests.test_mission_contract
+          tests.test_mission_engine
+          tests.test_mission_reasoners
+          tests.test_mission_supervisor_adapter
+          tests.test_models
+          tests.test_order_rules
+          tests.test_rcon
+          tests.test_reasoner_tool_loop
+          tests.test_reasoners
+          tests.test_service
+          tests.test_state_store
+          tests.test_world_state
+
+  package-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build the production-only 2.0 archive
         run: python scripts/package_mod.py
+      - name: Validate release archive contents
+        run: python -m unittest tests.test_package_validation -v
+      - name: Upload release candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: factorio-companion-2.0.0
+          path: dist/factorio-companion_2.0.0.zip
 
   headless-60spm:
     runs-on: ubuntu-latest

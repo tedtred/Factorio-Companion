@@ -3,7 +3,7 @@ import re
 import unittest
 from pathlib import Path
 
-MOD_ROOT = Path("mods/factorio-companion_1.0.0")
+MOD_ROOT = Path("mods/factorio-companion_2.0.0")
 CONTROL_ROOT = (MOD_ROOT / "control.lua").read_text(encoding="utf-8")
 CONTROL = (
     CONTROL_ROOT
@@ -15,13 +15,13 @@ CONTROL = (
 )
 CONTROL += "\n" + (MOD_ROOT / "fc" / "state_repository.lua").read_text(encoding="utf-8")
 PRODUCTION_FIXTURE = Path(
-    "mods/factorio-companion-test-helper_1.0.0/fixture.lua"
+    "mods/factorio-companion-test-helper_2.0.0/fixture.lua"
 ).read_text(encoding="utf-8")
 HELPER_CONTROL = Path(
-    "mods/factorio-companion-test-helper_1.0.0/control.lua"
+    "mods/factorio-companion-test-helper_2.0.0/control.lua"
 ).read_text(encoding="utf-8")
 HELPER_MUTATIONS = Path(
-    "mods/factorio-companion-test-helper_1.0.0/mutations.lua"
+    "mods/factorio-companion-test-helper_2.0.0/mutations.lua"
 ).read_text(encoding="utf-8")
 PRODUCTION_MOD_LIST = json.loads(Path("mods/mod-list.json").read_text(encoding="utf-8"))
 

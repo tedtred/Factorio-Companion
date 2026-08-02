@@ -1,9 +1,27 @@
-# Smart Copilot Architecture
+# Factorio Companion 2.0 Architecture
+
+## Modular Monolith
+
+```text
+contracts/domain <- application -> ports <- adapters
+        ^                              ^
+        |                              |
+ planning/geometry <- capabilities ----+
+        |
+        v
+ protocol-v2 codecs -> Factorio repositories and execution services
+```
+
+Domain code imports neither application nor adapters. Application use cases
+depend only on immutable domain values and ports. RCON, SQLite, OpenAI, the
+rule-based supervisor, and campaign coordination are adapters. Gameplay
+domains implement composition-based `supports`, `quote`, `compile`, and
+`verify` contracts over shared planning and geometry services.
 
 ## Authority Boundaries
 
 The Lua mod is the authority for gameplay state. It owns missions, mission grants,
-budget consumption, research actions, approval grants, plan status, tasks,
+budget consumption, research actions, approval grants, plan status, executions,
 workers, reservations, alerts shown in game, and the durable set of executed
 actions.
 
@@ -130,14 +148,14 @@ The rationale and external project review are recorded in
 
 ## Fresh-World State
 
-Save schema 8 adds authoritative world profiles, survey sectors, resource
-patches, and bootstrap records. A world profile binds the map seed, map
+Companion 2.0 save schema 1 owns authoritative world profiles, survey sectors,
+resource patches, and bootstrap records. A world profile binds the map seed, map
 generation controls, active mod versions, surface, and force into a stable
 fingerprint. Survey sectors without a companion worker at their center are
 stored as provisional; only a same-force, same-surface physical observer can
 mark coverage complete.
 
-SQLite schema 5 caches those typed summaries for comparisons and traces. It
+SQLite schema 1 caches those typed summaries for comparisons and traces. It
 cannot approve work or recover authoritative bootstrap progress. The fresh-world
 headless path uses normal Base map generation with enemy bases disabled and an
 inert marker that prevents the legacy test helper from initializing or mutating
@@ -189,20 +207,31 @@ gate, not an implicit fallback. The detailed boundary is in
 
 Large, high-power, deconstructive, or cross-surface plans receive elevated risk. Approval always binds to the canonical plan hash.
 
-An unexecuted plan can be revised in place. The prior task becomes superseded and its approval is cleared. Once world mutations have begun, the active plan must be cancelled and replaced with a new goal so already-built state is explicitly re-observed.
+An unexecuted plan can be revised in place. The prior execution becomes
+superseded and its approval is cleared. Once world mutations have begun, the
+active plan must be cancelled and replaced so built state is re-observed.
 
 ## Failure Recovery
 
 - RCON joins multipart responses and paginated application data.
 - Events remain queued until explicit acknowledgement.
 - Processed event IDs are also stored in SQLite.
-- Worker actions update task progress atomically in the mod.
+- Worker actions update execution progress atomically in the mod.
 - Package state, paths, reservations, and completed idempotency keys survive service and save reloads.
 - Inventory withdrawal preflights capacity and rolls back both depots and logistic networks on failure.
 - Workers re-request a path once after 300 stuck ticks and block with diagnostics after a second failure.
 - Cancellation stops movement and releases package assignments and reservations while leaving completed construction intact.
-- When the hosted reasoner fails, deterministic skills continue to answer new orders and approved tasks continue executing.
+- When the hosted reasoner fails, the rule-based supervisor remains available
+  and approved executions continue.
 - A completed research unlock changes the capability fingerprint. Executing
   stages are left alone; persisted candidates let unstarted strategy selection
   retain its planner unless another legal quote clears the material/power,
   footprint, or throughput improvement threshold.
+
+## Fresh Major Boundary
+
+There is no 1.x save or SQLite migration. Initialization accepts only an empty
+save/database or current 2.0 metadata (`protocol=2`, save schema `1`, plan
+schema `6`). Legacy state is detected without mutation and the Companion stays
+inert while normal Factorio play continues. The 1.x source is preserved at the
+`v1.0.0-working-alpha` tag.

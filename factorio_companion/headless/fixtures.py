@@ -5,7 +5,7 @@ from pathlib import Path
 from .harness import ROOT
 
 FRESH_TEST_MARKER_MOD = (
-    ROOT / "mods" / "factorio-companion-fresh-test-marker_1.0.0"
+    ROOT / "mods" / "factorio-companion-fresh-test-marker_2.0.0"
 )
 
 INITIAL_DEPOT: dict[str, int] = {

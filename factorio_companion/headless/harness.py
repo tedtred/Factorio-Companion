@@ -12,8 +12,8 @@ from factorio_companion.bridge import FactorioBridge
 from factorio_companion.rcon import RconClient
 
 ROOT = Path(__file__).resolve().parents[2]
-PRODUCTION_MOD = ROOT / "mods" / "factorio-companion_1.0.0"
-TEST_HELPER_MOD = ROOT / "mods" / "factorio-companion-test-helper_1.0.0"
+PRODUCTION_MOD = ROOT / "mods" / "factorio-companion_2.0.0"
+TEST_HELPER_MOD = ROOT / "mods" / "factorio-companion-test-helper_2.0.0"
 FIXTURES = ROOT / "tests" / "fixtures"
 
 

@@ -1,4 +1,4 @@
-# Factorio Companion
+# Factorio Companion 2.0
 
 Factorio Companion is an approval-gated AI foreman for Factorio 2.0 dedicated
 servers. Base 2.0.77 is the current campaign acceptance runtime; Space Age is
@@ -40,6 +40,10 @@ The model can interpret goals and explain tradeoffs, but it cannot emit Lua or m
 
 ## Quick Start
 
+Companion 2.0 requires a newly generated Factorio save and a new SQLite file.
+It deliberately leaves 1.x saves and databases untouched and becomes inert with
+a clear error if either legacy state format is detected.
+
 1. Copy `.env.example` to `.env`.
 2. Set `FACTORIO_RCON_PASSWORD` and use the same value in `server/config/rconpw`.
 3. For the smart copilot, set:
@@ -76,13 +80,13 @@ preview, then approve the exact revision from the Plans tab.
 ```text
 /fc                              Open or close the companion panel
 /fc <message>                    Send a factory request
-/fc status                       Show bridge, task, and plan status
+/fc status                       Show bridge, execution, and plan status
 /fc plans                        List your plans
 /fc preview <plan-id>            Render a private plan preview
 /fc approve <task-id|plan-id>    Approve work you own
 /fc deny <plan-id>               Reject a plan
 /fc cancel <task-id>             Cancel work and release reservations
-/fc tasks                        List tasks
+/fc tasks                        Read-only projection of active executions
 /fc worker status                List your visible workers
 /fc supply add|remove|list       Manage companion material depots
 /fc input add <item> <rate>      Register the selected input chest
@@ -100,13 +104,23 @@ preview, then approve the exact revision from the Plans tab.
 
 ## State And Safety
 
-Factorio save data is authoritative for plans, approval grants, tasks, workers, reservations, and executed action keys. The service stores conversations, player preferences, observations, plans, alerts, processed event IDs, and model traces in SQLite at `FC_STATE_PATH`.
+Factorio save data is authoritative for missions, grants, plans, executions,
+workers, reservations, and executed action keys. The service stores
+conversation memory, observations, planner artifacts, alerts, event receipts,
+and model traces in SQLite at `FC_STATE_PATH`.
 
 OpenAI response storage is disabled by default. Only relevant conversation context and bounded factory observations are sent with a request.
 
-Protocol v1 remains available for existing commands and legacy ghost plans. New
-package-based copilot plans and mission state use protocol v2 and save schema 8.
-Local planning state uses SQLite schema 5.
+Protocol v2 is the only bridge contract. Companion 2.0 uses fresh save-state
+schema 1, fresh SQLite schema 1, and immutable `PlanRevision` schema 6. There is
+no migration or reset command; the `v1.0.0-working-alpha` tag preserves the old
+implementation.
+
+The service is a modular monolith organized as contracts, domain, application,
+ports, adapters, capabilities, planning, and geometry. Factorio mutations pass
+through typed action codecs and authoritative execution state. Durable events
+drive active work, with bounded 30-second reconciliation instead of repeated
+full-history scans.
 
 The generic production compiler supports currently enabled, fixed recipes with
 item and fluid ingredients and one primary item output. It builds production
@@ -140,7 +154,9 @@ boundary and the remaining release gates.
 Run the complete offline suite:
 
 ```powershell
-python -m unittest discover -s tests
+python -m pytest -q
+python -m ruff check factorio_companion/contracts factorio_companion/domain factorio_companion/application factorio_companion/ports factorio_companion/adapters factorio_companion/capabilities factorio_companion/geometry
+python -m mypy
 ```
 
 Run the live checks against a disposable headless save:
@@ -231,6 +247,7 @@ See [docs/architecture.md](docs/architecture.md),
 [docs/blueprint-tooling.md](docs/blueprint-tooling.md),
 [docs/bridge-protocol.md](docs/bridge-protocol.md),
 [docs/compact-bootstrap-baseline.md](docs/compact-bootstrap-baseline.md),
-[docs/missions.md](docs/missions.md), and
+[docs/missions.md](docs/missions.md),
+[docs/release-2.0.md](docs/release-2.0.md), and
 [docs/server-setup.md](docs/server-setup.md) for implementation and operating
 details.

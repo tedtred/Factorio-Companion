@@ -18,6 +18,10 @@ Set the same password in both `.env` and `server/config/rconpw`.
 
 ## First Save
 
+Use a new save and remove or relocate any existing
+`companion-state/factorio-companion.db` before the first 2.0 start. Companion
+detects 1.x state and remains inert; it does not migrate or reset that data.
+
 The Factorio server needs a save before it can host. With the container image available, create one with:
 
 ```powershell

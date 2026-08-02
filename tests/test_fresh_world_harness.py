@@ -24,16 +24,16 @@ FIXTURES = ROOT / "tests" / "fixtures"
 HELPER_CONTROL = (
     ROOT
     / "mods"
-    / "factorio-companion-test-helper_1.0.0"
+    / "factorio-companion-test-helper_2.0.0"
     / "control.lua"
 ).read_text(encoding="utf-8")
 HELPER_MUTATIONS = (
     ROOT
     / "mods"
-    / "factorio-companion-test-helper_1.0.0"
+    / "factorio-companion-test-helper_2.0.0"
     / "mutations.lua"
 ).read_text(encoding="utf-8")
-PRODUCTION_MOD_ROOT = ROOT / "mods" / "factorio-companion_1.0.0"
+PRODUCTION_MOD_ROOT = ROOT / "mods" / "factorio-companion_2.0.0"
 CONTROL_ROOT = (PRODUCTION_MOD_ROOT / "control.lua").read_text(encoding="utf-8")
 CONTROL = CONTROL_ROOT + "\n" + "\n".join(
     (
@@ -234,7 +234,7 @@ class FreshWorldHarnessTests(unittest.TestCase):
 
             refresh_resume_mods(scenario)
 
-            copied_mod = scenario.mods / "factorio-companion_1.0.0"
+            copied_mod = scenario.mods / "factorio-companion_2.0.0"
             for source in sorted(PRODUCTION_MOD_ROOT.rglob("*.lua")):
                 copied = copied_mod / source.relative_to(PRODUCTION_MOD_ROOT)
                 self.assertEqual(

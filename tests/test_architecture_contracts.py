@@ -1,14 +1,16 @@
 import ast
 import json
 import re
+import tomllib
 import unittest
 from pathlib import Path
 
+import factorio_companion
 from factorio_companion.contracts import ACTION_CODECS, PROTOCOL_VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "factorio_companion"
-PRODUCTION_MOD = ROOT / "mods" / "factorio-companion_1.0.0"
+PRODUCTION_MOD = ROOT / "mods" / "factorio-companion_2.0.0"
 NEW_LAYERS = (
     PACKAGE / "contracts",
     PACKAGE / "domain",
@@ -26,6 +28,28 @@ def python_files(directory):
 
 
 class ArchitectureContractTests(unittest.TestCase):
+    def test_release_metadata_publishes_only_mod_version_two(self):
+        project = tomllib.loads(
+            (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        )
+        self.assertEqual(project["project"]["version"], "2.0.0")
+        self.assertEqual(factorio_companion.__version__, "2.0.0")
+        expected = {
+            "factorio-companion_2.0.0": "2.0.0",
+            "factorio-companion-test-helper_2.0.0": "2.0.0",
+            "factorio-companion-fresh-test-marker_2.0.0": "2.0.0",
+        }
+        for directory, version in expected.items():
+            root = ROOT / "mods" / directory
+            self.assertTrue(root.is_dir())
+            info = json.loads((root / "info.json").read_text(encoding="utf-8"))
+            self.assertEqual(info["version"], version)
+        self.assertFalse((ROOT / "mods" / "factorio-companion_1.0.0").exists())
+        package_script = (ROOT / "scripts" / "package_mod.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('factorio-companion_2.0.0"', package_script)
+
     def test_domain_and_application_dependency_direction(self):
         failures = []
         for path in python_files(PACKAGE / "domain"):
@@ -286,7 +310,7 @@ class ArchitectureContractTests(unittest.TestCase):
         for value in forbidden:
             self.assertNotIn(value, production)
 
-        helper = ROOT / "mods" / "factorio-companion-test-helper_1.0.0"
+        helper = ROOT / "mods" / "factorio-companion-test-helper_2.0.0"
         mutation_source = (helper / "mutations.lua").read_text(encoding="utf-8")
         self.assertIn("function mutations.dispatch", mutation_source)
         self.assertIn("prepare_campaign_area", mutation_source)
@@ -318,7 +342,7 @@ class ArchitectureContractTests(unittest.TestCase):
         helper_mutations = (
             ROOT
             / "mods"
-            / "factorio-companion-test-helper_1.0.0"
+            / "factorio-companion-test-helper_2.0.0"
             / "mutations.lua"
         ).read_text(encoding="utf-8")
         self.assertNotIn("test_register_fixture", helper_mutations)

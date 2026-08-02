@@ -24,8 +24,8 @@ mission is never mistaken for a finished autonomous factory.
 
 ## Implemented
 
-- Save schema 8 and SQLite schema 5 migrations preserve old IDs, plans, grants,
-  hashes, and executed actions.
+- Companion 2.0 starts from fresh save schema 1 and SQLite schema 1; plan
+  revisions use schema 6. Legacy state is rejected without mutation.
 - Stable world profiles, bounded survey sectors, merged resource patches, and
   bootstrap checkpoints are authoritative in the save. Survey coverage remains
   provisional until a physical worker reaches the sector.

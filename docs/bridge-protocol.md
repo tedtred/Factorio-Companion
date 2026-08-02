@@ -40,7 +40,8 @@ Mutating requests cache successful responses by `idempotency_key`. Worker action
 {"version":2,"action":"ack","event_ids":[17]}
 ```
 
-Unacknowledged events remain in Factorio save data and are replayed after a service failure. A v1 `poll` retains the original destructive behavior for compatibility.
+Unacknowledged events remain in Factorio save data and are replayed after a
+service failure. Destructive polling and protocol v1 are not present in 2.0.
 
 ## Read Actions
 
@@ -54,6 +55,8 @@ Unacknowledged events remain in Factorio save data and are replayed after a serv
   recipes, machines, entities, surfaces, researched technologies, and modifiers.
 - `inputs`: paginated registered production-input contracts.
 - `fluid_inputs`: paginated registered tank and pipe-connection contracts.
+- `register_sources`: idempotently register validated supply depots and item or
+  fluid endpoints through the authenticated bridge.
 - `site_context`: bounded item/fluid endpoints, blockers, resources, water,
   electric poles, rails, signals, and train stops near a build site.
 - `world_profile`: stable map seed, generation controls, active mods, enemy
@@ -74,7 +77,9 @@ Unacknowledged events remain in Factorio save data and are replayed after a serv
   approved delivery contracts.
 - `missions`: paginated authoritative mission, stage, grant, budget, research,
   and active-plan summaries.
-- `plans` and `tasks`: paginated save-state records.
+- `plans`: paginated immutable plan records.
+- `work_queue`: bounded active execution records independent of terminal history.
+- `diagnostics`: bridge, cache, planner, execution, reservation, and worker counters.
 - `validate_plan`: shape and game-side placement validation without changing the world.
 
 Paginated responses include `next_cursor`. Omit it or set it to null when complete.
@@ -87,7 +92,8 @@ drafted -> pending_approval -> approved -> working -> complete
                                   -> superseded / denied / blocked
 ```
 
-`stage_plan` stores a `PlanRevision` and its compiled task. A plan revision includes:
+`stage_plan` stores a schema-6 `PlanRevision` and its compiled `ExecutionState`.
+A plan revision includes:
 
 - Immutable `revision_hash`.
 - Owner, force, surface, goal, and planner version.
@@ -98,7 +104,8 @@ drafted -> pending_approval -> approved -> working -> complete
 
 The mod renders previews only to the owner. Approval stores `approved_revision_hash` and activates the matching task. Any replacement revision clears the previous grant. Only the owner or a server administrator may approve, deny, preview, or cancel the associated work.
 
-Legacy `propose` and `apply` actions retain the original construction-ghost workflow.
+`propose`, `apply`, `upsert_task`, `worker_step`, and destructive v1 polling are
+rejected as removed operations.
 
 ## Mission Lifecycle
 
@@ -115,7 +122,7 @@ drafted -> awaiting_approval -> active -> paused_strategy -> active -> complete
   guesses.
 - `queue_research` appends a validated prerequisite closure after existing
   player-created queue entries.
-- `stage_plan` may auto-grant a schema-3 subplan only when its mission/stage,
+- `stage_plan` may auto-grant a schema-6 subplan only when its mission/stage,
   envelope hash, risk, surface, expansion-zone positions, material quote, power
   quote, and area quote all fit the active grant.
 - `cancel_mission` cancels active mission work and revokes the grant.
@@ -137,9 +144,9 @@ inspect -> reserve -> execute_packages -> verify
 
 `work_package_step` advances one authoritative package. Before mutation it validates:
 
-1. The task is active.
-2. The requested package belongs to the current task and is not assigned elsewhere.
-3. The plan and task revision match the approval grant.
+1. The execution is active.
+2. The requested package belongs to the current execution and is not assigned elsewhere.
+3. The plan and execution revision match the approval grant.
 4. Input endpoint identity, item contract, build area, power anchor, and material manifest are unchanged.
 5. Area, worker, and material reservations are valid.
 6. The worker has physically reached the action and Factorio still permits it.
@@ -155,7 +162,7 @@ configuration, and managed-output registration. Rolling-stock verification
 follows the authoritative train ID after it moves instead of requiring a
 locomotive to remain at its construction coordinate.
 
-Schema-v2 sequential tasks continue through `worker_step` unchanged.
+`/fc tasks` remains only as an in-game read projection over executions.
 
 ## Verification
 
@@ -176,15 +183,8 @@ Rail-delivery verification binds each train, its two uniquely named connected
 stops, cargo item, fuel, and schedule. It requires two loaded arrivals per
 service and at least 80% of the approved delivery quote before completing.
 
-## Save Migration
+## Version Boundary
 
-`ensure_storage` upgrades older saves to schema version 8 in place. Existing IDs,
-actions, revision hashes, and approval grants are retained. Mission, grant,
-research, item/fluid input, topology, package, verification, path-request, and
-action-result collections are defaulted without rewriting older plan revisions.
-Catalog profiles and ledgers, architecture quotes, module instances, rail
-networks, services, and deliveries are likewise defaulted without changing
-existing mission or plan hashes. World profiles, survey sectors, resource
-patches, and bootstrap records are added as empty collections; migration never
-invents observations for an older save.
-Legacy workers are adopted as owner `0` until replaced by per-player workers.
+Protocol version `2`, mod version `2.0.0`, save schema `1`, and plan schema `6`
+must agree. A 1.x save is reported as requiring a fresh save and is never
+rewritten. The Python store applies the same fresh-major rule to SQLite.
