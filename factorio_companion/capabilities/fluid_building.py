@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
@@ -8,6 +9,7 @@ from factorio_companion.capabilities.site_support import position_tile
 from factorio_companion.contracts.errors import MissionStrategyRequired
 from factorio_companion.contracts.models.planning import PlanAction
 from factorio_companion.models import Position
+from factorio_companion.planning.catalog import PrototypeCatalog
 
 
 @dataclass
@@ -16,7 +18,11 @@ class FluidBuildWorkspace:
     mission_id: str
     stage_id: str
     blocked_world: set[tuple[int, int]]
+    catalog: PrototypeCatalog | None = None
+    normalize_positions: bool = False
+    include_role: bool = False
     collision_label: str = "fluid layout"
+    underground_label: str = "fluid layout"
     blocked_label: str = "existing structure blocks fluid layout"
     actions: list[PlanAction] = field(default_factory=list)
     previews: list[dict[str, Any]] = field(default_factory=list)
@@ -39,7 +45,15 @@ class FluidBuildWorkspace:
         depends_on: tuple[str, ...] = (),
         belt_to_ground_type: str = "",
     ) -> str:
-        tile = position_tile(position)
+        normalized = (
+            Position(
+                math.floor(position.x) + 0.5,
+                math.floor(position.y) + 0.5,
+            )
+            if self.normalize_positions
+            else position
+        )
+        tile = position_tile(normalized)
         existing = self.entity_at.get(tile)
         if existing is not None:
             self._validate_existing(
@@ -55,14 +69,20 @@ class FluidBuildWorkspace:
                 f"{self.blocked_label} at {tile[0]},{tile[1]}"
             )
         action_id = f"build-{len(self.actions):04d}-{entity}"
+        entity_spec = (
+            self.catalog.entities.get(entity) if self.catalog is not None else None
+        )
+        item = entity_spec.item if entity_spec is not None else entity
         payload: dict[str, Any] = {
             "entity": entity,
-            "item": entity,
-            "position": position.to_dict(),
+            "item": item,
+            "position": normalized.to_dict(),
             "direction": int(direction),
             "owner_player": self.owner_player,
             "block_id": block_id,
         }
+        if self.include_role:
+            payload["role"] = role
         if recipe:
             payload["recipe"] = recipe
             if defer_recipe:
@@ -87,7 +107,7 @@ class FluidBuildWorkspace:
         self.previews.append(
             {
                 "name": entity,
-                "position": position.to_dict(),
+                "position": normalized.to_dict(),
                 "direction": int(direction),
                 "role": role,
                 "block_id": block_id,
@@ -98,7 +118,7 @@ class FluidBuildWorkspace:
                 ),
             }
         )
-        self.required[entity] += 1
+        self.required[item] += 1
         self.entity_at[tile] = (entity, action_id)
         if entity in {"transport-belt", "underground-belt"}:
             self.belt_tiles.add(tile)
@@ -136,6 +156,6 @@ class FluidBuildWorkspace:
             != belt_to_ground_type
         ):
             raise MissionStrategyRequired(
-                f"{self.collision_label} tried to reuse an underground belt "
+                f"{self.underground_label} tried to reuse an underground belt "
                 f"with another endpoint type at {tile[0]},{tile[1]}"
             )
