@@ -316,6 +316,34 @@ class ArchitectureContractTests(unittest.TestCase):
         self.assertNotIn("schema_version <", repository)
         self.assertNotIn("storage.fc =", repository)
 
+    def test_plan_revision_schema_six_is_the_only_production_schema(self):
+        failures = []
+        for path in python_files(PACKAGE):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.keyword) or node.arg != "revision_schema":
+                    continue
+                is_schema_six = (
+                    isinstance(node.value, ast.Constant)
+                    and node.value.value == 6
+                )
+                is_validated_decoder_value = (
+                    path == PACKAGE / "copilot_models.py"
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "revision_schema"
+                )
+                if not (is_schema_six or is_validated_decoder_value):
+                    failures.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+        self.assertEqual(failures, [])
+
+        plans = (PRODUCTION_MOD / "fc" / "plans.lua").read_text(encoding="utf-8")
+        self.assertIn(
+            "tonumber(plan.revision_schema) ~=\n    state_repository.PLAN_REVISION_SCHEMA",
+            plans,
+        )
+        self.assertNotRegex(plans, r"revision_schema\s+or\s+[1-5]")
+        self.assertNotRegex(plans, r"revision_schema[^\n]*(?:>=|<=|>|<)\s*[1-6]")
+
     def test_worker_tick_uses_only_the_active_mover_index(self):
         movement = (PRODUCTION_MOD / "fc" / "gui.lua").read_text(encoding="utf-8")
         start = movement.index("function tick_worker_movement()")

@@ -2740,7 +2740,7 @@ class PlanRevision:
     input_endpoints: tuple[InputEndpoint, ...] = ()
     work_packages: tuple[WorkPackage, ...] = ()
     verification: VerificationSpec | None = None
-    revision_schema: int = 1
+    revision_schema: int = 6
     production_blocks: tuple[ProductionBlock, ...] = ()
     material_flows: tuple[MaterialFlow, ...] = ()
     input_allocations: tuple[InputAllocation, ...] = ()
@@ -2751,15 +2751,27 @@ class PlanRevision:
     fluid_endpoints: tuple[FluidEndpoint, ...] = ()
     fluid_allocations: tuple[FluidAllocation, ...] = ()
     layout_contract: LayoutContract | None = None
+    _revision_hash: str = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.revision_schema != 6:
+            raise ValueError(
+                "Factorio Companion 2.0 plans require revision schema 6"
+            )
+        object.__setattr__(self, "_revision_hash", self._compute_revision_hash())
 
     @property
     def revision_hash(self) -> str:
-        encoded = json.dumps(self._canonical_dict(), sort_keys=True, separators=(",", ":")).encode("utf-8")
-        return hashlib.sha256(encoded).hexdigest()
+        return self._revision_hash
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "PlanRevision":
-        return cls(
+        revision_schema = int(data.get("revision_schema", 0))
+        if revision_schema != 6:
+            raise ValueError(
+                "Factorio Companion 2.0 plans require revision schema 6"
+            )
+        plan = cls(
             plan_id=str(data.get("plan_id") or data.get("id", "")),
             revision=int(data.get("revision", 1)),
             goal=GoalSpec.from_dict(dict(data.get("goal") or {})),
@@ -2783,7 +2795,7 @@ class PlanRevision:
                 for item in data.get("work_packages", [])
             ),
             verification=VerificationSpec.from_dict(data.get("verification")),
-            revision_schema=int(data.get("revision_schema", 1)),
+            revision_schema=revision_schema,
             production_blocks=tuple(
                 ProductionBlock.from_dict(item)
                 for item in data.get("production_blocks", [])
@@ -2812,8 +2824,14 @@ class PlanRevision:
                 data.get("layout_contract")
             ),
         )
+        supplied_hash = str(data.get("revision_hash", ""))
+        if supplied_hash and supplied_hash != plan.revision_hash:
+            raise ValueError("supplied plan revision hash is not canonical")
+        return plan
 
     def to_dict(self) -> dict[str, Any]:
+        if self._compute_revision_hash() != self._revision_hash:
+            raise ValueError("plan revision mutated after its hash was computed")
         data = self._canonical_dict()
         data["id"] = self.plan_id
         data["revision_hash"] = self.revision_hash
@@ -2846,48 +2864,44 @@ class PlanRevision:
             "work_packages": [item.to_dict() for item in self.work_packages],
             "verification": self.verification.to_dict() if self.verification else None,
         }
-        if self.revision_schema >= 2:
-            data.update(
-                {
-                    "revision_schema": self.revision_schema,
-                    "production_blocks": [
-                        item.to_dict() for item in self.production_blocks
-                    ],
-                    "material_flows": [
-                        item.to_dict() for item in self.material_flows
-                    ],
-                    "input_allocations": [
-                        item.to_dict() for item in self.input_allocations
-                    ],
-                }
-            )
-        if self.revision_schema >= 3:
-            data.update(
-                {
-                    "mission_id": self.mission_id,
-                    "mission_stage_id": self.mission_stage_id,
-                    "mission_envelope_hash": self.mission_envelope_hash,
-                    "mission_quote": dict(self.mission_quote),
-                }
-            )
-        if self.revision_schema >= 4:
-            data.update(
-                {
-                    "fluid_endpoints": [
-                        item.to_dict() for item in self.fluid_endpoints
-                    ],
-                    "fluid_allocations": [
-                        item.to_dict() for item in self.fluid_allocations
-                    ],
-                }
-            )
-        if self.revision_schema >= 5:
-            data["layout_contract"] = (
-                self.layout_contract.to_dict()
-                if self.layout_contract is not None
-                else None
-            )
+        data.update(
+            {
+                "revision_schema": self.revision_schema,
+                "production_blocks": [
+                    item.to_dict() for item in self.production_blocks
+                ],
+                "material_flows": [
+                    item.to_dict() for item in self.material_flows
+                ],
+                "input_allocations": [
+                    item.to_dict() for item in self.input_allocations
+                ],
+                "mission_id": self.mission_id,
+                "mission_stage_id": self.mission_stage_id,
+                "mission_envelope_hash": self.mission_envelope_hash,
+                "mission_quote": dict(self.mission_quote),
+                "fluid_endpoints": [
+                    item.to_dict() for item in self.fluid_endpoints
+                ],
+                "fluid_allocations": [
+                    item.to_dict() for item in self.fluid_allocations
+                ],
+                "layout_contract": (
+                    self.layout_contract.to_dict()
+                    if self.layout_contract is not None
+                    else None
+                ),
+            }
+        )
         return data
+
+    def _compute_revision_hash(self) -> str:
+        encoded = json.dumps(
+            self._canonical_dict(),
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
 
 
 @dataclass(frozen=True)

@@ -557,7 +557,7 @@ class CompactProductionTests(unittest.TestCase):
         self.assertLess(elapsed, 10)
         self.assertLessEqual(core["right"] - core["left"], 32)
         self.assertLessEqual(core["bottom"] - core["top"], 32)
-        self.assertEqual(plan.revision_schema, 5)
+        self.assertEqual(plan.revision_schema, 6)
         self.assertEqual(plan.planner_version, "blueprint-modular-v1")
         self.assertTrue(
             any(

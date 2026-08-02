@@ -83,7 +83,6 @@ function add_plans_tab(pane, player)
         summary.style.single_line = false
         summary.style.maximal_width = 500
       end
-      if tonumber(plan.revision_schema or 1) >= 2 then
         local requirements = {}
         for _, item_name in ipairs(sorted_keys(plan.required_items or {})) do
           table.insert(
@@ -783,7 +782,6 @@ function tick_worker_movement()
         record.status = "blocked"
         record.blocker = "worker or destination disappeared during movement"
         unindex_worker_movement(record)
-      end
     end
   end
   state_repository.increment("worker.tick_iterations", visits)

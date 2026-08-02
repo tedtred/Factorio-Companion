@@ -550,7 +550,7 @@ class GeometryTemplateRuntimeTests(unittest.TestCase):
         )
         restored = PlanRevision.from_dict(plan.to_dict())
 
-        self.assertEqual(plan.revision_schema, 5)
+        self.assertEqual(plan.revision_schema, 6)
         self.assertEqual(plan.planner_version, "blueprint-modular-v1")
         self.assertEqual(plan.layout_contract, contract)
         self.assertEqual(plan.revision_hash, restored.revision_hash)
@@ -563,7 +563,7 @@ class GeometryTemplateRuntimeTests(unittest.TestCase):
             )
         )
 
-    def test_layout_contract_does_not_change_legacy_schema_hashes(self):
+    def test_layout_contract_changes_schema_six_hash(self):
         registry = GeometryTemplateRegistry.load_default()
         instance, ir = registry.instantiate(
             "solid-one-input-v1",
@@ -578,24 +578,18 @@ class GeometryTemplateRuntimeTests(unittest.TestCase):
             (instance,),
             seed=7,
         )
-        legacy = PlanRevision(
-            plan_id="legacy-plan",
+        plan = PlanRevision(
+            plan_id="schema-six-plan",
             revision=1,
             goal=goal(),
             title="Legacy",
-            summary="Legacy schema four.",
+            summary="Schema six.",
             actions=(),
-            revision_schema=4,
         )
 
-        self.assertEqual(
-            legacy.revision_hash,
-            replace(legacy, layout_contract=contract).revision_hash,
-        )
-        schema_five = replace(legacy, revision_schema=5)
         self.assertNotEqual(
-            schema_five.revision_hash,
-            replace(schema_five, layout_contract=contract).revision_hash,
+            plan.revision_hash,
+            replace(plan, layout_contract=contract).revision_hash,
         )
 
 

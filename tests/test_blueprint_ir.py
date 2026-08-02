@@ -88,7 +88,7 @@ def plan(*actions: PlanAction) -> PlanRevision:
         title="Gear cell",
         summary="A deterministic gear cell.",
         actions=actions,
-        revision_schema=3,
+        revision_schema=6,
     )
 
 

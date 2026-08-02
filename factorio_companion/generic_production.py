@@ -480,7 +480,7 @@ class GenericProductionCompiler:
         return replace(
             base,
             planner_version=self.id,
-            revision_schema=max(4, base.revision_schema),
+            revision_schema=6,
         )
 
     def _solidized_catalog(
@@ -829,7 +829,7 @@ class GenericProductionCompiler:
             ),
             verification=verification,
             planner_version=self.id,
-            revision_schema=max(4, base.revision_schema),
+            revision_schema=6,
             production_blocks=blocks,
             material_flows=tuple(
                 (*base.material_flows, *fluid_flows)

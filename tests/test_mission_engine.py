@@ -193,7 +193,7 @@ class StubProceduralPlanner:
             risk=RiskAssessment(),
             anchor=Position(16, 0),
             expected_metrics={"estimated_power_kw": 150},
-            revision_schema=2,
+            revision_schema=6,
         )
 
 
@@ -2082,7 +2082,7 @@ class MissionEngineTests(unittest.TestCase):
             StubProceduralPlanner(),
         )
         plan = adapter.compile(sketch, capability())
-        self.assertEqual(plan.revision_schema, 3)
+        self.assertEqual(plan.revision_schema, 6)
         self.assertEqual(plan.mission_id, mission.spec.id)
         self.assertEqual(plan.mission_envelope_hash, envelope.envelope_hash)
         self.assertEqual(

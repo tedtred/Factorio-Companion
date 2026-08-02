@@ -309,7 +309,7 @@ class ProceduralPlannerTests(unittest.TestCase):
         second = planner.plan(goal, snapshot)
         self.assertEqual(first.to_dict(), second.to_dict())
         self.assertEqual(first.planner_version, "blueprint-modular-v1")
-        self.assertEqual(first.revision_schema, 5)
+        self.assertEqual(first.revision_schema, 6)
         core = first.layout_contract.production_core_bounds
         self.assertLessEqual(core["right"] - core["left"], 32)
         self.assertLessEqual(core["bottom"] - core["top"], 32)
@@ -1749,7 +1749,7 @@ class ProceduralPlannerTests(unittest.TestCase):
         self.assertLess(second_elapsed, 10)
         self.assertEqual(first.to_dict(), second.to_dict())
         self.assertEqual(first.planner_version, "blueprint-modular-v1")
-        self.assertEqual(first.revision_schema, 5)
+        self.assertEqual(first.revision_schema, 6)
         core = first.layout_contract.production_core_bounds
         self.assertLessEqual(core["right"] - core["left"], 64)
         self.assertLessEqual(core["bottom"] - core["top"], 64)

@@ -6,7 +6,7 @@ function plan_summary(plan)
     plan_id = plan.plan_id or plan.id,
     revision = plan.revision,
     revision_hash = plan.revision_hash,
-    protocol_version = plan.protocol_version or 1,
+    protocol_version = plan.protocol_version,
     title = plan.title,
     status = plan.status,
     target_player = plan.target_player,
@@ -31,6 +31,14 @@ function validate_plan_shape(plan)
   if trim(plan.id) == "" then
     return false, "plan.id is required"
   end
+  if tonumber(plan.protocol_version) ~= 2 then
+    return false, "Factorio Companion 2.0 plans require protocol version 2"
+  end
+  if tonumber(plan.revision_schema) ~=
+    state_repository.PLAN_REVISION_SCHEMA then
+    return false, "Factorio Companion 2.0 plans require revision schema " ..
+      tostring(state_repository.PLAN_REVISION_SCHEMA)
+  end
   if type(plan.entity_ghosts) ~= "table" then
     return false, "plan.entity_ghosts is required"
   end
@@ -53,12 +61,11 @@ function validate_plan_shape(plan)
       return false, "tile ghost " .. index .. " has invalid position"
     end
   end
-  if tonumber(plan.revision_schema or 1) >= 2 then
-    if type(plan.production_blocks) ~= "table" or
+  if type(plan.production_blocks) ~= "table" or
       type(plan.material_flows) ~= "table" or
       type(plan.input_allocations) ~= "table" then
-      return false, "schema-2 plans require production blocks, material flows, and input allocations"
-    end
+    return false, "schema-6 plans require production blocks, material flows, and input allocations"
+  end
     local actions = {}
     for index, action in ipairs(plan.actions or {}) do
       local action_id = trim(action.id)
@@ -131,20 +138,17 @@ function validate_plan_shape(plan)
       end
       flows[flow_id] = true
     end
-  end
-  if tonumber(plan.revision_schema or 1) >= 4 then
-    if type(plan.fluid_endpoints) ~= "table" or
+  if type(plan.fluid_endpoints) ~= "table" or
       type(plan.fluid_allocations) ~= "table" then
-      return false,
-        "schema-4 plans require fluid endpoints and fluid allocations"
-    end
+    return false,
+      "schema-6 plans require fluid endpoints and fluid allocations"
   end
   return true, nil
 end
 
 function announce_plan(plan)
   local player = find_player(plan.target_player)
-  local noun = plan.protocol_version == 2 and "preview entities" or "entity ghosts"
+  local noun = "preview entities"
   local message = "Companion drafted " .. plan.id .. ": " .. tostring(plan.title or "Untitled plan") ..
     " (" .. #(plan.entity_ghosts or {}) .. " " .. noun .. ", " .. #(plan.tile_ghosts or {}) ..
     " tile previews). Use /fc approve " .. plan.id .. " after reviewing it."

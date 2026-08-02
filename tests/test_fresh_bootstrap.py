@@ -606,7 +606,7 @@ class FreshBootstrapTests(unittest.TestCase):
             {"transport-belt": 1},
         )
 
-    def test_survey_plan_is_schema_five_and_bootstrap_supplied(self):
+    def test_survey_plan_is_schema_six_and_bootstrap_supplied(self):
         mission = bootstrap_mission("plan", "capability-hash")
         plan = survey_plan(
             mission,
@@ -616,7 +616,7 @@ class FreshBootstrapTests(unittest.TestCase):
             seed=424242,
         )
 
-        self.assertEqual(plan.revision_schema, 5)
+        self.assertEqual(plan.revision_schema, 6)
         self.assertEqual(
             plan.planner_version,
             FRESH_BOOTSTRAP_PLANNER_VERSION,

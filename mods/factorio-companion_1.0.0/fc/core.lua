@@ -499,15 +499,12 @@ function approve_plan(player, plan_id)
     plan_id = plan_id,
     execution_id = task and task.id or nil,
     revision_hash = plan.revision_hash,
-    protocol_version = plan.protocol_version or 1,
+    protocol_version = 2,
     player_index = player.index,
     player_name = player.name
   })
-  if plan.protocol_version == 2 then
-    print_to_player(player, "Approved plan " .. plan_id .. ". Companion workers may now execute this revision.")
-  else
-    print_to_player(player, "Approved plan " .. plan_id .. ". The companion will apply ghosts shortly.")
-  end
+  print_to_player(player, "Approved plan " .. plan_id ..
+    ". Companion workers may now execute this revision.")
 end
 
 function deny_plan(player, plan_id)

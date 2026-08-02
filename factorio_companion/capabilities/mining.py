@@ -1863,7 +1863,7 @@ class MiningCapabilityPlanner:
             planner_version=self.id,
             work_packages=tuple(packages),
             verification=verification,
-            revision_schema=4 if fluid_requirements else 3,
+            revision_schema=6,
             fluid_endpoints=used_fluid_endpoints,
             fluid_allocations=fluid_allocations,
             mission_id=self.mission.spec.id,

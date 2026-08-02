@@ -196,7 +196,7 @@ class GenericProductionTests(unittest.TestCase):
             first.layout_contract.compiler_version,
             "blueprint-mixed-v1",
         )
-        self.assertEqual(first.revision_schema, 5)
+        self.assertEqual(first.revision_schema, 6)
         self.assertEqual(
             [endpoint.id for endpoint in first.fluid_endpoints],
             ["lubricant-source"],

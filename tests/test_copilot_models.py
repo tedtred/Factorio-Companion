@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 
 from factorio_companion.copilot_models import (
     CapabilityCoverage,
@@ -172,11 +173,9 @@ class CopilotModelTests(unittest.TestCase):
         )
         self.assertEqual(plan.revision_hash, PlanRevision.from_dict(plan.to_dict()).revision_hash)
 
-        changed = PlanRevision(
-            **{
-                **plan.__dict__,
-                "risk": RiskAssessment(RiskLevel.HIGH, ("deconstruction",), True),
-            }
+        changed = replace(
+            plan,
+            risk=RiskAssessment(RiskLevel.HIGH, ("deconstruction",), True),
         )
         self.assertNotEqual(plan.revision_hash, changed.revision_hash)
 
@@ -293,15 +292,13 @@ class CopilotModelTests(unittest.TestCase):
             execution["verification"]["target_item"],
             "automation-science-pack",
         )
-        changed = PlanRevision(
-            **{
-                **plan.__dict__,
-                "verification": VerificationSpec("automation-science-pack", 60, 55),
-            }
+        changed = replace(
+            plan,
+            verification=VerificationSpec("automation-science-pack", 60, 55),
         )
         self.assertNotEqual(plan.revision_hash, changed.revision_hash)
 
-    def test_schema_two_hash_binds_blocks_flows_allocations_and_targets(self):
+    def test_schema_six_hash_binds_blocks_flows_allocations_and_targets(self):
         block = ProductionBlock(
             "block-1",
             "iron-gear-wheel",
@@ -331,10 +328,10 @@ class CopilotModelTests(unittest.TestCase):
         )
         allocation = InputAllocation("input-1", "iron-plate", 200, 120, 120)
         plan = PlanRevision(
-            "plan-schema-2",
+            "plan-schema-6",
             1,
             self.goal(),
-            "Schema 2",
+            "Schema 6",
             "Plan",
             (
                 PlanAction(
@@ -348,7 +345,7 @@ class CopilotModelTests(unittest.TestCase):
                     },
                 ),
             ),
-            revision_schema=2,
+            revision_schema=6,
             production_blocks=(block,),
             material_flows=(flow,),
             input_allocations=(allocation,),
@@ -370,32 +367,29 @@ class CopilotModelTests(unittest.TestCase):
             plan.revision_hash,
             PlanRevision.from_dict(plan.to_dict()).revision_hash,
         )
-        changed = PlanRevision(
-            **{
-                **plan.__dict__,
-                "input_allocations": (
-                    InputAllocation("input-1", "iron-plate", 200, 120, 119),
-                ),
-            }
+        changed = replace(
+            plan,
+            input_allocations=(
+                InputAllocation("input-1", "iron-plate", 200, 120, 119),
+            ),
         )
         self.assertNotEqual(plan.revision_hash, changed.revision_hash)
 
-    def test_schema_one_canonical_serialization_omits_new_fields(self):
-        plan = PlanRevision(
-            "legacy",
-            1,
-            self.goal(),
-            "Legacy",
-            "Plan",
-            (),
-        )
-        canonical = plan._canonical_dict()
-        self.assertNotIn("revision_schema", canonical)
-        self.assertNotIn("production_blocks", canonical)
-        self.assertNotIn("material_flows", canonical)
-        self.assertNotIn("input_allocations", canonical)
+    def test_legacy_revision_schemas_are_rejected(self):
+        for revision_schema in range(1, 6):
+            with self.subTest(revision_schema=revision_schema):
+                with self.assertRaisesRegex(ValueError, "revision schema 6"):
+                    PlanRevision(
+                        "legacy",
+                        1,
+                        self.goal(),
+                        "Legacy",
+                        "Plan",
+                        (),
+                        revision_schema=revision_schema,
+                    )
 
-    def test_schema_three_hash_binds_mission_envelope_and_quote(self):
+    def test_schema_six_hash_binds_mission_envelope_and_quote(self):
         plan = PlanRevision(
             "mission-plan",
             1,
@@ -403,7 +397,7 @@ class CopilotModelTests(unittest.TestCase):
             "Mission stage",
             "Plan",
             (),
-            revision_schema=3,
+            revision_schema=6,
             mission_id="mission-1",
             mission_stage_id="stage-1",
             mission_envelope_hash="envelope-hash",
@@ -417,16 +411,48 @@ class CopilotModelTests(unittest.TestCase):
             plan.revision_hash,
             PlanRevision.from_dict(plan.to_dict()).revision_hash,
         )
-        changed = PlanRevision(
-            **{
-                **plan.__dict__,
-                "mission_quote": {
-                    **plan.mission_quote,
-                    "area_tiles": 201,
-                },
-            }
+        changed = replace(
+            plan,
+            mission_quote={
+                **plan.mission_quote,
+                "area_tiles": 201,
+            },
         )
         self.assertNotEqual(plan.revision_hash, changed.revision_hash)
+
+    def test_schema_six_rejects_mutation_after_hashing(self):
+        plan = PlanRevision(
+            "immutable-plan",
+            1,
+            self.goal(),
+            "Immutable plan",
+            "Plan",
+            (),
+            required_items={"transport-belt": 1},
+            mission_quote={"materials": {"transport-belt": 1}},
+        )
+        original_hash = plan.revision_hash
+
+        plan.required_items["transport-belt"] = 2
+
+        self.assertEqual(plan.revision_hash, original_hash)
+        with self.assertRaisesRegex(ValueError, "mutated after its hash"):
+            plan.to_dict()
+
+    def test_schema_six_rejects_noncanonical_supplied_hash(self):
+        plan = PlanRevision(
+            "canonical-plan",
+            1,
+            self.goal(),
+            "Canonical plan",
+            "Plan",
+            (),
+        )
+        wire = plan.to_dict()
+        wire["revision_hash"] = "not-the-canonical-hash"
+
+        with self.assertRaisesRegex(ValueError, "not canonical"):
+            PlanRevision.from_dict(wire)
 
 
 if __name__ == "__main__":

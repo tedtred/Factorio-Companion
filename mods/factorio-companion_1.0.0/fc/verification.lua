@@ -563,7 +563,6 @@ function verify_structure(plan, surface, force)
     return false, "structural verification waiting for power: " ..
       table.concat(unpowered, ", "), true
   end
-  if tonumber(plan.revision_schema or 1) >= 2 then
     local actions = planned_action_map(plan)
     local fluid_pipe_by_position = {}
     for _, flow in ipairs(plan.material_flows or {}) do
@@ -669,7 +668,6 @@ function verify_structure(plan, surface, force)
         end
       end
     end
-  end
   return true, nil, false
 end
 

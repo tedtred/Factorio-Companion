@@ -242,9 +242,7 @@ class RconPlanAdapter:
             },
             idempotency_key=f"plan:{plan.plan_id}:{plan.revision_hash}",
         )
-        wire = dict(
-            _mapping(response.get("execution")) or _required_mapping(response, "task")
-        )
+        wire = dict(_required_mapping(response, "execution"))
         wire.setdefault("execution_id", execution.id)
         wire.setdefault("plan_id", plan.plan_id)
         wire.setdefault("revision_hash", plan.revision_hash)

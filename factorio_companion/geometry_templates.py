@@ -680,7 +680,7 @@ class BlueprintActionCompiler:
             input_endpoints=input_endpoints,
             work_packages=tuple(packages),
             verification=verification,
-            revision_schema=5,
+            revision_schema=6,
             production_blocks=production_blocks,
             material_flows=material_flows,
             input_allocations=input_allocations,

@@ -713,7 +713,7 @@ class RocketConstructionCapabilityPlanner:
             input_endpoints=tuple(dict.fromkeys((silo_endpoint, *used_inputs))),
             work_packages=tuple(packages),
             verification=verification,
-            revision_schema=3,
+            revision_schema=6,
             production_blocks=(block,),
             material_flows=tuple(material_flows),
             input_allocations=used_allocations,

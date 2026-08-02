@@ -2432,7 +2432,7 @@ class SmeltingCapabilityPlanner:
             input_allocations=allocations,
             work_packages=tuple(packages),
             verification=verification,
-            revision_schema=3,
+            revision_schema=6,
             mission_id=self.mission.spec.id,
             mission_stage_id=self.stage.id,
             mission_envelope_hash=self.mission.envelope.envelope_hash,

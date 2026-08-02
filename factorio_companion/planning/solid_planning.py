@@ -288,7 +288,7 @@ def connected_general_solid_plan(
             deadline_ticks=verification_deadline,
             targets=targets,
         ),
-        revision_schema=2,
+        revision_schema=6,
         production_blocks=blocks,
         material_flows=flows,
         input_allocations=allocations,

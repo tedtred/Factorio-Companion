@@ -321,7 +321,7 @@ class SolidAssemblyCapabilityPlanner:
         plan = replace(
             base,
             plan_id=f"fc-plan-{self.mission.spec.id}-{self.stage.id}",
-            revision_schema=max(3, base.revision_schema),
+            revision_schema=6,
             mission_id=self.mission.spec.id,
             mission_stage_id=self.stage.id,
             mission_envelope_hash=self.mission.envelope.envelope_hash,

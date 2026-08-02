@@ -26,7 +26,8 @@ class LiveBridgeTests(unittest.TestCase):
     def test_protocol_v2_ping_snapshot_and_observations(self):
         ping = self.bridge.ping()
         self.assertEqual(ping["protocol_version"], 2)
-        self.assertGreaterEqual(ping["schema_version"], 2)
+        self.assertEqual(ping["schema_version"], 1)
+        self.assertEqual(ping["plan_revision_schema"], 6)
 
         snapshot = self.bridge.snapshot()
         self.assertGreaterEqual(snapshot.tick, 0)
