@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -314,3 +315,53 @@ class HeadlessScenario:
             encoding="utf-8",
         )
         return path
+
+    def capture_failure(
+        self,
+        error: BaseException,
+        *,
+        stage: str,
+        command: str,
+        details: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        self.artifact_dir.mkdir(parents=True, exist_ok=True)
+        capture_errors: list[str] = []
+        failure_save = ""
+        try:
+            failure_save = self.save("failure").name
+        except Exception as exc:
+            capture_errors.append(f"save: {exc}")
+
+        bridge: FactorioBridge | None = None
+        try:
+            bridge = self.bridge()
+            self.write_json("execution-state.json", bridge.work_queue())
+        except Exception as exc:
+            capture_errors.append(f"executions: {exc}")
+        finally:
+            if bridge is not None:
+                bridge.close()
+
+        bridge = None
+        try:
+            bridge = self.bridge()
+            self.write_json("factorio-plans.json", bridge.plans())
+        except Exception as exc:
+            capture_errors.append(f"plans: {exc}")
+        finally:
+            if bridge is not None:
+                bridge.close()
+
+        failure: dict[str, Any] = {
+            "status": "failed",
+            "failed_at": datetime.now().astimezone().isoformat(),
+            "stage": stage,
+            "command": command,
+            "error": str(error),
+            "failure_save": failure_save,
+            "capture_errors": capture_errors,
+        }
+        if details:
+            failure.update(details)
+        self.write_json("failure.json", failure)
+        return failure

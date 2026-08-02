@@ -63,10 +63,26 @@ The compact science slices were certified on 2026-08-02 from commit
 | Logistic science | Passed | 887 | 60.64 science/min; 89.94 gears/min; 179.87 cable/min; 59.61 circuits/min; 60.64 belts/min; 60.13 inserters/min | Service restart and save reload |
 | Mixed electric engines | Passed | 1,057 | 5.88 electric engines/min; all five intermediate targets verified | Service restart and save reload |
 
-Both runs used two physical workers, exact construction-material accounting,
+All compact production runs used two physical workers, exact construction-material accounting,
 matching revision and approval hashes, idempotent completed-package replay,
 and produced zero duplicate entities. The machine-readable results are in
 `artifacts/headless-red-60spm/result.json` and
 `artifacts/headless-logistic-60spm/result.json`. The mixed run used a registered
 lubricant source, isolated fluid routing, and retained its result at
 `artifacts/headless-generic-production/result.json`.
+
+The fresh-world bootstrap recovered its preserved seed `424242` checkpoint and
+completed powered plate production with two physical workers, two steam
+engines, `76.9%` power reserve, and zero unpowered consumers. It measured
+`74.40` iron plates/min and `37.95` copper plates/min. A final clean run from an
+empty generated world remains a release gate; checkpoint recovery is evidence
+for persistence, not a substitute for that run.
+
+The unlocked-technology north-deposit rail workflow was certified on
+2026-08-02. It committed all `2,853` actions through two physical workers
+(`1,577` and `1,276` actions), retained exact material accounting and matching
+hashes, and produced zero duplicate entities. Dedicated services completed two
+deliveries each at `864.88` copper ore/min and `789.76` iron ore/min against a
+`720` ore/min minimum. Its machine-readable result is
+`artifacts/headless-rail-outpost-unlocked/result.json`. The restart/reload rail
+gate remains pending.

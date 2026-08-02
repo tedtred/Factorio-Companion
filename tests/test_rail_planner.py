@@ -359,6 +359,45 @@ def test_rail_outpost_compiles_two_dedicated_services_deterministically():
         for entities in build_entities_by_position.values()
     )
     action_by_id = {action.id: action for action in left.actions}
+    rolling_stock = {"cargo-wagon", "fluid-wagon", "locomotive"}
+    for block_id in {
+        str(action.payload.get("block_id"))
+        for action in left.actions
+        if action.type == "build"
+        and action.payload.get("entity") in rolling_stock
+    }:
+        train_actions = [
+            action
+            for action in left.actions
+            if action.type == "build"
+            and action.payload.get("block_id") == block_id
+            and action.payload.get("entity") in rolling_stock
+        ]
+        static_actions = [
+            action
+            for action in left.actions
+            if action.type == "build"
+            and action.payload.get("block_id") == block_id
+            and action.payload.get("entity") not in rolling_stock
+        ]
+        train_ids = {action.id for action in train_actions}
+        static_ids = {action.id for action in static_actions}
+        static_upstream = {
+            dependency
+            for action in static_actions
+            for dependency in action.depends_on
+            if dependency in static_ids
+        }
+        static_terminals = static_ids - static_upstream
+        assert static_terminals
+        assert all(
+            static_terminals.issubset(action.depends_on)
+            for action in train_actions
+        )
+        assert all(
+            not (set(action.depends_on) & train_ids)
+            for action in static_actions
+        )
     drill_action_ids = {
         action.id
         for action in left.actions

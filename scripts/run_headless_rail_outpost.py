@@ -29,6 +29,7 @@ from factorio_companion.state_store import CompanionStateStore
 from factorio_companion.domain.execution import ExecutionPhase, ExecutionState
 from factorio_companion.headless import (
     HeadlessScenario,
+    INITIAL_DEPOT,
     depot_inventory,
     drive,
 )
@@ -42,6 +43,17 @@ EVENT_ID = 62001
 ZONE = {
     "left_top": {"x": -150, "y": -155},
     "right_bottom": {"x": 150, "y": 100},
+}
+RAIL_FIXTURE_STOCK = {
+    **INITIAL_DEPOT,
+    "assembling-machine-1": 20,
+    "rail": 400,
+    "coal": 200,
+    "steel-chest": 200,
+    "electric-mining-drill": 80,
+    "locomotive": 4,
+    "cargo-wagon": 8,
+    "train-stop": 4,
 }
 
 
@@ -102,54 +114,15 @@ def prepare_world(
             "technologies": technologies,
         },
     )
-    supplies = scenario.bridge().snapshot().supply_chests.get("player") or []
-    routing_depot = next(
-        (
-            supply
-            for supply in supplies
-            if "underground-belt" in (supply.get("inventory") or {})
-        ),
-        None,
-    )
-    fluid_depot = next(
-        (
-            supply
-            for supply in supplies
-            if "pipe-to-ground" in (supply.get("inventory") or {})
-        ),
-        None,
-    )
-    if routing_depot is None or fluid_depot is None:
-        raise RuntimeError(
-            "fixture did not expose its registered routing and fluid depots"
-        )
-    mutate(
+    depot = mutate(
         scenario,
         {
-            "action": "add_supply_items",
+            "action": "create_powered_depot",
             "surface": "nauvis",
             "force": "player",
-            "position": dict(routing_depot["position"]),
-            "items": {
-                "rail": 400,
-                "coal": 200,
-                "steel-chest": 100,
-            },
-        },
-    )
-    mutate(
-        scenario,
-        {
-            "action": "add_supply_items",
-            "surface": "nauvis",
-            "force": "player",
-            "position": dict(fluid_depot["position"]),
-            "items": {
-                "electric-mining-drill": 80,
-                "locomotive": 4,
-                "cargo-wagon": 8,
-                "train-stop": 4,
-            },
+            "position": {"x": -8, "y": -18},
+            "owner_player": 1,
+            "supplies": RAIL_FIXTURE_STOCK,
         },
     )
     patches: dict[str, int] = {}
@@ -172,6 +145,7 @@ def prepare_world(
             patches[item] += len(created.get("positions", []))
     return {
         "prepared": prepared,
+        "depot_count": len(depot.get("depots", [])),
         "researched": list(researched.get("technologies", [])),
         "resource_entities": patches,
         "railway_initially_unlocked": railway_unlocked,
@@ -511,9 +485,11 @@ def main() -> int:
         args.keep_container,
     )
     store: CompanionStateStore | None = None
+    stage = "prepare"
     try:
         scenario.prepare()
         scenario.start(scenario.create_save())
+        stage = "world-setup"
         fixture = prepare_world(
             scenario,
             railway_unlocked=args.technology == "unlocked",
@@ -523,6 +499,7 @@ def main() -> int:
             str(scenario.artifact_dir / "rail-supervisor.sqlite")
         )
         engine = MissionCoordinator(bridge=bridge, state_store=store)
+        stage = "mission-staging"
         mission = stage_prompt_mission(bridge, engine)
         (scenario.artifact_dir / "mission-draft.json").write_text(
             json.dumps(mission.to_dict(), indent=2, sort_keys=True),
@@ -550,6 +527,7 @@ def main() -> int:
         )
         if not approval.get("ok"):
             raise AssertionError(f"synthetic mission approval failed: {approval}")
+        stage = "planning"
         execution, research_results = advance_to_construction(
             scenario,
             bridge,
@@ -573,6 +551,7 @@ def main() -> int:
             execution.id,
         )
         initial_supplies = depot_inventory(before)
+        stage = "execution"
         bridge, restarts = drive(
             scenario,
             execution.id,
@@ -584,6 +563,7 @@ def main() -> int:
             str(scenario.artifact_dir / "rail-supervisor.sqlite")
         )
         engine = MissionCoordinator(bridge=bridge, state_store=store)
+        stage = "acceptance"
         result = assert_rail_acceptance(
             scenario,
             bridge,
@@ -611,6 +591,16 @@ def main() -> int:
         TimeoutError,
         ValueError,
     ) as exc:
+        scenario.capture_failure(
+            exc,
+            stage=stage,
+            command=(
+                "python scripts/run_headless_rail_outpost.py "
+                f"--technology {args.technology} --timeout {args.timeout:g}"
+                + (" --skip-restarts" if args.skip_restarts else "")
+            ),
+            details={"technology": args.technology},
+        )
         print(f"headless rail outpost failed: {exc}", file=sys.stderr)
         return 1
     finally:

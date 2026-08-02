@@ -872,7 +872,7 @@ class RailOutpostCapabilityPlanner:
                             (Direction.WEST if side < 0 else Direction.EAST),
                             f"{service.item}:loading-buffer-to-wagon",
                             block_id,
-                            depends_on=(chest_action, *train_actions),
+                            depends_on=(chest_action,),
                             extra={
                                 "rail_service_id": service.service_id,
                                 "rail_station_transfer": True,
@@ -1809,7 +1809,7 @@ class RailOutpostCapabilityPlanner:
                             Direction.EAST if side < 0 else Direction.WEST,
                             f"{service.item}:wagon-to-output",
                             block_id,
-                            depends_on=(chest_action, *train_actions),
+                            depends_on=(chest_action,),
                             extra={
                                 "rail_service_id": service.service_id,
                                 "rail_station_transfer": True,
@@ -1914,6 +1914,7 @@ class RailOutpostCapabilityPlanner:
         _validate_underground_endpoint_clearance(actions, max_span=5)
         _validate_underground_side_ingress(actions)
         _bind_train_activation_dependencies(actions)
+        _bind_rolling_stock_activation_dependencies(actions)
         self._require_positions_in_zone(previews, zone)
         power_anchor = Position.from_dict(context["power_poles"][0]["position"])
         packages = _make_work_packages(
@@ -3246,6 +3247,60 @@ def _bind_train_activation_dependencies(
                 )
             ),
         )
+
+
+def _bind_rolling_stock_activation_dependencies(
+    actions: list[PlanAction],
+) -> None:
+    rolling_stock = {
+        "artillery-wagon",
+        "cargo-wagon",
+        "fluid-wagon",
+        "locomotive",
+    }
+    block_ids = sorted(
+        {
+            str(action.payload.get("block_id", ""))
+            for action in actions
+            if action.type == "build"
+            and action.payload.get("entity") in rolling_stock
+        }
+    )
+    for block_id in block_ids:
+        rolling_indexes = [
+            index
+            for index, action in enumerate(actions)
+            if action.type == "build"
+            and str(action.payload.get("block_id", "")) == block_id
+            and action.payload.get("entity") in rolling_stock
+        ]
+        static_actions = [
+            action
+            for action in actions
+            if action.type == "build"
+            and str(action.payload.get("block_id", "")) == block_id
+            and action.payload.get("entity") not in rolling_stock
+        ]
+        static_ids = {action.id for action in static_actions}
+        upstream_ids = {
+            dependency
+            for action in static_actions
+            for dependency in action.depends_on
+            if dependency in static_ids
+        }
+        terminal_ids = tuple(
+            action.id
+            for action in static_actions
+            if action.id not in upstream_ids
+        )
+        for index in rolling_indexes:
+            action = actions[index]
+            actions[index] = replace(
+                action,
+                depends_on=tuple(
+                    dict.fromkeys((*action.depends_on, *terminal_ids))
+                ),
+            )
 
 
 def _position_in_zone(position: Position, zone: dict[str, Any]) -> bool:

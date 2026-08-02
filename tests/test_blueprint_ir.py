@@ -217,6 +217,43 @@ class BlueprintIRTests(unittest.TestCase):
             ).validate().valid
         )
 
+    def test_rolling_stock_may_overlap_only_supporting_rail_geometry(self):
+        rail = BlueprintEntity(
+            "rail",
+            "straight-rail",
+            Position(0, 0),
+            entity_type="straight-rail",
+            width=2,
+            height=2,
+        )
+        locomotive = BlueprintEntity(
+            "locomotive",
+            "locomotive",
+            Position(0, 0),
+            entity_type="locomotive",
+            width=2,
+            height=6,
+        )
+        chest = BlueprintEntity(
+            "chest",
+            "steel-chest",
+            Position(0, 0),
+            entity_type="container",
+        )
+
+        self.assertTrue(
+            BlueprintIR(
+                "train-on-track",
+                entities=(rail, locomotive),
+            ).validate().valid
+        )
+        self.assertFalse(
+            BlueprintIR(
+                "train-through-chest",
+                entities=(locomotive, chest),
+            ).validate().valid
+        )
+
     def test_template_rotation_transforms_entities_and_ports(self):
         template = BlueprintTemplate(
             "gear-cell",

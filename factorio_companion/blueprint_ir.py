@@ -30,6 +30,12 @@ RAIL_ENTITY_TYPES = {
     "rail-ramp",
     "straight-rail",
 }
+ROLLING_STOCK_ENTITY_TYPES = {
+    "artillery-wagon",
+    "cargo-wagon",
+    "fluid-wagon",
+    "locomotive",
+}
 
 
 class BlueprintIRError(ValueError):
@@ -1108,7 +1114,13 @@ def _overlap_is_legal(
             and left.position == right.position
             and left.direction == right.direction
         )
-    return False
+    return (
+        left.entity_type in RAIL_ENTITY_TYPES
+        and right.entity_type in ROLLING_STOCK_ENTITY_TYPES
+    ) or (
+        right.entity_type in RAIL_ENTITY_TYPES
+        and left.entity_type in ROLLING_STOCK_ENTITY_TYPES
+    )
 
 
 def _encode_wire_connections(
