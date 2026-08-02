@@ -48,6 +48,13 @@ The release archive is `dist/factorio-companion_2.0.0.zip`. Package validation
 rejects mismatched metadata, files outside the production mod root, and either
 fixture-only helper mod.
 
+The final offline certification on 2026-08-02 passed `424` tests, skipped `3`
+optional tests, and passed `30` unittest subtests in `141.56` seconds. The
+domain/application/architecture command above passed `38` tests in `2.67`
+seconds. Ruff `0.12.7` reported no findings, strict mypy `1.17.1` reported no
+issues across `31` boundary files, and the regenerated production archive
+passed package-isolation validation.
+
 Live certification uses pinned Base Factorio `2.0.77`. Each headless workflow
 retains its save, logs, plan, execution state, and result under `artifacts/` so
 the first failure can be diagnosed without speculative reruns.
