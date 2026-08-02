@@ -45,7 +45,12 @@ def encode_compiled_execution(plan: Mapping[str, Any]) -> dict[str, Any]:
         raise ValueError("execution packages must cover every plan action once")
 
     goal = _mapping(plan.get("goal"))
-    owner = int(plan.get("owner_player") or plan.get("target_player") or goal.get("player_index") or 0)
+    owner = int(
+        plan.get("owner_player")
+        or plan.get("target_player")
+        or goal.get("player_index")
+        or 0
+    )
     force = str(plan.get("force") or goal.get("force") or "player")
     surface = str(plan.get("surface") or goal.get("surface") or "nauvis")
     return {

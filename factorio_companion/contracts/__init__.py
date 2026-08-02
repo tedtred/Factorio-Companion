@@ -1,11 +1,11 @@
 """Stable protocol contracts at the Factorio process boundary."""
 
+from .compiled_execution import encode_compiled_execution, execution_id_for_plan
 from .errors import (
     MissionEngineError,
     MissionStrategyRequired,
     TopologyValidationError,
 )
-from .compiled_execution import encode_compiled_execution, execution_id_for_plan
 from .mission import decode_mission, encode_mission
 from .plan_revision import (
     decode_execution,

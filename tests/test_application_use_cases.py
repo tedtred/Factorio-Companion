@@ -31,6 +31,15 @@ class FakeSupervisor:
         ))
 
 
+class FakeExternallyStagingSupervisor:
+    def __init__(self):
+        self.calls = 0
+
+    def interpret(self, order, observation):
+        self.calls += 1
+        return SupervisionResult("The authoritative mission is staged.")
+
+
 class FakeConversations:
     def __init__(self):
         self.turns = []
@@ -122,6 +131,22 @@ class ApplicationUseCaseTests(unittest.TestCase):
             tuple(package.id for package in result.execution.packages),
             ("package-1",),
         )
+
+    def test_handle_order_does_not_stage_an_externally_staged_mission_twice(self):
+        supervisor = FakeExternallyStagingSupervisor()
+        missions = FakeMissions()
+
+        result = HandleOrder(
+            FakeWorld(),
+            supervisor,
+            missions,
+            FakeConversations(),
+            FakeMessages(),
+        ).execute(PlayerOrder("Launch a rocket", 1, "player", "nauvis"))
+
+        self.assertEqual(supervisor.calls, 1)
+        self.assertIsNone(result.mission)
+        self.assertIsNone(missions.staged)
 
     def test_advance_execution_uses_one_ready_package(self):
         plan = make_plan()

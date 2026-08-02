@@ -11,6 +11,7 @@ from factorio_companion.domain.execution import (
 )
 from factorio_companion.ports.events import EventJournalPort, EventPort
 from factorio_companion.ports.execution import ExecutionPort
+from factorio_companion.ports.mission_lifecycle import MissionLifecyclePort
 from factorio_companion.ports.supervisor import PlayerOrder
 from factorio_companion.ports.telemetry import TelemetryPort
 
@@ -22,6 +23,7 @@ class RuntimeCycle:
     events_processed: int = 0
     executions_advanced: int = 0
     executions_reconciled: int = 0
+    missions_reconciled: int = 0
 
 
 class CompanionRuntime:
@@ -34,6 +36,7 @@ class CompanionRuntime:
         orders: HandleOrder,
         executions: ExecutionPort,
         telemetry: TelemetryPort,
+        mission_lifecycle: MissionLifecyclePort | None = None,
         *,
         event_limit: int = 50,
         work_limit: int = 100,
@@ -50,6 +53,7 @@ class CompanionRuntime:
         self._orders = orders
         self._executions = executions
         self._telemetry = telemetry
+        self._mission_lifecycle = mission_lifecycle
         self._event_limit = min(100, event_limit)
         self._work_limit = min(100, work_limit)
         self._actions_per_step = min(32, actions_per_step)
@@ -63,13 +67,23 @@ class CompanionRuntime:
         processed = self._process_events(page.events)
         advanced = self._advance_active()
         reconciled = 0
+        missions_reconciled = 0
         now = self._clock()
         if now >= self._next_reconciliation:
             reconciled = self._reconcile()
+            if self._mission_lifecycle is not None:
+                missions_reconciled = self._mission_lifecycle.reconcile(
+                    self._work_limit
+                )
             self._next_reconciliation = now + self._reconciliation_seconds
         self._telemetry.observe("bridge.events.queued", float(page.queued))
         self._telemetry.observe("execution.active", float(len(self._active)))
-        return RuntimeCycle(processed, advanced, reconciled)
+        return RuntimeCycle(
+            events_processed=processed,
+            executions_advanced=advanced,
+            executions_reconciled=reconciled,
+            missions_reconciled=missions_reconciled,
+        )
 
     def _process_events(self, events: tuple[DurableEvent, ...]) -> int:
         processed = 0
@@ -91,6 +105,8 @@ class CompanionRuntime:
         return processed
 
     def _handle_event(self, event: DurableEvent) -> None:
+        if self._mission_lifecycle is not None:
+            self._mission_lifecycle.on_event(event)
         if event.kind == "user_order":
             self._orders.execute(
                 PlayerOrder(

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
@@ -54,6 +55,11 @@ class SolidAssemblyCapabilityPlanner:
         snapshot: WorldSnapshot,
         catalog: PrototypeCatalog,
         planner: ProceduralPlanner,
+        goal_compiler: Callable[[GoalSpec], PlanRevision] | None = None,
+        item_source_requirements: Callable[
+            [str, float, set[str]], dict[str, float]
+        ]
+        | None = None,
     ):
         self.mission = mission
         self.stage = stage
@@ -61,6 +67,10 @@ class SolidAssemblyCapabilityPlanner:
         self.catalog = catalog
         self.planner = planner
         self._compiled: dict[str, PlanRevision] = {}
+        self._goal_compiler = goal_compiler or self._compile_goal
+        self._source_requirements = (
+            item_source_requirements or self._item_source_requirements
+        )
 
     def supports(
         self,
@@ -211,7 +221,7 @@ class SolidAssemblyCapabilityPlanner:
             and endpoint.item != target
         )
         terminals = {endpoint.item for endpoint in endpoints}
-        requirements = self._item_source_requirements(
+        requirements = self._source_requirements(
             target,
             target_rate,
             terminals,
@@ -302,7 +312,7 @@ class SolidAssemblyCapabilityPlanner:
                 ),
             },
         )
-        base = self._compile_goal(goal)
+        base = self._goal_compiler(goal)
         if not self.stage.verification.get(
             "defer_output_registration",
             False,

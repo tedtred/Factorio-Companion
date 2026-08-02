@@ -17,12 +17,19 @@ class Position:
     y: float
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any] | None) -> "Position":
+    def from_dict(cls, data: object | None) -> "Position":
         if not data:
             return cls(0, 0)
         if isinstance(data, (list, tuple)):
             return cls(float(data[0]), float(data[1]))
-        return cls(float(data.get("x", data.get(1, 0))), float(data.get("y", data.get(2, 0))))
+        if not isinstance(data, dict):
+            raise TypeError("position must be a dictionary or coordinate pair")
+        x_value = data.get("x", data.get(1, 0))
+        y_value = data.get("y", data.get(2, 0))
+        return cls(
+            float(0 if x_value is None else x_value),
+            float(0 if y_value is None else y_value),
+        )
 
     def offset(self, dx: float, dy: float) -> "Position":
         return Position(self.x + dx, self.y + dy)

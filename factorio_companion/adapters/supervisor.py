@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from typing import Protocol
 
 from factorio_companion.domain.mission import Mission, MissionStage, MissionZone
 from factorio_companion.domain.world import WorldObservation
@@ -15,17 +16,32 @@ from factorio_companion.ports.supervisor import (
     PlayerOrder,
     SupervisionResult,
 )
-from factorio_companion.reasoners import Reasoner
+from factorio_companion.reasoners import Reasoner, ReasonerDecision
+
+
+class MissionOrderStager(Protocol):
+    def stage_from_decision(
+        self,
+        event: BridgeEvent,
+        snapshot: WorldSnapshot,
+        decision: ReasonerDecision,
+    ) -> object: ...
 
 
 class ReasonerSupervisorAdapter:
     """Adapts the established reasoner loop to the 2.0 supervision port."""
 
-    def __init__(self, reasoner: Reasoner, zone_radius: float = 192) -> None:
+    def __init__(
+        self,
+        reasoner: Reasoner,
+        zone_radius: float = 192,
+        mission_stager: MissionOrderStager | None = None,
+    ) -> None:
         if zone_radius <= 0:
             raise ValueError("mission zone radius must be positive")
         self._reasoner = reasoner
         self._zone_radius = zone_radius
+        self._mission_stager = mission_stager
 
     def interpret(
         self,
@@ -66,6 +82,10 @@ class ReasonerSupervisorAdapter:
             "create_task",
             "choose_factory_skill",
         }:
+            return SupervisionResult(reply)
+
+        if self._mission_stager is not None:
+            self._mission_stager.stage_from_decision(event, snapshot, decision)
             return SupervisionResult(reply)
 
         mission_id = f"fc-mission-{order.order_id}"

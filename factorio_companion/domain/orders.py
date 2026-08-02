@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-
 _SKILL_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("fix_power", ("power", "electric", "steam", "brownout")),
     ("expand_smelting", ("smelting", "iron", "copper", "steel", "furnace")),

@@ -109,6 +109,19 @@ class FakeTelemetry:
         return ()
 
 
+class FakeMissionLifecycle:
+    def __init__(self):
+        self.events = []
+        self.reconciliations = []
+
+    def on_event(self, event):
+        self.events.append(event)
+
+    def reconcile(self, limit=100):
+        self.reconciliations.append(limit)
+        return 2
+
+
 class ServiceTests(unittest.TestCase):
     def make_runtime(self, events, executions, clock):
         orders = FakeOrders()
@@ -211,6 +224,28 @@ class ServiceTests(unittest.TestCase):
 
         self.assertEqual(executions.active_calls, [("", 100)])
         self.assertEqual(report.executions_reconciled, 1)
+
+    def test_mission_supervision_is_event_driven_and_reconciled_on_the_bound(self):
+        clock = [0.0]
+        lifecycle = FakeMissionLifecycle()
+        events = FakeEvents((DurableEvent(8, "mission_approved", 20),))
+        runtime = CompanionRuntime(
+            events,
+            FakeJournal(),
+            FakeOrders(),
+            FakeExecutions(),
+            FakeTelemetry(),
+            lifecycle,
+            clock=lambda: clock[0],
+        )
+
+        runtime.run_once()
+        clock[0] = 30.0
+        report = runtime.run_once()
+
+        self.assertEqual([event.id for event in lifecycle.events], [8])
+        self.assertEqual(lifecycle.reconciliations, [100])
+        self.assertEqual(report.missions_reconciled, 2)
 
     def test_service_shell_delegates_and_closes_resources(self):
         clock = [0.0]

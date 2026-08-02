@@ -144,6 +144,11 @@ class ArchitectureContractTests(unittest.TestCase):
                     )
         self.assertEqual(incomplete, [])
 
+    def test_service_composes_event_driven_mission_supervision(self):
+        service = (PACKAGE / "service.py").read_text(encoding="utf-8")
+        self.assertIn("EventDrivenMissionSupervisor", service)
+        self.assertNotIn("mission_engine", service)
+
     def test_protocol_manifest_matches_action_codecs(self):
         manifest = json.loads(
             (PACKAGE / "data" / "contracts" / "protocol-v2.json").read_text(
@@ -182,11 +187,13 @@ class ArchitectureContractTests(unittest.TestCase):
         for path in python_files(PACKAGE):
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
-                if isinstance(node, ast.ClassDef | ast.FunctionDef):
-                    if node.name in forbidden_symbols:
-                        failures.append(
-                            f"{path.relative_to(ROOT)}:{node.lineno}:{node.name}"
-                        )
+                if (
+                    isinstance(node, ast.ClassDef | ast.FunctionDef)
+                    and node.name in forbidden_symbols
+                ):
+                    failures.append(
+                        f"{path.relative_to(ROOT)}:{node.lineno}:{node.name}"
+                    )
         self.assertEqual(failures, [])
 
     def test_lua_bridge_registry_matches_protocol_manifest(self):
@@ -338,7 +345,8 @@ class ArchitectureContractTests(unittest.TestCase):
 
         plans = (PRODUCTION_MOD / "fc" / "plans.lua").read_text(encoding="utf-8")
         self.assertIn(
-            "tonumber(plan.revision_schema) ~=\n    state_repository.PLAN_REVISION_SCHEMA",
+            "tonumber(plan.revision_schema) ~=\n"
+            "    state_repository.PLAN_REVISION_SCHEMA",
             plans,
         )
         self.assertNotRegex(plans, r"revision_schema\s+or\s+[1-5]")

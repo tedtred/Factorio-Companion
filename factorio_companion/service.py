@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable
 
 from factorio_companion.adapters import (
+    EventDrivenMissionSupervisor,
     InMemoryTelemetryAdapter,
     RconEventAdapter,
     RconExecutionAdapter,
@@ -83,11 +84,18 @@ def build_service(settings: Settings) -> CompanionService:
         state_store=store,
     )
     missions = RconMissionAdapter(bridge)
+    telemetry = InMemoryTelemetryAdapter()
+    mission_supervisor = EventDrivenMissionSupervisor(
+        bridge,
+        missions,
+        store,
+        telemetry,
+    )
     conversations = SQLiteConversationAdapter(store)
     messages = RconMessageAdapter(bridge)
     orders = HandleOrder(
         RconWorldAdapter(bridge),
-        ReasonerSupervisorAdapter(reasoner),
+        ReasonerSupervisorAdapter(reasoner, mission_stager=mission_supervisor),
         missions,
         conversations,
         messages,
@@ -97,7 +105,8 @@ def build_service(settings: Settings) -> CompanionService:
         SQLiteEventJournalAdapter(store),
         orders,
         RconExecutionAdapter(bridge),
-        InMemoryTelemetryAdapter(),
+        telemetry,
+        mission_supervisor,
         reconciliation_seconds=settings.reconciliation_seconds,
         actions_per_step=settings.actions_per_step,
     )

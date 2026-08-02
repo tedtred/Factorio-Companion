@@ -6,6 +6,7 @@ from .events import EventJournalPort, EventPort
 from .execution import ExecutionPort
 from .messages import PlayerMessagePort
 from .mission import MissionPort
+from .mission_lifecycle import MissionLifecyclePort
 from .plan import PlanPort
 from .planning import PlanningPort
 from .supervisor import PlayerOrder, SupervisionResult, SupervisorPort
@@ -20,6 +21,7 @@ __all__ = [
     "EventJournalPort",
     "EventPort",
     "MissionPort",
+    "MissionLifecyclePort",
     "PlanPort",
     "PlanningPort",
     "PlayerOrder",

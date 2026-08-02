@@ -1751,7 +1751,7 @@ class CapabilitySnapshot:
         technologies: tuple[str, ...] | list[str] = (),
         modifiers: dict[str, float] | None = None,
     ) -> "CapabilitySnapshot":
-        canonical = {
+        canonical: dict[str, Any] = {
             "force": force,
             "recipes": sorted(set(recipes)),
             "machines": sorted(set(machines)),
@@ -2089,7 +2089,7 @@ class PlanSketch:
         )
 
     def to_dict(self) -> dict[str, Any]:
-        data = {
+        data: dict[str, Any] = {
             "id": self.id,
             "mission_id": self.mission_id,
             "stage_id": self.stage_id,

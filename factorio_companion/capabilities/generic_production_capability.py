@@ -6,6 +6,9 @@ from typing import Any
 from factorio_companion.capabilities.site_support import (
     preview_area as _preview_area,
 )
+from factorio_companion.capabilities.solid_assembly import (
+    SolidAssemblyCapabilityPlanner,
+)
 from factorio_companion.contracts.errors import MissionStrategyRequired
 from factorio_companion.copilot_models import (
     CapabilitySnapshot,
@@ -45,6 +48,15 @@ class GenericProductionCapabilityPlanner:
         self._compiled: dict[str, PlanRevision] = {}
         self.catalog_payload = catalog_payload
         self.compiler = GenericProductionCompiler(catalog, planner)
+        self.solid_planner = SolidAssemblyCapabilityPlanner(
+            mission,
+            stage,
+            snapshot,
+            catalog,
+            planner,
+            goal_compiler=self._compile_goal,
+            item_source_requirements=self._item_source_requirements,
+        )
 
     def quote(
         self,
@@ -193,7 +205,7 @@ class GenericProductionCapabilityPlanner:
             )
         )
         if target_rate > 0:
-            return super()._plan(sketch, capabilities)
+            return self.solid_planner.compile(sketch, capabilities)
         updated = replace(
             sketch,
             strategy_preferences={
@@ -202,7 +214,7 @@ class GenericProductionCapabilityPlanner:
                 "target_rate_per_minute": self._default_target_rate(target),
             },
         )
-        return super()._plan(updated, capabilities)
+        return self.solid_planner.compile(updated, capabilities)
 
     def _compile_goal(self, goal: GoalSpec) -> PlanRevision:
         return self.compiler.compile(goal, self.snapshot)
