@@ -21,15 +21,21 @@ def make_work_packages(
     package_count: int,
 ) -> list[WorkPackage]:
     validate_action_dependencies(actions)
+    positions = _physical_positions(actions)
     dependency_depths = _dependency_depths(actions)
-    groups = _partition_actions(actions, package_count)
+    groups = _partition_actions(actions, package_count, positions)
     dependent_counts: Counter[str] = Counter(
         dependency for action in actions for dependency in action.depends_on
     )
     packages = []
     for index, group in enumerate(groups, start=1):
         ordered = _order_package_actions(
-            group, index, origin, dependency_depths, dependent_counts
+            group,
+            index,
+            origin,
+            dependency_depths,
+            dependent_counts,
+            positions,
         )
         packages.append(WorkPackage(
             id=f"package-{index}",
@@ -38,6 +44,20 @@ def make_work_packages(
             supply_batches=_supply_batches(ordered, catalog),
         ))
     return packages
+
+
+def _physical_positions(actions: list[PlanAction]) -> dict[str, Position]:
+    positions = {
+        action.id: action.physical_position
+        for action in actions
+        if action.physical_position is not None
+    }
+    missing = sorted(action.id for action in actions if action.id not in positions)
+    if missing:
+        raise ValueError(
+            "work-package actions require physical positions: " + ", ".join(missing)
+        )
+    return positions
 
 
 def _dependency_depths(actions: list[PlanAction]) -> dict[str, int]:
@@ -63,50 +83,56 @@ def _dependency_depths(actions: list[PlanAction]) -> dict[str, int]:
 
 
 def _partition_actions(
-    actions: list[PlanAction], package_count: int
+    actions: list[PlanAction],
+    package_count: int,
+    positions: dict[str, Position],
 ) -> list[list[PlanAction]]:
-    positioned = [action for action in actions if action.payload.get("position")]
-    missing = [action.id for action in actions if not action.payload.get("position")]
-    if missing:
-        raise ValueError(
-            "work-package actions require physical positions: "
-            + ", ".join(sorted(missing))
-        )
+    positioned = list(actions)
     anchors = [
         action for action in positioned
         if action.type in {"build", "launch_rocket"}
-        and action.payload.get("position")
     ] or positioned
     if not anchors:
         return []
-    positions = [Position.from_dict(action.payload["position"]) for action in anchors]
-    span_x = max(value.x for value in positions) - min(value.x for value in positions)
-    span_y = max(value.y for value in positions) - min(value.y for value in positions)
+    anchor_positions = [positions[action.id] for action in anchors]
+    span_x = max(value.x for value in anchor_positions) - min(
+        value.x for value in anchor_positions
+    )
+    span_y = max(value.y for value in anchor_positions) - min(
+        value.y for value in anchor_positions
+    )
     count = min(max(1, package_count), len(anchors))
     block_groups: dict[str, list[PlanAction]] = defaultdict(list)
     unassigned = []
     for action in positioned:
-        block_id = str(action.payload.get("block_id", ""))
+        block_id = action.block_id
         (block_groups[block_id] if block_id else unassigned).append(action)
     if block_groups and len(block_groups) < count:
         block_groups = {}
         unassigned = []
     if not block_groups:
-        return _partition_by_position(positioned, count, span_x >= span_y)
+        return _partition_by_position(
+            positioned, count, span_x >= span_y, positions
+        )
     count = min(count, len(block_groups))
     return _partition_by_block(
-        block_groups, unassigned, count, span_x >= span_y
+        block_groups,
+        unassigned,
+        count,
+        span_x >= span_y,
+        positions,
     )
 
 
 def _partition_by_position(
-    actions: list[PlanAction], count: int, horizontal: bool
+    actions: list[PlanAction],
+    count: int,
+    horizontal: bool,
+    positions: dict[str, Position],
 ) -> list[list[PlanAction]]:
     actions.sort(key=lambda action: (
-        Position.from_dict(action.payload["position"]).x
-        if horizontal else Position.from_dict(action.payload["position"]).y,
-        Position.from_dict(action.payload["position"]).y
-        if horizontal else Position.from_dict(action.payload["position"]).x,
+        positions[action.id].x if horizontal else positions[action.id].y,
+        positions[action.id].y if horizontal else positions[action.id].x,
         action.id,
     ))
     return [
@@ -123,15 +149,16 @@ def _partition_by_block(
     unassigned: list[PlanAction],
     count: int,
     horizontal: bool,
+    positions: dict[str, Position],
 ) -> list[list[PlanAction]]:
     groups: list[list[PlanAction]] = [[] for _ in range(count)]
     ordered_blocks = sorted(
         block_groups,
         key=lambda block_id: (
             sum(
-                Position.from_dict(action.payload["position"]).x
+                positions[action.id].x
                 if horizontal
-                else Position.from_dict(action.payload["position"]).y
+                else positions[action.id].y
                 for action in block_groups[block_id]
             ) / len(block_groups[block_id]),
             block_id,
@@ -158,13 +185,13 @@ def _partition_by_block(
         for block_id in ordered_blocks[start:end]:
             groups[package_index].extend(block_groups[block_id])
     for action in unassigned:
-        position = Position.from_dict(action.payload["position"])
+        position = positions[action.id]
         package_index = min(
             range(count),
             key=lambda index: (
                 min((
                     position_distance(
-                        position, Position.from_dict(value.payload["position"])
+                        position, positions[value.id]
                     )
                     for value in groups[index]
                 ), default=math.inf),
@@ -181,6 +208,7 @@ def _order_package_actions(
     origin: Position,
     dependency_depths: dict[str, int],
     dependent_counts: Counter[str],
+    positions: dict[str, Position],
 ) -> list[PlanAction]:
     ordered = []
     remaining = list(group)
@@ -208,15 +236,15 @@ def _order_package_actions(
             dependency_depths[action.id],
             sum(dependency not in group_ids for dependency in action.depends_on),
             -dependent_counts[action.id],
-            int(action.payload.get("graph_depth", 0)),
-            position_distance(cursor, Position.from_dict(action.payload["position"])),
+            action.graph_depth,
+            position_distance(cursor, positions[action.id]),
             action.id,
         ))
         action = ready[0]
         remaining.remove(action)
         ordered.append(action)
         completed_ids.add(action.id)
-        cursor = Position.from_dict(action.payload["position"])
+        cursor = positions[action.id]
         preferred_external = _external_dependencies(action, group_ids)
         preferred_cohesion = _cohesion_key(action)
     return ordered
@@ -232,18 +260,14 @@ def _external_dependencies(
 
 
 def _cohesion_key(action: PlanAction) -> str:
-    return str(action.payload.get("flow_id") or action.payload.get("block_id") or "")
+    return action.cohesion_key
 
 
 def _package_manifest(actions: list[PlanAction]) -> Counter[str]:
     manifest: Counter[str] = Counter()
     for action in actions:
-        if action.type == "build":
-            item = str(action.payload.get("item") or action.payload.get("entity"))
-            manifest[item] += 1
-        elif action.type == "fuel_train":
-            item = str(action.payload.get("item") or "coal")
-            manifest[item] += max(1, int(action.payload.get("count") or 100))
+        if action.manifest_count:
+            manifest[action.manifest_item] += action.manifest_count
     return manifest
 
 
@@ -263,13 +287,10 @@ def _supply_batches(
             counts.clear()
         if not current:
             current_external = external
-        item = str(action.payload.get("item") or action.payload.get("entity"))
+        item = action.manifest_item
         candidate = counts.copy()
-        if action.type == "build":
-            candidate[item] += 1
-        elif action.type == "fuel_train":
-            item = str(action.payload.get("item") or "coal")
-            candidate[item] += max(1, int(action.payload.get("count") or 100))
+        if action.manifest_count:
+            candidate[item] += action.manifest_count
         slots = sum(
             math.ceil(amount / catalog.stack_size(name))
             for name, amount in candidate.items()
@@ -280,10 +301,8 @@ def _supply_batches(
             counts.clear()
             current_external = external
         current.append(action.id)
-        if action.type == "build":
-            counts[item] += 1
-        elif action.type == "fuel_train":
-            counts[item] += max(1, int(action.payload.get("count") or 100))
+        if action.manifest_count:
+            counts[item] += action.manifest_count
     if current:
         batches.append(tuple(current))
     return tuple(batches)

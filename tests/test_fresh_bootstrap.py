@@ -15,7 +15,10 @@ from factorio_companion.bootstrap.inventory import (
     resource_patch_contract,
     temporary_smelting_fuel,
 )
-from factorio_companion.bootstrap.power import fuel_buffer_geometry
+from factorio_companion.bootstrap.power import (
+    compile_power_layout,
+    fuel_buffer_geometry,
+)
 from factorio_companion.bootstrap.power_geometry import (
     starter_power_fluid_guard_tiles,
     validate_starter_power_fluid_networks,
@@ -107,6 +110,64 @@ def craft_catalog() -> PrototypeCatalog:
                     ],
                 },
             ],
+        }
+    )
+
+
+def power_catalog() -> PrototypeCatalog:
+    entity_types = {
+        "boiler": "boiler",
+        "burner-inserter": "inserter",
+        "lab": "lab",
+        "pipe": "pipe",
+        "small-electric-pole": "electric-pole",
+        "steam-engine": "generator",
+        "transport-belt": "transport-belt",
+        "wooden-chest": "container",
+    }
+    entities = [
+        {
+            "name": name,
+            "item": name,
+            "type": entity_type,
+            "available": True,
+        }
+        for name, entity_type in entity_types.items()
+    ]
+    entities.append(
+        {
+            "name": "offshore-pump",
+            "item": "offshore-pump",
+            "type": "offshore-pump",
+            "available": True,
+            "fluidboxes": [
+                {
+                    "index": 1,
+                    "production_type": "output",
+                    "pipe_connections": [
+                        {
+                            "direction": 8,
+                            "flow_direction": "output",
+                            "positions": [
+                                {"x": 0, "y": 0},
+                                {"x": 0, "y": 0},
+                                {"x": 0, "y": 0},
+                                {"x": 0, "y": 0},
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+    names = (*entity_types, "offshore-pump")
+    return PrototypeCatalog.from_dict(
+        {
+            "items": [
+                {"name": name, "stack_size": 100, "available": True}
+                for name in names
+            ],
+            "entities": entities,
         }
     )
 
@@ -250,6 +311,52 @@ class FreshBootstrapTests(unittest.TestCase):
         self.assertEqual(
             mission.envelope.material_budget["transport-belt"],
             520,
+        )
+
+    def test_compact_power_layout_compiles_deterministically(self):
+        mission = bootstrap_mission(
+            "power-benchmark",
+            "capability-hash",
+            steam_blocks=2,
+        )
+        site = BootstrapSite(
+            Position(-16, 48),
+            {"left": -64, "top": 0, "right": 32, "bottom": 96},
+            {
+                "name": "offshore-pump",
+                "position": {"x": -47.5, "y": -15.5},
+                "direction": 0,
+                "water_tile": "water",
+            },
+            (),
+            (0.0, 0, 0.0, 0.0, 0.0),
+        )
+        plans = tuple(
+            compile_power_layout(
+                mission,
+                "bootstrap-benchmark",
+                site,
+                {},
+                power_catalog(),
+                world_profile_fingerprint="world-profile",
+                seed=424242,
+                depot_stock={},
+                include_lab=True,
+                clear_wrecks=True,
+                steam_blocks=2,
+            )
+            for _ in range(2)
+        )
+
+        self.assertEqual(plans[0].revision_hash, plans[1].revision_hash)
+        self.assertEqual(
+            plans[0].revision_hash,
+            "be40e91b567283643c9f209cc22cef8669593814c402ab80692b67b6fd436c39",
+        )
+        self.assertEqual(len(plans[0].actions), 106)
+        self.assertEqual(
+            plans[0].layout_contract.bounds,
+            {"left": -61.0, "top": -16.0, "right": -47.0, "bottom": 17.0},
         )
 
     def test_hard_blocked_tiles_use_nested_factorio_collision_box(self):

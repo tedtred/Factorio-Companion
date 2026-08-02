@@ -9,6 +9,7 @@ from factorio_companion.domain.planning import (
     VerificationTarget,
     WorkPackage,
 )
+from factorio_companion.models import Position
 
 
 def make_plan(*, dependencies=()):
@@ -74,6 +75,25 @@ def make_plan(*, dependencies=()):
 
 
 class PlanRevisionTests(unittest.TestCase):
+    def test_action_caches_immutable_package_projection_without_wire_changes(self):
+        payload = {
+            "entity": "transport-belt",
+            "item": "transport-belt",
+            "position": [2.5, 3.5],
+            "block_id": "block-1",
+            "flow_id": "flow-1",
+            "graph_depth": 4,
+        }
+        action = PlanAction("build", "build", "Build.", payload)
+
+        self.assertEqual(action.physical_position, Position(2.5, 3.5))
+        self.assertEqual(action.block_id, "block-1")
+        self.assertEqual(action.cohesion_key, "flow-1")
+        self.assertEqual(action.graph_depth, 4)
+        self.assertEqual(action.manifest_item, "transport-belt")
+        self.assertEqual(action.manifest_count, 1)
+        self.assertEqual(action.to_dict()["payload"], payload)
+
     def test_hash_is_stable_and_covers_material_changes(self):
         first = make_plan(dependencies=("build-1",))
         second = make_plan(dependencies=("build-1",))

@@ -3,12 +3,25 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
+from types import MappingProxyType
 from typing import TypeAlias, cast
 
 JsonScalar: TypeAlias = None | bool | int | float | str
 JsonValue: TypeAlias = "JsonScalar | tuple[JsonValue, ...] | FrozenJsonObject"
+
+
+class _FrozenLookup:
+    """Constant-time lookup storage with no mutation surface."""
+
+    __slots__ = ("_values",)
+
+    def __init__(self, items: tuple[tuple[str, JsonValue], ...]) -> None:
+        self._values = MappingProxyType(dict(items))
+
+    def __getitem__(self, key: str) -> JsonValue:
+        return self._values[key]
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -16,6 +29,7 @@ class FrozenJsonObject(Mapping[str, JsonValue]):
     """An ordered, hashable JSON object with recursively frozen values."""
 
     items_tuple: tuple[tuple[str, JsonValue], ...] = ()
+    _lookup: _FrozenLookup = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         names = tuple(name for name, _ in self.items_tuple)
@@ -23,12 +37,12 @@ class FrozenJsonObject(Mapping[str, JsonValue]):
             raise ValueError("JSON object keys must be unique")
         if names != tuple(sorted(names)):
             object.__setattr__(self, "items_tuple", tuple(sorted(self.items_tuple)))
+        object.__setattr__(self, "_lookup", _FrozenLookup(self.items_tuple))
 
     def __getitem__(self, key: str) -> JsonValue:
-        for name, value in self.items_tuple:
-            if name == key:
-                return value
-        raise KeyError(key)
+        if not isinstance(key, str):
+            raise KeyError(key)
+        return self._lookup[key]
 
     def __iter__(self) -> Iterator[str]:
         return (name for name, _ in self.items_tuple)

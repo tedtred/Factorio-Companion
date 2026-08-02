@@ -41,6 +41,14 @@ class PlanAction:
     depends_on: tuple[str, ...] = ()
     idempotency_key: str = ""
     _operation: Action = field(init=False, repr=False, compare=False)
+    _physical_position: Position | None = field(
+        init=False, repr=False, compare=False
+    )
+    _block_id: str = field(init=False, repr=False, compare=False)
+    _cohesion_key: str = field(init=False, repr=False, compare=False)
+    _graph_depth: int = field(init=False, repr=False, compare=False)
+    _manifest_item: str = field(init=False, repr=False, compare=False)
+    _manifest_count: int = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         payload = freeze_json_object(self.payload)
@@ -56,10 +64,68 @@ class PlanAction:
                 payload=payload,
             ),
         )
+        raw_position = payload.get("position")
+        object.__setattr__(
+            self,
+            "_physical_position",
+            Position.from_dict(raw_position) if raw_position else None,
+        )
+        block_id = str(payload.get("block_id", ""))
+        flow_id = str(payload.get("flow_id", ""))
+        object.__setattr__(self, "_block_id", block_id)
+        object.__setattr__(self, "_cohesion_key", flow_id or block_id)
+        raw_graph_depth = payload.get("graph_depth", 0)
+        graph_depth = (
+            int(raw_graph_depth)
+            if isinstance(raw_graph_depth, bool | int | float | str)
+            else 0
+        )
+        object.__setattr__(self, "_graph_depth", graph_depth)
+        if self.type == "build":
+            manifest_item = str(payload.get("item") or payload.get("entity"))
+            manifest_count = 1
+        elif self.type == "fuel_train":
+            manifest_item = str(payload.get("item") or "coal")
+            raw_count = payload.get("count") or 100
+            manifest_count = max(
+                1,
+                int(raw_count)
+                if isinstance(raw_count, bool | int | float | str)
+                else 100,
+            )
+        else:
+            manifest_item = ""
+            manifest_count = 0
+        object.__setattr__(self, "_manifest_item", manifest_item)
+        object.__setattr__(self, "_manifest_count", manifest_count)
 
     @property
     def operation(self) -> Action:
         return self._operation
+
+    @property
+    def physical_position(self) -> Position | None:
+        return self._physical_position
+
+    @property
+    def block_id(self) -> str:
+        return self._block_id
+
+    @property
+    def cohesion_key(self) -> str:
+        return self._cohesion_key
+
+    @property
+    def graph_depth(self) -> int:
+        return self._graph_depth
+
+    @property
+    def manifest_item(self) -> str:
+        return self._manifest_item
+
+    @property
+    def manifest_count(self) -> int:
+        return self._manifest_count
 
     @classmethod
     def from_dict(cls, data: dict[str, WireValue]) -> PlanAction:
