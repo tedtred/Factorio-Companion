@@ -71,12 +71,15 @@ and produced zero duplicate entities. The machine-readable results are in
 lubricant source, isolated fluid routing, and retained its result at
 `artifacts/headless-generic-production/result.json`.
 
-The fresh-world bootstrap recovered its preserved seed `424242` checkpoint and
-completed powered plate production with two physical workers, two steam
-engines, `76.9%` power reserve, and zero unpowered consumers. It measured
-`74.40` iron plates/min and `37.95` copper plates/min. A final clean run from an
-empty generated world remains a release gate; checkpoint recovery is evidence
-for persistence, not a substitute for that run.
+The fresh-world bootstrap was certified from a newly generated seed `424242`
+world with only the live Freeplay inventory. It used no fixture world mutation,
+performed physical survey, mining, crafting, and construction, activated two
+workers, survived a service restart and save reload, and completed with two
+steam engines, `76.24%` power reserve, and zero unpowered consumers. It measured
+`75.0` iron plates/min, `38.0` copper plates/min, `59.79` iron ore/min, `30.39`
+copper ore/min, `29.90` coal/min, and `29.90` stone/min. The resumable evidence
+is under
+`artifacts/headless-fresh-campaign/20260802T105113Z-7f71a4e0/`.
 
 The unlocked-technology north-deposit rail workflow was certified on
 2026-08-02. It committed all `2,853` actions through two physical workers
