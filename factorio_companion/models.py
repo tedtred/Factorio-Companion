@@ -21,7 +21,7 @@ class Position:
     def from_dict(cls, data: object | None) -> Position:
         if not data:
             return cls(0, 0)
-        if isinstance(data, (list, tuple)):
+        if isinstance(data, list | tuple):
             return cls(float(data[0]), float(data[1]))
         if not isinstance(data, Mapping):
             raise TypeError("position must be a dictionary or coordinate pair")

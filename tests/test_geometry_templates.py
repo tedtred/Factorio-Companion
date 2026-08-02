@@ -16,6 +16,12 @@ from factorio_companion.copilot_models import GoalSpec, PlanRevision
 from factorio_companion.factory_architecture import (
     default_module_templates,
 )
+from factorio_companion.geometry_emitters import (
+    emit_machine_row,
+    emit_pole_chain,
+    emit_port_connection,
+    emit_resource_patch_miners,
+)
 from factorio_companion.geometry_templates import (
     BlueprintActionCompiler,
     GeometryTemplateError,
@@ -23,15 +29,8 @@ from factorio_companion.geometry_templates import (
     combine_template_instances,
     make_layout_contract,
 )
-from factorio_companion.geometry_emitters import (
-    emit_machine_row,
-    emit_pole_chain,
-    emit_port_connection,
-    emit_resource_patch_miners,
-)
 from factorio_companion.models import Position
 from factorio_companion.procedural_planner import PrototypeCatalog
-
 
 ROOT = Path(__file__).resolve().parents[1]
 

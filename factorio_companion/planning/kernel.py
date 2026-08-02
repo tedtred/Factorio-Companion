@@ -10,6 +10,11 @@ from typing import Any, Protocol
 from factorio_companion.domain.enums import (
     RiskLevel,
 )
+from factorio_companion.domain.gameplay import (
+    GoalSpec,
+    InputEndpoint,
+    RiskAssessment,
+)
 from factorio_companion.domain.planning import (
     InputAllocation,
     MaterialFlow,
@@ -18,11 +23,6 @@ from factorio_companion.domain.planning import (
     ProductionBlock,
     VerificationSpec,
     VerificationTarget,
-)
-from factorio_companion.domain.gameplay import (
-    GoalSpec,
-    InputEndpoint,
-    RiskAssessment,
 )
 from factorio_companion.geometry.routing import (
     bounded_path,

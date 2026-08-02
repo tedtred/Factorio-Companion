@@ -7,8 +7,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
-from factorio_companion.domain.mission import MissionState
 from factorio_companion.contracts.models.topology import PlanSketch
+from factorio_companion.domain.mission import MissionState
 from factorio_companion.models import Position, WorldSnapshot
 from factorio_companion.planning.catalog import PrototypeCatalog
 from factorio_companion.planning.kernel import ProceduralPlanner

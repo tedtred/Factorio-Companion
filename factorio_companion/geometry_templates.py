@@ -4,8 +4,31 @@ import hashlib
 import json
 import math
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
+
+from factorio_companion.domain.factory import (
+    GeometryTemplateInstance,
+    GeometryTemplateSpec,
+    LayoutContract,
+    LayoutScore,
+)
+from factorio_companion.domain.gameplay import (
+    FluidEndpoint,
+    GoalSpec,
+    InputEndpoint,
+    RiskAssessment,
+)
+from factorio_companion.domain.planning import (
+    FluidAllocation,
+    InputAllocation,
+    MaterialFlow,
+    PlanAction,
+    PlanRevision,
+    ProductionBlock,
+    VerificationSpec,
+)
 
 from .blueprint_ir import (
     BlueprintEntity,
@@ -17,31 +40,9 @@ from .blueprint_ir import (
     NativeBlueprintCodec,
     SparseSpatialIndex,
 )
-from factorio_companion.domain.gameplay import (
-    FluidEndpoint,
-    GoalSpec,
-    InputEndpoint,
-    RiskAssessment,
-)
-from factorio_companion.domain.factory import (
-    GeometryTemplateInstance,
-    GeometryTemplateSpec,
-    LayoutContract,
-    LayoutScore,
-)
-from factorio_companion.domain.planning import (
-    FluidAllocation,
-    InputAllocation,
-    MaterialFlow,
-    PlanAction,
-    PlanRevision,
-    ProductionBlock,
-    VerificationSpec,
-)
 from .models import Position
 from .planning.catalog import PrototypeCatalog
 from .planning.packages import make_work_packages as _make_work_packages
-
 
 TEMPLATE_MANIFEST_SCHEMA = 1
 BLUEPRINT_MODULAR_PLANNER_VERSION = "blueprint-modular-v1"
@@ -94,7 +95,7 @@ class GeometryTemplateRegistry:
     def from_dict(
         cls,
         data: dict[str, Any],
-    ) -> "GeometryTemplateRegistry":
+    ) -> GeometryTemplateRegistry:
         return cls(
             (
                 GeometryTemplateSpec.from_dict(value)
@@ -110,7 +111,7 @@ class GeometryTemplateRegistry:
         )
 
     @classmethod
-    def load_default(cls) -> "GeometryTemplateRegistry":
+    def load_default(cls) -> GeometryTemplateRegistry:
         return cls.from_dict(
             json.loads(
                 DEFAULT_TEMPLATE_MANIFEST.read_text(
@@ -750,7 +751,7 @@ def _underground_pair_dependencies(
                 value.id,
             ),
         )
-        for entrance, exit_entity in zip(ordered, ordered[1:]):
+        for entrance, exit_entity in zip(ordered, ordered[1:], strict=False):
             if (
                 entrance.belt_to_ground_type == "input"
                 and exit_entity.belt_to_ground_type == "output"

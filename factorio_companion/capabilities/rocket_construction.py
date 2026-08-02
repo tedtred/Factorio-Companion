@@ -29,8 +29,17 @@ from factorio_companion.capabilities.site_support import (
     preview_area as _preview_area,
 )
 from factorio_companion.contracts.errors import MissionStrategyRequired
+from factorio_companion.contracts.models.topology import (
+    PlanSketch,
+    StrategyCandidate,
+)
 from factorio_companion.domain.enums import (
     RiskLevel,
+)
+from factorio_companion.domain.gameplay import (
+    GoalSpec,
+    InputEndpoint,
+    RiskAssessment,
 )
 from factorio_companion.domain.mission import (
     MissionStage,
@@ -45,15 +54,6 @@ from factorio_companion.domain.planning import (
 )
 from factorio_companion.domain.technology import (
     CapabilitySnapshot,
-)
-from factorio_companion.contracts.models.topology import (
-    PlanSketch,
-    StrategyCandidate,
-)
-from factorio_companion.domain.gameplay import (
-    GoalSpec,
-    InputEndpoint,
-    RiskAssessment,
 )
 from factorio_companion.models import Direction, Position, WorldSnapshot
 from factorio_companion.planning.catalog import PrototypeCatalog

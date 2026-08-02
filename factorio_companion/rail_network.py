@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any
 
 from factorio_companion.domain.enums import (
     FactoryArchitecture,
@@ -13,7 +14,6 @@ from factorio_companion.domain.factory import (
     RailService,
     RailStopContract,
 )
-
 
 RAIL_DISTANCE_THRESHOLD = 256
 SIGNAL_SPACING = 64

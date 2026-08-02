@@ -3,13 +3,13 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
+from factorio_companion.domain.gameplay import GoalSpec, InputEndpoint
 from factorio_companion.domain.planning import (
     InputAllocation,
     MaterialFlow,
     PlanAction,
     ProductionBlock,
 )
-from factorio_companion.domain.gameplay import GoalSpec, InputEndpoint
 from factorio_companion.geometry.routing import site_blocker_tiles
 from factorio_companion.models import Position
 

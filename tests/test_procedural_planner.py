@@ -9,36 +9,75 @@ from factorio_companion.copilot_models import (
     MaterialFlow,
     PlanAction,
 )
-from factorio_companion.models import Direction, PlayerSnapshot, Position, WorldSnapshot
-from factorio_companion.procedural_planner import (
-    ProceduralPlanner,
-    PrototypeCatalog,
-    MachineSpec,
+from factorio_companion.geometry.fluid_routing import (
     FluidRouteRequest,
-    MissingInputError,
-    _bounded_path,
-    _bounded_path_with_underground,
-    _bounded_path_with_underground_to_any,
-    _bounded_path_via,
-    _bounded_wire_path,
-    _direction_between,
-    _make_work_packages,
-    _material_flow_verification_timing,
-    _maximum_route_tiles,
-    _site_belt_exit_tiles,
-    _site_blocker_tiles,
-    _straight_pole_chain,
-    _underground_tunnel_occupancy,
-    _validate_action_dependencies,
-    _validate_dedicated_belt_connections,
-    _validate_material_flows,
-    fluid_connection_positions,
     compile_fluid_pipe_routes,
+    fluid_connection_positions,
+)
+from factorio_companion.geometry.routing import (
+    bounded_path as _bounded_path,
+)
+from factorio_companion.geometry.routing import (
+    bounded_path_via as _bounded_path_via,
+)
+from factorio_companion.geometry.routing import (
+    bounded_path_with_underground as _bounded_path_with_underground,
+)
+from factorio_companion.geometry.routing import (
+    bounded_path_with_underground_to_any as _bounded_path_with_underground_to_any,
+)
+from factorio_companion.geometry.routing import (
+    bounded_wire_path as _bounded_wire_path,
+)
+from factorio_companion.geometry.routing import (
+    direction_between as _direction_between,
+)
+from factorio_companion.geometry.routing import (
     emit_belt_route_steps,
+)
+from factorio_companion.geometry.routing import (
+    maximum_route_tiles as _maximum_route_tiles,
+)
+from factorio_companion.geometry.routing import (
+    site_belt_exit_tiles as _site_belt_exit_tiles,
+)
+from factorio_companion.geometry.routing import (
+    site_blocker_tiles as _site_blocker_tiles,
+)
+from factorio_companion.geometry.routing import (
+    straight_pole_chain as _straight_pole_chain,
+)
+from factorio_companion.geometry.routing import (
+    underground_tunnel_occupancy as _underground_tunnel_occupancy,
+)
+from factorio_companion.models import Direction, PlayerSnapshot, Position, WorldSnapshot
+from factorio_companion.planning.catalog import (
+    MachineSpec,
+    PrototypeCatalog,
+)
+from factorio_companion.planning.kernel import ProceduralPlanner
+from factorio_companion.planning.packages import (
+    make_work_packages as _make_work_packages,
+)
+from factorio_companion.planning.packages import (
+    order_actions_by_dependencies,
+)
+from factorio_companion.planning.packages import (
+    validate_action_dependencies as _validate_action_dependencies,
+)
+from factorio_companion.planning.types import MissingInputError
+from factorio_companion.planning.validation import (
+    material_flow_verification_timing as _material_flow_verification_timing,
+)
+from factorio_companion.planning.validation import (
     measured_rate_per_minute,
 )
-from factorio_companion.planning.packages import order_actions_by_dependencies
-
+from factorio_companion.planning.validation import (
+    validate_dedicated_belt_connections as _validate_dedicated_belt_connections,
+)
+from factorio_companion.planning.validation import (
+    validate_material_flows as _validate_material_flows,
+)
 
 CATALOG = {
     "recipes": [
@@ -212,8 +251,14 @@ class ProceduralPlannerTests(unittest.TestCase):
             "automation-science-pack",
             10,
         )
-        plan = ProceduralPlanner(PrototypeCatalog.from_dict(CATALOG)).plan(goal, self.snapshot())
-        self.assertNotIn("small-electric-pole", {item["name"] for item in plan.entity_previews})
+        plan = ProceduralPlanner(PrototypeCatalog.from_dict(CATALOG)).plan(
+            goal,
+            self.snapshot(),
+        )
+        self.assertNotIn(
+            "small-electric-pole",
+            {item["name"] for item in plan.entity_previews},
+        )
 
     def test_shared_intermediate_demand_is_aggregated(self):
         catalog_data = {
@@ -253,7 +298,12 @@ class ProceduralPlannerTests(unittest.TestCase):
             ],
         }
         catalog = PrototypeCatalog.from_dict(catalog_data)
-        nodes = ProceduralPlanner(catalog)._production_graph(catalog, "target", 60, "nauvis")
+        nodes = ProceduralPlanner(catalog)._production_graph(
+            catalog,
+            "target",
+            60,
+            "nauvis",
+        )
         shared = next(node for node in nodes if node.recipe.name == "shared")
         self.assertEqual(shared.crafts_per_minute, 120)
         self.assertEqual(shared.machine_count, 3)
@@ -450,7 +500,12 @@ class ProceduralPlannerTests(unittest.TestCase):
                 ).to_dict()
             ],
             site_context={
-                "power_poles": [{"name": "medium-electric-pole", "position": {"x": -5, "y": -5}}]
+                "power_poles": [
+                    {
+                        "name": "medium-electric-pole",
+                        "position": {"x": -5, "y": -5},
+                    }
+                ]
             },
         )
         with self.assertRaises(MissingInputError) as raised:
@@ -483,7 +538,7 @@ class ProceduralPlannerTests(unittest.TestCase):
         self.assertFalse({_position_tile(item) for item in first} & blocked)
         directions = [
             _direction_between(_position_tile(left), _position_tile(right))
-            for left, right in zip(first, first[1:])
+            for left, right in zip(first, first[1:], strict=False)
         ]
         self.assertTrue(
             set(directions)
@@ -656,7 +711,7 @@ class ProceduralPlannerTests(unittest.TestCase):
         self.assertTrue(
             all(
                 current[4] == (previous[0],)
-                for previous, current in zip(emitted, emitted[1:])
+                for previous, current in zip(emitted, emitted[1:], strict=False)
             )
         )
         self.assertEqual(
@@ -694,7 +749,7 @@ class ProceduralPlannerTests(unittest.TestCase):
             ],
             ["input", "output", "input", "output"],
         )
-        for left, right in zip(route.steps, route.steps[1:]):
+        for left, right in zip(route.steps, route.steps[1:], strict=False):
             self.assertFalse(
                 left.belt_to_ground_type == "output"
                 and right.belt_to_ground_type == "input"
@@ -914,7 +969,7 @@ class ProceduralPlannerTests(unittest.TestCase):
         self.assertTrue(
             all(
                 math.hypot(right.x - left.x, right.y - left.y) <= 5.5
-                for left, right in zip(path, path[1:])
+                for left, right in zip(path, path[1:], strict=False)
             )
         )
 
@@ -1146,7 +1201,7 @@ class ProceduralPlannerTests(unittest.TestCase):
                 Position.from_dict(action_by_id[action_id].payload["position"])
                 for action_id in action_ids
             ]
-            for left, right in zip(route_positions, route_positions[1:]):
+            for left, right in zip(route_positions, route_positions[1:], strict=False):
                 self.assertEqual(
                     abs(left.x - right.x) + abs(left.y - right.y),
                     1,
@@ -2044,7 +2099,7 @@ class ProceduralPlannerTests(unittest.TestCase):
             ]
             for entrance, exit_action in zip(
                 flow_actions,
-                flow_actions[1:],
+                flow_actions[1:], strict=False,
             ):
                 if (
                     entrance.payload.get("entity")
@@ -2082,7 +2137,7 @@ class ProceduralPlannerTests(unittest.TestCase):
             )
             for entrance, exit_action in zip(
                 ordered_route,
-                ordered_route[1:],
+                ordered_route[1:], strict=False,
             ):
                 if (
                     entrance.payload.get("belt_to_ground_type")

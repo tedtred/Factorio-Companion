@@ -5,8 +5,9 @@ import logging
 import os
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable, Protocol
+from typing import Any, Protocol
 
 from .domain.orders import choose_skill
 from .foreman_tools import (
@@ -17,7 +18,6 @@ from .foreman_tools import (
 )
 from .models import BridgeEvent, BuildIntent, WorldSnapshot
 from .state_store import CompanionStateStore
-
 
 LOGGER = logging.getLogger("factorio_companion.reasoners")
 
@@ -253,7 +253,7 @@ class ReasonerDecision:
     mission_architecture: str = "auto"
 
     @classmethod
-    def from_dict(cls, data: dict) -> "ReasonerDecision":
+    def from_dict(cls, data: dict) -> ReasonerDecision:
         return cls(
             intent=str(data.get("intent", "create_task")),
             reply=str(data.get("reply", "")),

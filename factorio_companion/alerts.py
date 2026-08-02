@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Iterable
 
-from factorio_companion.domain.enums import (
-    RiskLevel,
-)
 from factorio_companion.contracts.models.runtime import (
     Alert,
 )
+from factorio_companion.domain.enums import (
+    RiskLevel,
+)
+
 from .models import PlayerSnapshot, WorldSnapshot
 from .state_store import CompanionStateStore
 

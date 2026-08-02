@@ -4,14 +4,15 @@ import json
 from typing import Any, Protocol
 
 from factorio_companion.adapters.mission_coordinator import MissionCoordinator
+from factorio_companion.application.mission_supervision import (
+    HandleMissionEvent,
+    ReconcileMission,
+)
+from factorio_companion.domain.events import DurableEvent
+from factorio_companion.domain.mission import MissionState
 from factorio_companion.domain.technology import (
     CapabilitySnapshot,
 )
-from factorio_companion.domain.mission import (
-    MissionState,
-)
-from factorio_companion.domain.events import DurableEvent
-from factorio_companion.domain.mission import MissionStatus
 from factorio_companion.domain.world import CatalogIdentity, CatalogSnapshot
 from factorio_companion.models import BridgeEvent, WorldSnapshot
 from factorio_companion.planning.kernel import ProceduralPlanner
@@ -37,6 +38,25 @@ class MissionRuntimePort(Protocol):
         *,
         reconsider: bool = False,
     ) -> MissionState | None: ...
+
+
+class LegacyMissionProgressAdapter:
+    def __init__(self, runtime: MissionRuntimePort) -> None:
+        self._runtime = runtime
+
+    def handle_event(self, event: DurableEvent) -> None:
+        self._runtime.handle_event(_legacy_event(event))
+
+    def advance_mission(
+        self,
+        mission_id: str,
+        *,
+        reconsider: bool = False,
+    ) -> MissionState | None:
+        return self._runtime.advance_mission(
+            mission_id,
+            reconsider=reconsider,
+        )
 
 
 class CachedMissionBridge:
@@ -121,6 +141,9 @@ class EventDrivenMissionSupervisor:
             planner=ProceduralPlanner(),
             state_store=store,
         )
+        progress = LegacyMissionProgressAdapter(self._engine)
+        self._handle_event = HandleMissionEvent(progress)
+        self._reconcile = ReconcileMission(missions, progress, telemetry)
 
     def stage_from_decision(
         self,
@@ -133,21 +156,10 @@ class EventDrivenMissionSupervisor:
         return mission
 
     def on_event(self, event: DurableEvent) -> None:
-        self._engine.handle_event(_legacy_event(event))
+        self._handle_event.execute(event)
 
     def reconcile(self, limit: int = 100) -> int:
-        reconciled = 0
-        for mission in self._missions.active(limit=max(1, min(100, limit))):
-            if mission.status not in {
-                MissionStatus.ACTIVE,
-                MissionStatus.PAUSED_STRATEGY,
-            }:
-                continue
-            if self._engine.advance_mission(mission.id) is not None:
-                reconciled += 1
-        if reconciled:
-            self._increment("mission.reconciled", reconciled)
-        return reconciled
+        return self._reconcile.execute(limit)
 
     def _increment(self, name: str, amount: float = 1) -> None:
         if self._telemetry is not None:

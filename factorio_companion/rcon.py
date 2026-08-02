@@ -6,7 +6,6 @@ import threading
 import time
 from dataclasses import dataclass
 
-
 SERVERDATA_RESPONSE_VALUE = 0
 SERVERDATA_EXECCOMMAND = 2
 SERVERDATA_AUTH_RESPONSE = 2
@@ -88,7 +87,7 @@ class RconClient:
                         )
                     )
                     return self._read_response(sock, request_id)
-                except (OSError, RconError, socket.timeout) as exc:
+                except (TimeoutError, OSError, RconError) as exc:
                     last_error = exc
                     self._disconnect()
                     if attempt < 2:
@@ -100,7 +99,7 @@ class RconClient:
         with self._lock:
             self._disconnect()
 
-    def __enter__(self) -> "RconClient":
+    def __enter__(self) -> RconClient:
         return self
 
     def __exit__(self, *_: object) -> None:
@@ -146,7 +145,7 @@ class RconClient:
         while True:
             try:
                 response = decode_packet(sock)
-            except (socket.timeout, TimeoutError):
+            except TimeoutError:
                 if received:
                     break
                 raise

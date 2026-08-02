@@ -21,7 +21,9 @@ from factorio_companion.capabilities.site_support import (
     site_water_tiles,
 )
 from factorio_companion.contracts.errors import MissionStrategyRequired
+from factorio_companion.contracts.models.topology import PlanSketch
 from factorio_companion.domain.enums import RiskLevel
+from factorio_companion.domain.gameplay import GoalSpec, RiskAssessment
 from factorio_companion.domain.mission import MissionStage, MissionState
 from factorio_companion.domain.planning import (
     PlanAction,
@@ -30,8 +32,6 @@ from factorio_companion.domain.planning import (
     VerificationTarget,
 )
 from factorio_companion.domain.technology import CapabilitySnapshot
-from factorio_companion.contracts.models.topology import PlanSketch
-from factorio_companion.domain.gameplay import GoalSpec, RiskAssessment
 from factorio_companion.geometry.fluid_isolation import (
     compile_isolated_fluid_routes,
 )

@@ -2,25 +2,39 @@ import time
 import unittest
 from dataclasses import replace
 
-from factorio_companion.compact_production import (
-    CompactSolidProductionCompiler,
-    _compact_failure_scope,
-    _decorate_solid_block,
-    _endpoint_egress_direction,
-    _reserved_endpoint_egress_tiles,
-    _select_solid_logistics,
-    _source_port,
-)
 from factorio_companion.copilot_models import GoalSpec, InputEndpoint
 from factorio_companion.geometry_emitters import emit_machine_grid
 from factorio_companion.geometry_templates import GeometryTemplateRegistry
 from factorio_companion.models import Direction, Position, WorldSnapshot
-from factorio_companion.procedural_planner import (
-    ProceduralPlanner,
-    PrototypeCatalog,
-    _validate_action_dependencies,
-    _validate_dedicated_belt_connections,
-    _validate_material_flows,
+from factorio_companion.planning.catalog import PrototypeCatalog
+from factorio_companion.planning.compact import CompactSolidProductionCompiler
+from factorio_companion.planning.compact.block_geometry import (
+    decorate_solid_block as _decorate_solid_block,
+)
+from factorio_companion.planning.compact.contracts import (
+    find_source_port as _source_port,
+)
+from factorio_companion.planning.compact.contracts import (
+    reserved_endpoint_egress_tiles as _reserved_endpoint_egress_tiles,
+)
+from factorio_companion.planning.compact.site_routing import (
+    compact_failure_scope as _compact_failure_scope,
+)
+from factorio_companion.planning.compact.site_routing import (
+    endpoint_egress_direction as _endpoint_egress_direction,
+)
+from factorio_companion.planning.compact.site_routing import (
+    select_solid_logistics as _select_solid_logistics,
+)
+from factorio_companion.planning.kernel import ProceduralPlanner
+from factorio_companion.planning.packages import (
+    validate_action_dependencies as _validate_action_dependencies,
+)
+from factorio_companion.planning.validation import (
+    validate_dedicated_belt_connections as _validate_dedicated_belt_connections,
+)
+from factorio_companion.planning.validation import (
+    validate_material_flows as _validate_material_flows,
 )
 
 CATALOG = {

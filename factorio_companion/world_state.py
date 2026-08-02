@@ -9,6 +9,7 @@ from factorio_companion.domain.planning import (
     BootstrapActionProgress,
     BootstrapInventoryLedger,
 )
+
 from .models import Position
 
 
@@ -32,7 +33,7 @@ class WorldProfile:
     profile_fingerprint: str = ""
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "WorldProfile":
+    def from_dict(cls, data: dict[str, Any]) -> WorldProfile:
         profile = cls(
             surface=str(data.get("surface", "nauvis")),
             force=str(data.get("force", "player")),
@@ -122,7 +123,7 @@ class ResourcePatch:
     status: str = "active"
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "ResourcePatch":
+    def from_dict(cls, data: dict[str, Any]) -> ResourcePatch:
         return cls(
             id=str(data.get("id", "")),
             resource=str(data.get("resource") or data.get("name") or ""),
@@ -186,7 +187,7 @@ class SurveySector:
     status: str = "complete"
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "SurveySector":
+    def from_dict(cls, data: dict[str, Any]) -> SurveySector:
         return cls(
             id=str(data.get("id", "")),
             surface=str(data.get("surface", "nauvis")),
@@ -270,7 +271,7 @@ class BootstrapState:
     def from_dict(
         cls,
         data: dict[str, Any] | None,
-    ) -> "BootstrapState | None":
+    ) -> BootstrapState | None:
         if not data:
             return None
         return cls(

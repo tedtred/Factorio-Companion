@@ -4,34 +4,35 @@ import json
 import logging
 import urllib.error
 import urllib.request
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
-from factorio_companion.domain.technology import (
-    CapabilitySnapshot,
-    ResearchPlan,
-    TechnologySpec,
-)
-from factorio_companion.domain.mission import (
-    MissionStage,
-    MissionState,
-)
 from factorio_companion.contracts.models.topology import (
     PlanSketch,
     TopologyBlock,
     TopologyFlow,
     ValidationIssue,
 )
+from factorio_companion.domain.mission import (
+    MissionStage,
+    MissionState,
+)
+from factorio_companion.domain.technology import (
+    CapabilitySnapshot,
+    ResearchPlan,
+    TechnologySpec,
+)
+
+from .contracts.errors import MissionStrategyRequired
 from .foreman_tools import (
     ForemanToolRegistry,
     ResponsesToolLoop,
     ToolContext,
     ToolPermission,
 )
-from .contracts.errors import MissionStrategyRequired
-from .mission_strategy import MissionStrategist, RuleBasedMissionStrategist
 from .mission_planner import ResearchPlanError, TechnologyGraph
+from .mission_strategy import MissionStrategist, RuleBasedMissionStrategist
 from .state_store import CompanionStateStore
-
 
 LOGGER = logging.getLogger("factorio_companion.mission_reasoners")
 

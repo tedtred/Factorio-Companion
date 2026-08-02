@@ -12,26 +12,27 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from factorio_companion.bridge import BridgeError, FactorioBridge
+from factorio_companion.capabilities.rocket_construction import (
+    RocketConstructionCapabilityPlanner,
+)
 from factorio_companion.contracts import execution_id_for_plan
-from factorio_companion.domain.execution import ExecutionPhase
-from factorio_companion.headless.execution import advance_execution, load_execution
 from factorio_companion.copilot_models import (
     MissionEnvelope,
     MissionSpec,
     MissionStage,
     MissionState,
 )
-from factorio_companion.capabilities.rocket_construction import RocketConstructionCapabilityPlanner
-from factorio_companion.mission_strategy import RuleBasedMissionStrategist
-from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
-from factorio_companion.procedural_planner import PrototypeCatalog
+from factorio_companion.domain.execution import ExecutionPhase
 from factorio_companion.headless import (
     INITIAL_DEPOT,
     HeadlessScenario,
     depot_inventory,
 )
+from factorio_companion.headless.execution import advance_execution, load_execution
+from factorio_companion.mission_strategy import RuleBasedMissionStrategist
+from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
+from factorio_companion.procedural_planner import PrototypeCatalog
 from scripts.run_headless_fluid import mutate
-
 
 INPUT_SPECS = (
     ("processing-unit", 20.0, 160, -120),

@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from factorio_companion.adapters.mission_coordinator import MissionCoordinator
 from factorio_companion.bridge import BridgeError, FactorioBridge
 from factorio_companion.copilot_models import (
     MissionStage,
@@ -18,7 +19,12 @@ from factorio_companion.copilot_models import (
     MissionState,
     MissionStatus,
 )
-from factorio_companion.adapters.mission_coordinator import MissionCoordinator
+from factorio_companion.domain.execution import (
+    ExecutionPhase,
+    ExecutionState,
+)
+from factorio_companion.headless import HeadlessScenario
+from factorio_companion.headless.execution import advance_execution, load_execution
 from factorio_companion.models import (
     BridgeEvent,
     PlayerSnapshot,
@@ -27,14 +33,7 @@ from factorio_companion.models import (
 )
 from factorio_companion.reasoners import ReasonerDecision
 from factorio_companion.state_store import CompanionStateStore
-from factorio_companion.domain.execution import (
-    ExecutionPhase,
-    ExecutionState,
-)
-from factorio_companion.headless.execution import advance_execution, load_execution
-from factorio_companion.headless import HeadlessScenario
 from scripts.run_headless_fluid import mutate
-
 
 MISSION_EVENT_ID = 99001
 ZONE = {

@@ -17,13 +17,13 @@ from factorio_companion.contracts.errors import (
     MissionStrategyRequired,
     TopologyValidationError,
 )
-from factorio_companion.domain.mission import MissionStage, MissionState
-from factorio_companion.domain.planning import PlanRevision
-from factorio_companion.domain.technology import CapabilitySnapshot
 from factorio_companion.contracts.models.topology import (
     PlanSketch,
     ValidationIssue,
 )
+from factorio_companion.domain.mission import MissionStage, MissionState
+from factorio_companion.domain.planning import PlanRevision
+from factorio_companion.domain.technology import CapabilitySnapshot
 from factorio_companion.factory_architecture import FactoryArchitecturePlanner
 from factorio_companion.models import Position, WorldSnapshot
 from factorio_companion.rail_network import (

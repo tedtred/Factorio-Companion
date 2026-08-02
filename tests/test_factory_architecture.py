@@ -11,7 +11,6 @@ from factorio_companion.factory_architecture import (
     default_module_templates,
 )
 
-
 ZONE = {
     "id": "campaign",
     "left_top_x": -1024,

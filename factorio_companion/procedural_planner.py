@@ -56,27 +56,6 @@ from factorio_companion.planning.validation import (
     validate_material_flows,
 )
 
-_belt_direction_offset = belt_direction_offset
-_bounded_path = bounded_path
-_bounded_path_to_any = bounded_path_to_any
-_bounded_path_via = bounded_path_via
-_bounded_path_with_underground = bounded_path_with_underground
-_bounded_path_with_underground_to_any = bounded_path_with_underground_to_any
-_bounded_wire_path = bounded_wire_path
-_direction_between = direction_between
-_distance = position_distance
-_make_work_packages = make_work_packages
-_material_flow_verification_timing = material_flow_verification_timing
-_maximum_route_tiles = maximum_route_tiles
-_site_belt_exit_tiles = site_belt_exit_tiles
-_site_blocker_tiles = site_blocker_tiles
-_straight_pole_chain = straight_pole_chain
-_tile = position_tile
-_underground_tunnel_occupancy = underground_tunnel_occupancy
-_validate_action_dependencies = validate_action_dependencies
-_validate_dedicated_belt_connections = validate_dedicated_belt_connections
-_validate_material_flows = validate_material_flows
-
 __all__ = [
     "BeltRouteStep",
     "Direction",
@@ -97,26 +76,26 @@ __all__ = [
     "RecipeSpec",
     "ResourceSpec",
     "UndergroundRoute",
-    "_belt_direction_offset",
-    "_bounded_path",
-    "_bounded_path_to_any",
-    "_bounded_path_via",
-    "_bounded_path_with_underground",
-    "_bounded_path_with_underground_to_any",
-    "_bounded_wire_path",
-    "_direction_between",
-    "_distance",
-    "_make_work_packages",
-    "_material_flow_verification_timing",
-    "_maximum_route_tiles",
-    "_site_belt_exit_tiles",
-    "_site_blocker_tiles",
-    "_straight_pole_chain",
-    "_tile",
-    "_underground_tunnel_occupancy",
-    "_validate_action_dependencies",
-    "_validate_dedicated_belt_connections",
-    "_validate_material_flows",
+    "belt_direction_offset",
+    "bounded_path",
+    "bounded_path_to_any",
+    "bounded_path_via",
+    "bounded_path_with_underground",
+    "bounded_path_with_underground_to_any",
+    "bounded_wire_path",
+    "direction_between",
+    "make_work_packages",
+    "material_flow_verification_timing",
+    "maximum_route_tiles",
+    "position_distance",
+    "position_tile",
+    "site_belt_exit_tiles",
+    "site_blocker_tiles",
+    "straight_pole_chain",
+    "underground_tunnel_occupancy",
+    "validate_action_dependencies",
+    "validate_dedicated_belt_connections",
+    "validate_material_flows",
     "compile_fluid_pipe_routes",
     "emit_belt_route_steps",
     "fluid_connection_points",

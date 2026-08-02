@@ -9,7 +9,6 @@ from factorio_companion.foreman_tools import (
 )
 from factorio_companion.state_store import CompanionStateStore
 
-
 PARAMETERS = {
     "type": "object",
     "additionalProperties": False,

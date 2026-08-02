@@ -11,13 +11,8 @@ if str(ROOT) not in sys.path:
 
 from factorio_companion.bridge import BridgeError
 from factorio_companion.headless import (
-    FRESH_TEST_MARKER_MOD,
-    FIXTURES,
-    PRODUCTION_MOD,
-    TEST_HELPER_MOD,
     HeadlessScenario,
     assert_acceptance,
-    depot_inventory,
     drive,
     execution_id_from_stage,
     make_science_plan,

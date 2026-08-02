@@ -7,19 +7,8 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from .contracts import decode_execution, encode_compiled_execution
 from factorio_companion.domain.enums import (
     FactoryArchitecture,
-)
-from factorio_companion.domain.gameplay import (
-    FluidEndpoint,
-    InputEndpoint,
-    Observation,
-)
-from factorio_companion.domain.technology import (
-    CapabilitySnapshot,
-    ResearchPlan,
-    TechnologySpec,
 )
 from factorio_companion.domain.factory import (
     ArchitectureQuote,
@@ -28,12 +17,24 @@ from factorio_companion.domain.factory import (
     ModuleTemplate,
     RailNetworkSpec,
 )
+from factorio_companion.domain.gameplay import (
+    FluidEndpoint,
+    InputEndpoint,
+    Observation,
+)
 from factorio_companion.domain.mission import (
     MissionState,
 )
 from factorio_companion.domain.planning import (
     PlanRevision,
 )
+from factorio_companion.domain.technology import (
+    CapabilitySnapshot,
+    ResearchPlan,
+    TechnologySpec,
+)
+
+from .contracts import decode_execution, encode_compiled_execution
 from .domain.execution import ExecutionState
 from .models import BridgeEvent, WorldSnapshot
 from .rcon import RconClient, RconError

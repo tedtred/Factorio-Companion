@@ -1,6 +1,12 @@
 import unittest
 
 from factorio_companion.application import AdvanceExecution, HandleOrder, StagePlan
+from factorio_companion.application.mission_supervision import (
+    HandleMissionEvent,
+    ReconcileMission,
+)
+from factorio_companion.domain.enums import MissionStatus
+from factorio_companion.domain.events import DurableEvent
 from factorio_companion.domain.execution import (
     ExecutionPhase,
     ExecutionState,
@@ -60,6 +66,37 @@ class FakeMissions:
         return mission
 
 
+class FakeActiveMissions:
+    def __init__(self, missions):
+        self.missions = missions
+        self.limit = 0
+
+    def active(self, limit=100):
+        self.limit = limit
+        return self.missions[:limit]
+
+
+class FakeMissionProgress:
+    def __init__(self):
+        self.events = []
+        self.advanced = []
+
+    def handle_event(self, event):
+        self.events.append(event)
+
+    def advance_mission(self, mission_id, *, reconsider=False):
+        self.advanced.append((mission_id, reconsider))
+        return make_mission(mission_id=mission_id, status=MissionStatus.ACTIVE)
+
+
+class FakeTelemetry:
+    def __init__(self):
+        self.values = []
+
+    def increment(self, name, amount=1):
+        self.values.append((name, amount))
+
+
 class FakePlans:
     def __init__(self):
         self.staged = None
@@ -93,6 +130,33 @@ class FakeExecutions:
 
 
 class ApplicationUseCaseTests(unittest.TestCase):
+    def test_mission_event_and_reconciliation_use_application_ports(self):
+        progress = FakeMissionProgress()
+        event = DurableEvent(7, "mission_stage_complete", 100)
+
+        HandleMissionEvent(progress).execute(event)
+        missions = FakeActiveMissions(
+            (
+                make_mission(
+                    mission_id="active",
+                    status=MissionStatus.ACTIVE,
+                ),
+                make_mission(mission_id="waiting"),
+            )
+        )
+        telemetry = FakeTelemetry()
+        reconciled = ReconcileMission(
+            missions,
+            progress,
+            telemetry,
+        ).execute(500)
+
+        self.assertEqual(progress.events, [event])
+        self.assertEqual(progress.advanced, [("active", False)])
+        self.assertEqual(reconciled, 1)
+        self.assertEqual(missions.limit, 100)
+        self.assertEqual(telemetry.values, [("mission.reconciled", 1)])
+
     def test_handle_order_stages_supervisor_mission(self):
         missions = FakeMissions()
         conversations = FakeConversations()

@@ -11,6 +11,12 @@ from factorio_companion.compact_layout import (
     PackedCandidate,
 )
 from factorio_companion.domain.factory import GeometryTemplateInstance
+from factorio_companion.domain.gameplay import (
+    FluidEndpoint,
+    GoalSpec,
+    InputEndpoint,
+    RiskAssessment,
+)
 from factorio_companion.domain.planning import (
     FluidAllocation,
     InputAllocation,
@@ -18,12 +24,6 @@ from factorio_companion.domain.planning import (
     PlanRevision,
     VerificationSpec,
     VerificationTarget,
-)
-from factorio_companion.domain.gameplay import (
-    FluidEndpoint,
-    GoalSpec,
-    InputEndpoint,
-    RiskAssessment,
 )
 from factorio_companion.geometry.fluid_routing import (
     FluidRouteRequest,

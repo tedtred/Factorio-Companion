@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
+from factorio_companion.contracts.models.topology import (
+    PlanSketch,
+)
 from factorio_companion.domain.mission import (
     MissionStage,
     MissionState,
@@ -10,9 +13,6 @@ from factorio_companion.domain.technology import (
     CapabilitySnapshot,
     ResearchPlan,
     TechnologySpec,
-)
-from factorio_companion.contracts.models.topology import (
-    PlanSketch,
 )
 
 from .contracts.errors import MissionStrategyRequired

@@ -2,26 +2,19 @@ from __future__ import annotations
 
 import math
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
-from typing import Any, Iterable
+from typing import Any
 
-from .capability_coverage import generic_recipe_supported
-from .planning.compact import (
-    COMPACT_MIXED_PLANNER_VERSION,
-    CompactSolidProductionCompiler,
+from factorio_companion.contracts.models.topology import (
+    PlanSketch,
+    ValidationIssue,
 )
 from factorio_companion.domain.gameplay import (
     FluidEndpoint,
     GoalSpec,
     InputEndpoint,
     RiskAssessment,
-)
-from factorio_companion.domain.technology import (
-    CapabilitySnapshot,
-)
-from factorio_companion.contracts.models.topology import (
-    PlanSketch,
-    ValidationIssue,
 )
 from factorio_companion.domain.planning import (
     FluidAllocation,
@@ -32,8 +25,12 @@ from factorio_companion.domain.planning import (
     VerificationSpec,
     VerificationTarget,
 )
+from factorio_companion.domain.technology import (
+    CapabilitySnapshot,
+)
+
+from .capability_coverage import generic_recipe_supported
 from .foreman_tools import reject_geometry_payload
-from .models import Direction, Position, WorldSnapshot
 from .geometry.fluid_routing import (
     FluidRouteRequest,
     compile_fluid_pipe_routes,
@@ -41,9 +38,16 @@ from .geometry.fluid_routing import (
 )
 from .geometry.routing import (
     position_tile as _tile,
+)
+from .geometry.routing import (
     site_blocker_tiles as _site_blocker_tiles,
 )
+from .models import Direction, Position, WorldSnapshot
 from .planning.catalog import PrototypeCatalog, RecipeSpec
+from .planning.compact import (
+    COMPACT_MIXED_PLANNER_VERSION,
+    CompactSolidProductionCompiler,
+)
 from .planning.fluid_allocations import allocate_fluid_endpoints
 from .planning.kernel import select_anchor as _select_anchor
 from .planning.packages import make_work_packages as _make_work_packages

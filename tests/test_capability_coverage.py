@@ -7,7 +7,6 @@ from factorio_companion.capability_coverage import (
 )
 from factorio_companion.copilot_models import TechnologySpec
 
-
 CATALOG = {
     "recipes": [
         {

@@ -8,13 +8,13 @@ from dataclasses import replace
 from typing import Any, Protocol
 
 from factorio_companion.contracts.errors import MissionStrategyRequired
+from factorio_companion.contracts.models.topology import PlanSketch, TopologyBlock
+from factorio_companion.domain.gameplay import FluidEndpoint, InputEndpoint
 from factorio_companion.domain.mission import MissionStage, MissionState
 from factorio_companion.domain.technology import (
     CapabilitySnapshot,
     TechnologySpec,
 )
-from factorio_companion.contracts.models.topology import PlanSketch, TopologyBlock
-from factorio_companion.domain.gameplay import FluidEndpoint, InputEndpoint
 from factorio_companion.generic_production import GenericProductionCompiler
 from factorio_companion.legacy_catalog import LegacyCatalog
 from factorio_companion.models import WorldSnapshot

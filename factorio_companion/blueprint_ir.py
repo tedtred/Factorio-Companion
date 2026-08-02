@@ -7,15 +7,18 @@ import json
 import math
 import zlib
 from collections import OrderedDict
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
-from typing import Any, Generic, Iterable, Iterator, TypeVar
+from typing import Any, Generic, TypeVar
 
 from factorio_companion.domain.planning import (
     PlanRevision,
 )
+
 from .models import Position
 from .planning.catalog import PrototypeCatalog
 
+_ZERO_POSITION = Position(0, 0)
 
 BLUEPRINT_EXCHANGE_VERSION = "0"
 FACTORIO_BLUEPRINT_VERSION = (2 << 48) | (0 << 32) | (77 << 16)
@@ -67,7 +70,7 @@ class AABB:
     def height(self) -> float:
         return self.bottom - self.top
 
-    def intersects(self, other: "AABB") -> bool:
+    def intersects(self, other: AABB) -> bool:
         return not (
             self.right <= other.left
             or other.right <= self.left
@@ -75,7 +78,7 @@ class AABB:
             or other.bottom <= self.top
         )
 
-    def translated(self, dx: float, dy: float) -> "AABB":
+    def translated(self, dx: float, dy: float) -> AABB:
         return AABB(
             self.left + dx,
             self.top + dy,
@@ -107,7 +110,7 @@ class BlueprintEntity:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "BlueprintEntity":
+    def from_dict(cls, data: dict[str, Any]) -> BlueprintEntity:
         return cls(
             id=str(data.get("id", "")),
             name=str(data.get("name", "")),
@@ -136,10 +139,10 @@ class BlueprintEntity:
     def transformed(
         self,
         *,
-        translation: Position = Position(0, 0),
+        translation: Position = _ZERO_POSITION,
         quarter_turns: int = 0,
         id_prefix: str = "",
-    ) -> "BlueprintEntity":
+    ) -> BlueprintEntity:
         turns = int(quarter_turns) % 4
         position = _rotate_position(self.position, turns)
         width, height = (
@@ -185,7 +188,7 @@ class BlueprintTile:
     position: Position
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "BlueprintTile":
+    def from_dict(cls, data: dict[str, Any]) -> BlueprintTile:
         return cls(
             id=str(data.get("id", "")),
             name=str(data.get("name", "")),
@@ -195,10 +198,10 @@ class BlueprintTile:
     def transformed(
         self,
         *,
-        translation: Position = Position(0, 0),
+        translation: Position = _ZERO_POSITION,
         quarter_turns: int = 0,
         id_prefix: str = "",
-    ) -> "BlueprintTile":
+    ) -> BlueprintTile:
         position = _rotate_position(self.position, quarter_turns)
         return replace(
             self,
@@ -227,7 +230,7 @@ class BlueprintWire:
     target_connector: int = 1
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "BlueprintWire":
+    def from_dict(cls, data: dict[str, Any]) -> BlueprintWire:
         return cls(
             id=str(data.get("id", "")),
             source_entity_id=str(data.get("source_entity_id", "")),
@@ -259,7 +262,7 @@ class BlueprintPort:
     material_name: str = ""
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "BlueprintPort":
+    def from_dict(cls, data: dict[str, Any]) -> BlueprintPort:
         return cls(
             id=str(data.get("id", "")),
             material_kind=str(data.get("material_kind", "item")),
@@ -273,10 +276,10 @@ class BlueprintPort:
     def transformed(
         self,
         *,
-        translation: Position = Position(0, 0),
+        translation: Position = _ZERO_POSITION,
         quarter_turns: int = 0,
         id_prefix: str = "",
-    ) -> "BlueprintPort":
+    ) -> BlueprintPort:
         turns = int(quarter_turns) % 4
         position = _rotate_position(self.position, turns)
         return replace(
@@ -423,7 +426,7 @@ class BlueprintIR:
     ir_schema: int = 1
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "BlueprintIR":
+    def from_dict(cls, data: dict[str, Any]) -> BlueprintIR:
         return cls(
             label=str(data.get("label", "")),
             entities=tuple(
@@ -485,10 +488,10 @@ class BlueprintIR:
     def transformed(
         self,
         *,
-        translation: Position = Position(0, 0),
+        translation: Position = _ZERO_POSITION,
         quarter_turns: int = 0,
         id_prefix: str = "",
-    ) -> "BlueprintIR":
+    ) -> BlueprintIR:
         return replace(
             self,
             entities=tuple(

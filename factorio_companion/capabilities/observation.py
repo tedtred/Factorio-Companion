@@ -2,6 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from factorio_companion.contracts.models.topology import (
+    PlanSketch,
+    StrategyCandidate,
+)
 from factorio_companion.domain.enums import (
     RiskLevel,
 )
@@ -9,20 +13,16 @@ from factorio_companion.domain.gameplay import (
     GoalSpec,
     RiskAssessment,
 )
-from factorio_companion.domain.technology import (
-    CapabilitySnapshot,
-)
 from factorio_companion.domain.mission import (
     MissionStage,
     MissionState,
 )
-from factorio_companion.contracts.models.topology import (
-    PlanSketch,
-    StrategyCandidate,
-)
 from factorio_companion.domain.planning import (
     PlanRevision,
     VerificationSpec,
+)
+from factorio_companion.domain.technology import (
+    CapabilitySnapshot,
 )
 from factorio_companion.models import Position, WorldSnapshot
 

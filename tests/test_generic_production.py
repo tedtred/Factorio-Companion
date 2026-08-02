@@ -1,9 +1,12 @@
+import math
 import unittest
 from copy import deepcopy
 from dataclasses import replace
-import math
 from time import monotonic
 
+from factorio_companion.capabilities.generic_production_capability import (
+    GenericProductionCapabilityPlanner,
+)
 from factorio_companion.copilot_models import (
     CapabilitySnapshot,
     FluidEndpoint,
@@ -13,11 +16,10 @@ from factorio_companion.copilot_models import (
 )
 from factorio_companion.generic_production import (
     CompactMixedProductionCompiler,
-    GenericProductionGraph,
     GenericProductionCompiler,
+    GenericProductionGraph,
     validate_generic_topology,
 )
-from factorio_companion.capabilities.generic_production_capability import GenericProductionCapabilityPlanner
 from factorio_companion.models import (
     Direction,
     PlayerSnapshot,
@@ -26,14 +28,13 @@ from factorio_companion.models import (
 )
 from factorio_companion.planning.fluid_allocations import allocate_fluid_endpoints
 from factorio_companion.procedural_planner import (
-    ProductionNode,
     ProceduralPlanner,
+    ProductionNode,
     PrototypeCatalog,
     RecipeIngredient,
     RecipeProduct,
     RecipeSpec,
 )
-
 
 CATALOG = {
     "recipes": [

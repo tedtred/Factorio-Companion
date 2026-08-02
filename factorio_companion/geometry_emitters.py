@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import heapq
 import math
-from typing import Iterable
+from collections.abc import Iterable
+
+from factorio_companion.domain.factory import (
+    GeometryTemplateInstance,
+)
 
 from .blueprint_ir import (
     AABB,
@@ -11,21 +15,21 @@ from .blueprint_ir import (
     BlueprintPort,
     SparseSpatialIndex,
 )
-from factorio_companion.domain.factory import (
-    GeometryTemplateInstance,
+from .geometry.routing import (
+    bounded_path_with_underground as _bounded_path_with_underground,
 )
 from .geometry_templates import (
     GeometryTemplateError,
     GeometryTemplateRegistry,
+)
+from .geometry_templates import (
     entity_dimensions as _entity_dimensions,
+)
+from .geometry_templates import (
     placement_item as _placement_item,
 )
 from .models import Position
-from .geometry.routing import (
-    bounded_path_with_underground as _bounded_path_with_underground,
-)
 from .planning.catalog import PrototypeCatalog
-
 
 DEFAULT_ROUTE_NODE_LIMIT = 4096
 
@@ -192,13 +196,7 @@ def emit_machine_row(
     ports: list[BlueprintPort] = []
     for index, value in enumerate(values):
         for port in value.ports:
-            if port.material_kind == "power":
-                ports.append(port)
-            elif port.direction == "input" and index == 0:
-                ports.append(port)
-            elif port.direction == "output" and index == len(values) - 1:
-                ports.append(port)
-            elif port.direction == "bidirectional" and index in {
+            if port.material_kind == "power" or port.direction == "input" and index == 0 or port.direction == "output" and index == len(values) - 1 or port.direction == "bidirectional" and index in {
                 0,
                 len(values) - 1,
             }:
@@ -339,7 +337,7 @@ def _emit_machine_grid_rows(
             ]
             for key, value in zip(
                 input_keys,
-                reversed(input_values),
+                reversed(input_values), strict=False,
             ):
                 row_port_bindings[key] = value
             count_keys = [
@@ -352,7 +350,7 @@ def _emit_machine_grid_rows(
             ]
             for key, value in zip(
                 count_keys,
-                reversed(count_values),
+                reversed(count_values), strict=False,
             ):
                 row_inserter_counts[key] = value
         row_origin = Position(
@@ -416,11 +414,9 @@ def _connect_machine_grid_rows(
         block_id=block_id,
     )
     blocked = _occupied_tiles(
-        (
-            entity
-            for value in row_values
-            for entity in value.entities
-        )
+        entity
+        for value in row_values
+        for entity in value.entities
     )
     blocked.update(_occupied_tiles(power_entities))
     for row_index in range(len(row_values) - 1):
@@ -633,16 +629,10 @@ def _assemble_machine_grid_ir(
     ports: list[BlueprintPort] = []
     for index, row in enumerate(row_values):
         for port in row.ports:
-            if port.material_kind == "power":
-                ports.append(port)
-            elif port.direction == "input" and index == 0:
-                ports.append(port)
-            elif port.direction == "output" and (
+            if port.material_kind == "power" or port.direction == "input" and index == 0 or port.direction == "output" and (
                 not connect_output_rows
                 or index == len(row_values) - 1
-            ):
-                ports.append(port)
-            elif port.direction == "bidirectional" and index in {
+            ) or port.direction == "bidirectional" and index in {
                 0,
                 len(row_values) - 1,
             }:
@@ -903,7 +893,7 @@ def emit_port_connection(
     )
     if any(
         abs(left - right) > 1e-6
-        for left, right in zip(source_phase, target_phase)
+        for left, right in zip(source_phase, target_phase, strict=False)
     ):
         raise GeometryTemplateError(
             f"route {route_id} connects incompatible tile phases"
@@ -1349,7 +1339,7 @@ def _bridge_row_power(
         entity for row in rows for entity in row.entities
     )
     for pair_index, (source, target) in enumerate(
-        zip(anchors, anchors[1:])
+        zip(anchors, anchors[1:], strict=False)
     ):
         prototype = catalog.entities.get(source.name)
         wire_distance = float(
@@ -1490,13 +1480,7 @@ def _edge_inserter_positions(
     machine: BlueprintEntity,
     source: BlueprintEntity,
 ) -> tuple[Position, ...]:
-    if source.position.y < machine.position.y:
-        values = (
-            Position(machine.position.x - 1, source.position.y),
-            Position(machine.position.x, source.position.y),
-            Position(machine.position.x + 1, source.position.y),
-        )
-    elif source.position.y > machine.position.y:
+    if source.position.y < machine.position.y or source.position.y > machine.position.y:
         values = (
             Position(machine.position.x - 1, source.position.y),
             Position(machine.position.x, source.position.y),

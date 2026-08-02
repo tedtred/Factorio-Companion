@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 # ruff: noqa: E402
-
 import argparse
 import hashlib
 import json
@@ -16,15 +15,14 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from factorio_companion.blueprint_ir import (
-    DraftsmanBlueprintAdapter,
     BlueprintEntity,
     BlueprintIR,
     BlueprintPort,
+    DraftsmanBlueprintAdapter,
     NativeBlueprintCodec,
 )
 from factorio_companion.copilot_models import GeometryTemplateSpec
 from factorio_companion.models import Position
-
 
 DEFAULT_OUTPUT = (
     ROOT

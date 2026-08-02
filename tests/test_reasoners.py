@@ -2,7 +2,11 @@ import json
 import unittest
 
 from factorio_companion.models import BridgeEvent, WorldSnapshot
-from factorio_companion.reasoners import ResilientReasoner, RuleBasedReasoner, _extract_output_json
+from factorio_companion.reasoners import (
+    ResilientReasoner,
+    RuleBasedReasoner,
+    _extract_output_json,
+)
 
 
 class ReasonerTests(unittest.TestCase):

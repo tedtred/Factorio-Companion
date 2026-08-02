@@ -3,10 +3,10 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
-from factorio_companion.domain.mission import MissionStage, MissionState
-from factorio_companion.domain.technology import CapabilitySnapshot
 from factorio_companion.contracts.models.topology import PlanSketch
 from factorio_companion.domain.gameplay import FluidEndpoint, InputEndpoint
+from factorio_companion.domain.mission import MissionStage, MissionState
+from factorio_companion.domain.technology import CapabilitySnapshot
 from factorio_companion.models import Position, WorldSnapshot
 from factorio_companion.planning.catalog import PrototypeCatalog
 

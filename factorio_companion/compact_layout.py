@@ -5,10 +5,9 @@ import json
 import math
 import os
 import time
+from collections.abc import Iterable
 from concurrent.futures import ProcessPoolExecutor, TimeoutError
 from dataclasses import dataclass
-from typing import Iterable
-
 
 MAX_LAYOUT_CANDIDATES = 256
 DEFAULT_LAYOUT_DEADLINE_SECONDS = 10.0
@@ -419,7 +418,7 @@ def _generate_candidates(
             ]
             rotation_by_id = {
                 block.id: int(rotation) % 4
-                for block, rotation in zip(blocks, rotations)
+                for block, rotation in zip(blocks, rotations, strict=False)
             }
             placements = _corner_pack(
                 order,
@@ -1079,5 +1078,5 @@ def _invalid_candidate(
 
 def _stable_seed_key(seed: int, value: str) -> str:
     return hashlib.sha256(
-        f"{int(seed)}:{value}".encode("utf-8")
+        f"{int(seed)}:{value}".encode()
     ).hexdigest()

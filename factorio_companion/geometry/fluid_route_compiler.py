@@ -10,7 +10,7 @@ from .fluid_route_compaction import (
     compact_fluid_pipe_actions,
     validate_fluid_route_connectivity,
 )
-from .fluid_routing import FluidRouteRequest
+from .fluid_route_types import FluidRouteRequest
 from .routing import (
     belt_direction_offset,
     bounded_path,

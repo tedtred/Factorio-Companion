@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from factorio_companion.adapters.mission_coordinator import MissionCoordinator
 from factorio_companion.bridge import BridgeError, FactorioBridge
 from factorio_companion.copilot_models import (
     MissionStage,
@@ -19,7 +20,13 @@ from factorio_companion.copilot_models import (
     MissionState,
     MissionStatus,
 )
-from factorio_companion.adapters.mission_coordinator import MissionCoordinator
+from factorio_companion.domain.execution import ExecutionPhase, ExecutionState
+from factorio_companion.headless import (
+    INITIAL_DEPOT,
+    HeadlessScenario,
+    depot_inventory,
+    drive,
+)
 from factorio_companion.models import (
     BridgeEvent,
     PlayerSnapshot,
@@ -27,14 +34,6 @@ from factorio_companion.models import (
 )
 from factorio_companion.reasoners import RuleBasedReasoner
 from factorio_companion.state_store import CompanionStateStore
-from factorio_companion.domain.execution import ExecutionPhase, ExecutionState
-from factorio_companion.headless import (
-    HeadlessScenario,
-    INITIAL_DEPOT,
-    depot_inventory,
-    drive,
-)
-
 
 PROMPT = (
     "we have large deposits of copper and iron up north can you setup "

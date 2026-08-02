@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
 
 from factorio_companion.domain.planning import PlanAction
 from factorio_companion.models import Position
 from factorio_companion.planning.catalog import EntitySpec, MachineSpec
 
+from .fluid_route_types import FluidRouteRequest
 from .routing import belt_direction_offset
 
 
@@ -65,19 +65,6 @@ def fluid_connection_points(
                 )
             )
     return tuple(result)
-
-
-@dataclass(frozen=True)
-class FluidRouteRequest:
-    id: str
-    fluid: str
-    source: Position
-    target: Position
-    source_dependency: str = ""
-    target_dependency: str = ""
-    block_id: str = ""
-    source_clearance: tuple[Position, ...] = ()
-    target_clearance: tuple[Position, ...] = ()
 
 
 def compile_fluid_pipe_routes(

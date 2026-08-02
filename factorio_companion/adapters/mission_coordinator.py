@@ -5,6 +5,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
+from factorio_companion.contracts.models.topology import (
+    PlanSketch,
+)
 from factorio_companion.domain.enums import (
     FactoryArchitecture,
     MissionStatus,
@@ -25,9 +28,6 @@ from factorio_companion.domain.technology import (
     CapabilitySnapshot,
     ResearchPlan,
     TechnologySpec,
-)
-from factorio_companion.contracts.models.topology import (
-    PlanSketch,
 )
 
 from ..contracts.errors import (

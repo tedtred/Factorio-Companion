@@ -4,8 +4,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any
 
-from factorio_companion.domain.planning import InputAllocation
 from factorio_companion.domain.gameplay import InputEndpoint
+from factorio_companion.domain.planning import InputAllocation
 from factorio_companion.geometry.routing import (
     belt_direction_offset,
     position_distance,

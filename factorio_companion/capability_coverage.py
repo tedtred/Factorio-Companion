@@ -1,16 +1,16 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any
 
-from factorio_companion.domain.technology import (
-    TechnologySpec,
-)
 from factorio_companion.contracts.models.topology import (
     CapabilityCoverage,
 )
-
+from factorio_companion.domain.technology import (
+    TechnologySpec,
+)
 
 GENERIC_PRODUCTION_CAPABILITY = "generic-production-v1"
 

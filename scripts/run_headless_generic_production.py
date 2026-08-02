@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,23 +11,22 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from factorio_companion.bridge import BridgeError, FactorioBridge
-from factorio_companion.contracts import execution_id_for_plan
 from factorio_companion.capability_coverage import (
     classify_capability_coverage,
 )
+from factorio_companion.contracts import execution_id_for_plan
 from factorio_companion.copilot_models import GoalSpec
 from factorio_companion.generic_production import GenericProductionCompiler
-from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
-from factorio_companion.procedural_planner import (
-    ProceduralPlanner,
-    PrototypeCatalog,
-)
 from factorio_companion.headless import (
     HeadlessScenario,
     assert_acceptance,
     drive,
 )
-
+from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
+from factorio_companion.procedural_planner import (
+    ProceduralPlanner,
+    PrototypeCatalog,
+)
 
 RESEARCH = (
     "steam-power",

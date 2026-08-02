@@ -19,14 +19,14 @@ from factorio_companion.capabilities.site_support import (
     site_water_tiles,
 )
 from factorio_companion.contracts.errors import MissionStrategyRequired
+from factorio_companion.contracts.models.topology import PlanSketch
+from factorio_companion.domain.gameplay import FluidEndpoint
 from factorio_companion.domain.mission import MissionStage, MissionState
 from factorio_companion.domain.planning import (
     FluidAllocation,
     PlanAction,
 )
 from factorio_companion.domain.technology import CapabilitySnapshot
-from factorio_companion.contracts.models.topology import PlanSketch
-from factorio_companion.domain.gameplay import FluidEndpoint
 from factorio_companion.models import Position, WorldSnapshot
 from factorio_companion.planning.catalog import PrototypeCatalog
 from factorio_companion.planning.fluid_allocations import allocate_fluid_endpoints

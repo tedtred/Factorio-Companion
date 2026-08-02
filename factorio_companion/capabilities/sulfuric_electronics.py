@@ -22,13 +22,13 @@ from factorio_companion.capabilities.sulfuric_electronics_phases import (
     sulfuric_output_rates,
 )
 from factorio_companion.contracts.errors import MissionStrategyRequired
-from factorio_companion.domain.mission import MissionStage, MissionState
-from factorio_companion.domain.planning import PlanRevision
-from factorio_companion.domain.technology import CapabilitySnapshot
 from factorio_companion.contracts.models.topology import (
     PlanSketch,
     StrategyCandidate,
 )
+from factorio_companion.domain.mission import MissionStage, MissionState
+from factorio_companion.domain.planning import PlanRevision
+from factorio_companion.domain.technology import CapabilitySnapshot
 from factorio_companion.models import Position, WorldSnapshot
 from factorio_companion.planning.catalog import PrototypeCatalog
 from factorio_companion.planning.kernel import ProceduralPlanner

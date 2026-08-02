@@ -10,6 +10,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from factorio_companion.bridge import FactorioBridge
+from factorio_companion.capabilities.water_assembly import (
+    WaterFedAssemblyCapabilityPlanner,
+)
 from factorio_companion.contracts import execution_id_for_plan
 from factorio_companion.copilot_models import (
     MissionEnvelope,
@@ -17,13 +20,11 @@ from factorio_companion.copilot_models import (
     MissionStage,
     MissionState,
 )
-from factorio_companion.capabilities.water_assembly import WaterFedAssemblyCapabilityPlanner
+from factorio_companion.headless import HeadlessScenario, assert_acceptance, drive
 from factorio_companion.mission_strategy import RuleBasedMissionStrategist
 from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
 from factorio_companion.procedural_planner import PrototypeCatalog
-from factorio_companion.headless import HeadlessScenario, assert_acceptance, drive
 from scripts.run_headless_fluid import mutate
-
 
 RESEARCH = (
     "steam-power",

@@ -1,15 +1,14 @@
 import struct
-import socket
 import unittest
 from unittest.mock import patch
 
 from factorio_companion.rcon import (
-    RconClient,
-    RconPacket,
     SERVERDATA_AUTH,
     SERVERDATA_AUTH_RESPONSE,
     SERVERDATA_EXECCOMMAND,
     SERVERDATA_RESPONSE_VALUE,
+    RconClient,
+    RconPacket,
     decode_packet,
     encode_packet,
 )
@@ -45,7 +44,7 @@ class ConnectionSocket(FakeSocket):
 
     def recv(self, byte_count):
         if not self.data:
-            raise socket.timeout()
+            raise TimeoutError()
         return super().recv(byte_count)
 
 

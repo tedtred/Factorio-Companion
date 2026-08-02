@@ -13,8 +13,8 @@ from factorio_companion.capabilities.site_support import (
     site_water_tiles,
 )
 from factorio_companion.contracts.errors import MissionStrategyRequired
-from factorio_companion.domain.planning import PlanAction
 from factorio_companion.domain.gameplay import FluidEndpoint
+from factorio_companion.domain.planning import PlanAction
 from factorio_companion.geometry.fluid_routing import (
     FluidRouteRequest,
     compile_fluid_pipe_routes,

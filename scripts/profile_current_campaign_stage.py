@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import os
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -10,13 +10,16 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from factorio_companion.bridge import FactorioBridge
-from factorio_companion import procedural_planner
-from factorio_companion.capabilities.solid_assembly import SolidAssemblyCapabilityPlanner
 from factorio_companion.adapters.mission_coordinator import (
     MissionCoordinator,
 )
-from factorio_companion.procedural_planner import PrototypeCatalog
+from factorio_companion.adapters.mission_services import PreparePlanningSnapshot
+from factorio_companion.bridge import FactorioBridge
+from factorio_companion.capabilities.solid_assembly import (
+    SolidAssemblyCapabilityPlanner,
+)
+from factorio_companion.planning import solid_flow_router, solid_planning
+from factorio_companion.planning.catalog import PrototypeCatalog
 from factorio_companion.rcon import RconClient
 from factorio_companion.state_store import CompanionStateStore
 
@@ -56,7 +59,7 @@ def main() -> None:
         catalog = PrototypeCatalog.from_dict(
             bridge.prototype_catalog(mission.spec.force)
         )
-        snapshot = engine._planning_snapshot(
+        snapshot = PreparePlanningSnapshot(bridge, engine.planner).execute(
             mission,
             sketch=sketch,
             catalog=catalog,
@@ -69,24 +72,22 @@ def main() -> None:
             engine.planner,
         )
         if os.getenv("FC_PROFILE_FAIL_ROUTES"):
-            procedural_planner._bounded_path = lambda *_args, **_kwargs: []
-            procedural_planner._bounded_path_via = lambda *_args, **_kwargs: []
-            procedural_planner._bounded_path_with_underground = (
+            solid_flow_router.bounded_path = lambda *_args, **_kwargs: []
+            solid_flow_router.bounded_path_via = lambda *_args, **_kwargs: []
+            solid_flow_router.bounded_path_with_underground = (
                 lambda *_args, **_kwargs: None
             )
         if os.getenv("FC_PROFILE_FIRST_LAYOUT"):
-            candidate_anchors = procedural_planner._solid_candidate_anchors
+            candidate_anchors = solid_planning.solid_candidate_anchors
 
             def first_candidate(*args, **kwargs):
                 return candidate_anchors(*args, **kwargs)[:1]
 
-            procedural_planner._solid_candidate_anchors = first_candidate
+            solid_planning.solid_candidate_anchors = first_candidate
         if os.getenv("FC_PROFILE_ROUTE_TRACE"):
             route_trace: list[dict[str, object]] = []
-            bounded_via = procedural_planner._bounded_path_via
-            bounded_underground = (
-                procedural_planner._bounded_path_with_underground
-            )
+            bounded_via = solid_flow_router.bounded_path_via
+            bounded_underground = solid_flow_router.bounded_path_with_underground
 
             def traced_via(start, goal, blocked, max_length, variant, **kwargs):
                 started_route = time.perf_counter()
@@ -152,10 +153,8 @@ def main() -> None:
                 )
                 return result
 
-            procedural_planner._bounded_path_via = traced_via
-            procedural_planner._bounded_path_with_underground = (
-                traced_underground
-            )
+            solid_flow_router.bounded_path_via = traced_via
+            solid_flow_router.bounded_path_with_underground = traced_underground
         started = time.perf_counter()
         try:
             plan = planner.compile(sketch, capabilities)

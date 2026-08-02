@@ -1,4 +1,5 @@
 import ast
+import importlib.util
 import json
 import re
 import tomllib
@@ -22,9 +23,88 @@ NEW_LAYERS = (
     PACKAGE / "planning",
 )
 
+COMPATIBILITY_FACADES = frozenset(
+    {
+        PACKAGE / "compact_production.py",
+        PACKAGE / "copilot_models.py",
+        PACKAGE / "procedural_planner.py",
+        PACKAGE / "contracts" / "models" / "__init__.py",
+        PACKAGE / "contracts" / "models" / "enums.py",
+        PACKAGE / "contracts" / "models" / "factory.py",
+        PACKAGE / "contracts" / "models" / "mission.py",
+        PACKAGE / "contracts" / "models" / "planning.py",
+        PACKAGE / "contracts" / "models" / "technology.py",
+        PACKAGE / "contracts" / "models" / "world.py",
+    }
+)
+
 
 def python_files(directory):
     return tuple(sorted(directory.rglob("*.py")))
+
+
+def module_name(path):
+    relative = path.relative_to(ROOT).with_suffix("")
+    parts = list(relative.parts)
+    if parts[-1] == "__init__":
+        parts.pop()
+    return ".".join(parts)
+
+
+def internal_import_graph():
+    modules = {module_name(path): path for path in python_files(PACKAGE)}
+    graph = {name: set() for name in modules}
+    for name, path in modules.items():
+        package = name if path.name == "__init__.py" else name.rpartition(".")[0]
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            imported = []
+            if isinstance(node, ast.Import):
+                imported.extend(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                if node.level:
+                    relative = "." * node.level + (node.module or "")
+                    try:
+                        imported.append(importlib.util.resolve_name(relative, package))
+                    except (ImportError, ValueError):
+                        continue
+                elif node.module:
+                    imported.append(node.module)
+            for target in imported:
+                if target in modules and target != name:
+                    graph[name].add(target)
+    return graph
+
+
+def dependency_cycles(graph):
+    visiting = set()
+    visited = set()
+    stack = []
+    cycles = set()
+
+    def visit(node):
+        if node in visited:
+            return
+        if node in visiting:
+            start = stack.index(node)
+            cycle = stack[start:] + [node]
+            rotations = [
+                tuple(cycle[index:-1] + cycle[:index] + [cycle[index]])
+                for index in range(len(cycle) - 1)
+            ]
+            cycles.add(min(rotations))
+            return
+        visiting.add(node)
+        stack.append(node)
+        for target in sorted(graph[node]):
+            visit(target)
+        stack.pop()
+        visiting.remove(node)
+        visited.add(node)
+
+    for node in sorted(graph):
+        visit(node)
+    return tuple(sorted(cycles))
 
 
 class ArchitectureContractTests(unittest.TestCase):
@@ -88,32 +168,131 @@ class ArchitectureContractTests(unittest.TestCase):
                         )
         self.assertEqual(failures, [])
 
-    def test_procedural_planner_is_only_a_compatibility_facade(self):
-        facade = PACKAGE / "procedural_planner.py"
-        self.assertLessEqual(
-            len(facade.read_text(encoding="utf-8").splitlines()),
-            150,
-        )
+    def test_compatibility_facades_are_thin_and_not_used_by_production(self):
         failures = []
+        facade_modules = {module_name(path) for path in COMPATIBILITY_FACADES}
+        for facade in sorted(COMPATIBILITY_FACADES):
+            source = facade.read_text(encoding="utf-8")
+            if len(source.splitlines()) > 150:
+                failures.append(f"oversized facade: {facade.relative_to(ROOT)}")
+            tree = ast.parse(source, filename=str(facade))
+            for node in tree.body:
+                is_docstring = (
+                    isinstance(node, ast.Expr)
+                    and isinstance(node.value, ast.Constant)
+                    and isinstance(node.value.value, str)
+                )
+                is_export = (
+                    isinstance(node, ast.Assign)
+                    and all(
+                        isinstance(target, ast.Name) and target.id == "__all__"
+                        for target in node.targets
+                    )
+                )
+                if not (
+                    is_docstring
+                    or is_export
+                    or isinstance(node, ast.Import | ast.ImportFrom)
+                ):
+                    failures.append(
+                        f"facade owns behavior: {facade.relative_to(ROOT)}:"
+                        f"{node.lineno}:{type(node).__name__}"
+                    )
         for path in python_files(PACKAGE):
-            if path == facade:
+            if path in COMPATIBILITY_FACADES:
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom) and node.module in {
-                    "procedural_planner",
-                    "factorio_companion.procedural_planner",
-                }:
-                    failures.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+                imported = []
+                if isinstance(node, ast.Import):
+                    imported.extend(alias.name for alias in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    imported.append(node.module)
+                for name in imported:
+                    if name in facade_modules:
+                        failures.append(
+                            f"production imports facade: {path.relative_to(ROOT)}:"
+                            f"{node.lineno}:{name}"
+                        )
         self.assertEqual(failures, [])
 
-    def test_domain_models_do_not_use_untyped_wire_dictionaries(self):
+    def test_domain_model_fields_are_immutable_and_do_not_use_any(self):
         failures = []
         for path in python_files(PACKAGE / "domain"):
-            source = path.read_text(encoding="utf-8")
-            if "dict[str, Any]" in source or "Dict[str, Any]" in source:
-                failures.append(str(path.relative_to(ROOT)))
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in tree.body:
+                if not isinstance(node, ast.ClassDef):
+                    continue
+                is_dataclass = any(
+                    (
+                        isinstance(decorator, ast.Name)
+                        and decorator.id == "dataclass"
+                    )
+                    or (
+                        isinstance(decorator, ast.Call)
+                        and isinstance(decorator.func, ast.Name)
+                        and decorator.func.id == "dataclass"
+                    )
+                    for decorator in node.decorator_list
+                )
+                if not is_dataclass:
+                    continue
+                for field in node.body:
+                    if not isinstance(field, ast.AnnAssign):
+                        continue
+                    annotation = ast.unparse(field.annotation)
+                    names = {
+                        child.id
+                        for child in ast.walk(field.annotation)
+                        if isinstance(child, ast.Name)
+                    }
+                    forbidden = names & {
+                        "Any",
+                        "Dict",
+                        "List",
+                        "Mapping",
+                        "MutableMapping",
+                        "Set",
+                        "dict",
+                        "list",
+                        "set",
+                    }
+                    if forbidden:
+                        failures.append(
+                            f"{path.relative_to(ROOT)}:{field.lineno}:"
+                            f"{node.name}.{ast.unparse(field.target)}:{annotation}"
+                        )
         self.assertEqual(failures, [])
+
+    def test_production_import_graph_has_no_cycles(self):
+        cycles = dependency_cycles(internal_import_graph())
+        rendered = [" -> ".join(cycle) for cycle in cycles]
+        self.assertEqual(rendered, [])
+
+    def test_state_store_is_a_thin_repository_facade(self):
+        facade = PACKAGE / "state_store.py"
+        source = facade.read_text(encoding="utf-8")
+        self.assertLessEqual(len(source.splitlines()), 150)
+        self.assertNotIn("INSERT INTO", source)
+        self.assertNotIn("SELECT ", source)
+        self.assertNotIn("UPDATE ", source)
+        expected = {
+            "AlertRepository",
+            "CatalogRepository",
+            "ConversationRepository",
+            "EventJournalRepository",
+            "ObservationRepository",
+            "PlanningArtifactRepository",
+            "TraceRepository",
+            "WorldCacheRepository",
+        }
+        tree = ast.parse(source, filename=str(facade))
+        constructed = {
+            node.func.id
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        }
+        self.assertTrue(expected.issubset(constructed))
 
     def test_gameplay_capabilities_use_composition_not_inheritance(self):
         failures = []
@@ -228,21 +407,17 @@ class ArchitectureContractTests(unittest.TestCase):
         self.assertTrue(removed.isdisjoint(registered))
         self.assertEqual(registered, set(manifest["operations"]))
 
-    def test_module_and_function_size_debt_is_explicit(self):
-        exemptions = json.loads(
-            (PACKAGE / "data" / "contracts" / "architecture-exemptions.json").read_text(
-                encoding="utf-8"
-            )
+    def test_python_module_and_function_limits_are_unconditional(self):
+        self.assertFalse(
+            (PACKAGE / "data" / "contracts" / "architecture-exemptions.json").exists()
         )
-        large_modules = exemptions["large_modules"]
-        large_functions = exemptions["large_functions"]
         failures = []
         for path in python_files(PACKAGE):
             relative = path.relative_to(ROOT).as_posix()
             source = path.read_text(encoding="utf-8")
             lines = source.splitlines()
-            if len(lines) > 2_000 and relative not in large_modules:
-                failures.append(f"large module without exemption: {relative}")
+            if len(lines) > 2_000:
+                failures.append(f"large module: {relative} ({len(lines)} lines)")
             tree = ast.parse(source, filename=str(path))
             for node in ast.walk(tree):
                 if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
@@ -251,19 +426,13 @@ class ArchitectureContractTests(unittest.TestCase):
                     continue
                 if node.end_lineno - node.lineno + 1 <= 250:
                     continue
-                if relative not in large_functions:
-                    failures.append(
-                        f"large function without exemption: {relative}:{node.name}"
-                    )
+                failures.append(
+                    f"large function: {relative}:{node.name} "
+                    f"({node.end_lineno - node.lineno + 1} lines)"
+                )
         self.assertEqual(failures, [])
 
     def test_lua_composition_root_and_module_sizes(self):
-        exemptions = json.loads(
-            (PACKAGE / "data" / "contracts" / "architecture-exemptions.json").read_text(
-                encoding="utf-8"
-            )
-        )
-        large_modules = exemptions["large_lua_modules"]
         control = (PRODUCTION_MOD / "control.lua").read_text(encoding="utf-8")
         self.assertLessEqual(len(control.splitlines()), 300)
         top_level_locals = sum(
@@ -275,9 +444,9 @@ class ArchitectureContractTests(unittest.TestCase):
         for path in sorted(PRODUCTION_MOD.rglob("*.lua")):
             relative = path.relative_to(ROOT).as_posix()
             line_count = len(path.read_text(encoding="utf-8").splitlines())
-            if line_count > 2_000 and relative not in large_modules:
+            if line_count > 2_000:
                 failures.append(
-                    f"large Lua module without exemption: {relative} ({line_count})"
+                    f"large Lua module: {relative} ({line_count})"
                 )
         self.assertEqual(failures, [])
 

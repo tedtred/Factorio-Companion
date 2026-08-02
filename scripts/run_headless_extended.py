@@ -3,19 +3,17 @@ from __future__ import annotations
 import argparse
 import json
 import time
-from pathlib import Path
 
+from factorio_companion.bridge import FactorioBridge
+from factorio_companion.contracts import execution_id_for_plan
+from factorio_companion.domain.execution import ExecutionPhase, PackageStatus
 from factorio_companion.headless import (
     ROOT,
     HeadlessScenario,
     depot_inventory,
     make_science_plan,
 )
-from factorio_companion.bridge import FactorioBridge
-from factorio_companion.contracts import execution_id_for_plan
-from factorio_companion.domain.execution import ExecutionPhase, PackageStatus
 from factorio_companion.headless.execution import load_execution
-
 
 TEST_INTERFACE = "factorio_companion_test_helper"
 

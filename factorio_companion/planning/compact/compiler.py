@@ -11,17 +11,17 @@ from factorio_companion.compact_layout import (
     PackedCandidate,
     PackFlow,
 )
-from factorio_companion.domain.planning import (
-    FluidAllocation,
-    InputAllocation,
-    PlanRevision,
-    VerificationTarget,
-)
 from factorio_companion.domain.gameplay import (
     FluidEndpoint,
     GoalSpec,
     InputEndpoint,
     RiskAssessment,
+)
+from factorio_companion.domain.planning import (
+    FluidAllocation,
+    InputAllocation,
+    PlanRevision,
+    VerificationTarget,
 )
 from factorio_companion.geometry.routing import site_blocker_tiles
 from factorio_companion.geometry_emitters import (

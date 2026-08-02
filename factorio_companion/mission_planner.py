@@ -1,26 +1,27 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, Iterable, Protocol
+from typing import Any, Protocol
 
+from factorio_companion.contracts.models.topology import (
+    PlanSketch,
+    StrategyCandidate,
+)
 from factorio_companion.domain.enums import (
     RiskLevel,
-)
-from factorio_companion.domain.technology import (
-    CapabilitySnapshot,
-    ResearchPlan,
-    TechnologySpec,
 )
 from factorio_companion.domain.mission import (
     MissionEnvelope,
     MissionState,
 )
-from factorio_companion.contracts.models.topology import (
-    PlanSketch,
-    StrategyCandidate,
-)
 from factorio_companion.domain.planning import (
     PlanRevision,
+)
+from factorio_companion.domain.technology import (
+    CapabilitySnapshot,
+    ResearchPlan,
+    TechnologySpec,
 )
 
 
@@ -594,9 +595,11 @@ def validate_compiled_plan(
             )
         if action.type in {"deconstruct", "mine"} and not envelope.allow_deconstruction:
             raise MissionPlanningError("compiled plan contains unapproved deconstruction")
-        if action.risk in {RiskLevel.HIGH, RiskLevel.CRITICAL}:
-            if RISK_ORDER[action.risk] > RISK_ORDER[envelope.max_risk]:
-                raise MissionPlanningError("compiled action exceeds mission risk")
+        if (
+            action.risk in {RiskLevel.HIGH, RiskLevel.CRITICAL}
+            and RISK_ORDER[action.risk] > RISK_ORDER[envelope.max_risk]
+        ):
+            raise MissionPlanningError("compiled action exceeds mission risk")
 
 
 def _reject_direct_controls(value: Any, path: str = "sketch") -> None:
@@ -608,7 +611,7 @@ def _reject_direct_controls(value: Any, path: str = "sketch") -> None:
                     f"typed sketches cannot contain direct control field {path}.{key}"
                 )
             _reject_direct_controls(nested, f"{path}.{key}")
-    elif isinstance(value, (list, tuple)):
+    elif isinstance(value, list | tuple):
         for index, nested in enumerate(value):
             _reject_direct_controls(nested, f"{path}[{index}]")
 

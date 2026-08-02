@@ -318,7 +318,7 @@ def reject_geometry_payload(value: Any, path: str = "") -> None:
                 nested,
                 f"{path}.{key}" if path else str(key),
             )
-    elif isinstance(value, (list, tuple)):
+    elif isinstance(value, list | tuple):
         for index, nested in enumerate(value):
             reject_geometry_payload(nested, f"{path}[{index}]")
 

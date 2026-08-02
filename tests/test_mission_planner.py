@@ -16,7 +16,6 @@ from factorio_companion.mission_planner import (
     SketchValidationError,
     TechnologyGraph,
     check_envelope,
-    derive_capability_snapshot,
     should_replan,
     validate_plan_sketch,
 )

@@ -1,7 +1,12 @@
 import json
 import unittest
 
-from factorio_companion.models import BridgeEvent, PlayerSnapshot, Position, WorldSnapshot
+from factorio_companion.models import (
+    BridgeEvent,
+    PlayerSnapshot,
+    Position,
+    WorldSnapshot,
+)
 from factorio_companion.reasoners import OpenAIReasoner
 
 

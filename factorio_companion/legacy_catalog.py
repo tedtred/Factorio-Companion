@@ -3,13 +3,11 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
-from factorio_companion.domain.technology import (
-    TechnologySpec,
-)
 from factorio_companion.domain.factory import (
     CatalogEntry,
     CatalogLedger,
@@ -17,7 +15,9 @@ from factorio_companion.domain.factory import (
     CatalogTarget,
     LegacyPrototypeMap,
 )
-
+from factorio_companion.domain.technology import (
+    TechnologySpec,
+)
 
 DEFAULT_PROFILE_PATH = (
     Path(__file__).with_name("data") / "base-1.0.0-catalog.json"
@@ -155,7 +155,7 @@ class LegacyCatalog:
     def load(
         cls,
         path: str | Path = DEFAULT_PROFILE_PATH,
-    ) -> "LegacyCatalog":
+    ) -> LegacyCatalog:
         source = Path(path)
         try:
             payload = json.loads(source.read_text(encoding="utf-8"))
@@ -173,7 +173,7 @@ class LegacyCatalog:
         self,
         catalog: dict[str, Any],
         technologies: Iterable[TechnologySpec | dict[str, Any]] = (),
-    ) -> "LegacyCatalog":
+    ) -> LegacyCatalog:
         items = {
             str(value.get("name", "")): dict(value)
             for value in catalog.get("items", [])

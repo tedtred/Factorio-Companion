@@ -20,10 +20,13 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from factorio_companion.adapters.mission_coordinator import (
+    MissionCoordinator,
+)
 from factorio_companion.bridge import FactorioBridge
+from factorio_companion.capabilities.mining import MiningCapabilityPlanner
+from factorio_companion.capabilities.smelting import SmeltingCapabilityPlanner
 from factorio_companion.contracts import execution_id_for_plan
-from factorio_companion.domain.execution import ExecutionPhase, PackageStatus
-from factorio_companion.headless.execution import load_execution
 from factorio_companion.copilot_models import (
     MissionStage,
     MissionState,
@@ -31,14 +34,15 @@ from factorio_companion.copilot_models import (
     PlanRevision,
     PlanSketch,
 )
+from factorio_companion.domain.execution import ExecutionPhase, PackageStatus
 from factorio_companion.fresh_bootstrap import (
     BOOTSTRAP_RADIUS,
     BootstrapSite,
     bootstrap_mission,
     bootstrap_worker_supply_targets,
     compile_power_direction_repair,
-    compile_power_fuel_delivery,
     compile_power_fuel_buffer,
+    compile_power_fuel_delivery,
     compile_power_layout,
     inventory_preparation_plan,
     power_plan_has_fuel_buffer,
@@ -58,27 +62,22 @@ from factorio_companion.fresh_foreman import (
 from factorio_companion.geometry_templates import (
     GeometryTemplateRegistry,
 )
-from factorio_companion.capabilities.mining import MiningCapabilityPlanner
-from factorio_companion.capabilities.smelting import SmeltingCapabilityPlanner
-from factorio_companion.adapters.mission_coordinator import (
-    MissionCoordinator,
+from factorio_companion.headless import (
+    FIXTURES,
+    FRESH_TEST_MARKER_MOD,
+    PRODUCTION_MOD,
+    TEST_HELPER_MOD,
+    HeadlessScenario,
 )
-from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
+from factorio_companion.headless.execution import load_execution
 from factorio_companion.mission_planner import TechnologyGraph
+from factorio_companion.models import PlayerSnapshot, Position, WorldSnapshot
 from factorio_companion.procedural_planner import (
     ProceduralPlanner,
     PrototypeCatalog,
 )
 from factorio_companion.state_store import CompanionStateStore
-from factorio_companion.headless import (
-    FIXTURES,
-    FRESH_TEST_MARKER_MOD,
-    HeadlessScenario,
-    PRODUCTION_MOD,
-    TEST_HELPER_MOD,
-)
 from scripts.run_headless_legacy_campaign import open_factorio_client
-
 
 GAME_PORT = 34197
 PHASES = ("survey", "starter", "power", "plates", "red-science")

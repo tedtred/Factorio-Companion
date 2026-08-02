@@ -377,17 +377,18 @@ class CopilotModelTests(unittest.TestCase):
 
     def test_legacy_revision_schemas_are_rejected(self):
         for revision_schema in range(1, 6):
-            with self.subTest(revision_schema=revision_schema):
-                with self.assertRaisesRegex(ValueError, "revision schema 6"):
-                    PlanRevision(
-                        "legacy",
-                        1,
-                        self.goal(),
-                        "Legacy",
-                        "Plan",
-                        (),
-                        revision_schema=revision_schema,
-                    )
+            with self.subTest(
+                revision_schema=revision_schema
+            ), self.assertRaisesRegex(ValueError, "revision schema 6"):
+                PlanRevision(
+                    "legacy",
+                    1,
+                    self.goal(),
+                    "Legacy",
+                    "Plan",
+                    (),
+                    revision_schema=revision_schema,
+                )
 
     def test_schema_six_hash_binds_mission_envelope_and_quote(self):
         plan = PlanRevision(

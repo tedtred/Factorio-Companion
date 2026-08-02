@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from factorio_companion.domain.planning import FluidAllocation
 from factorio_companion.domain.gameplay import FluidEndpoint
+from factorio_companion.domain.planning import FluidAllocation
 
 
 def allocate_fluid_endpoints(

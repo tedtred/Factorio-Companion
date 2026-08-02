@@ -4,7 +4,6 @@ import unittest
 from types import SimpleNamespace
 
 from factorio_companion.copilot_models import ResearchPlan
-
 from scripts.run_headless_rail_outpost import (
     RAIL_FIXTURE_STOCK,
     complete_research_stage,

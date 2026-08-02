@@ -6,8 +6,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from factorio_companion.domain.planning import PlanAction
 from factorio_companion.domain.gameplay import GoalSpec
+from factorio_companion.domain.planning import PlanAction
 from factorio_companion.geometry.routing import (
     belt_direction_offset,
     position_tile,

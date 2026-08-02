@@ -6,6 +6,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
+from factorio_companion.contracts.models.topology import (
+    TopologyBlock,
+    TopologyFlow,
+)
 from factorio_companion.domain.enums import (
     FactoryArchitecture,
     MissionStatus,
@@ -20,10 +24,6 @@ from factorio_companion.domain.mission import (
 from factorio_companion.domain.technology import (
     CapabilitySnapshot,
     TechnologySpec,
-)
-from factorio_companion.contracts.models.topology import (
-    TopologyBlock,
-    TopologyFlow,
 )
 
 from .capabilities.legacy_campaign_stages import build_legacy_campaign_stages

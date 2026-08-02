@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any
 
+from factorio_companion.contracts.models.topology import (
+    TopologyBlock,
+    TopologyFlow,
+)
 from factorio_companion.domain.enums import (
     FactoryArchitecture,
 )
@@ -14,12 +19,8 @@ from factorio_companion.domain.factory import (
     ModulePort,
     ModuleTemplate,
 )
-from factorio_companion.contracts.models.topology import (
-    TopologyBlock,
-    TopologyFlow,
-)
-from .models import Position
 
+from .models import Position
 
 CELL_SIZE = 32
 HYBRID_DISTRICT_SIZE = 64
@@ -194,7 +195,7 @@ class FactoryArchitecturePlanner:
             bounds,
         )[offset:]
         instances: list[ModuleInstance] = []
-        for index, (block, position) in enumerate(zip(normalized, slots)):
+        for index, (block, position) in enumerate(zip(normalized, slots, strict=False)):
             template = self._template_for(block.capability, selected)
             if not self._template_fits(template, position, bounds):
                 raise ArchitecturePlanningError(

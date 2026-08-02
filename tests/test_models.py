@@ -1,6 +1,11 @@
 import unittest
 
-from factorio_companion.models import BridgeEvent, PlayerSnapshot, Position, WorldSnapshot
+from factorio_companion.models import (
+    BridgeEvent,
+    PlayerSnapshot,
+    Position,
+    WorldSnapshot,
+)
 
 
 class ModelTests(unittest.TestCase):
