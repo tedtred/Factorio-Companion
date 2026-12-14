@@ -163,7 +163,7 @@ local function entity_record(entity, companion_index)
   local ok_minable, minable = pcall(function()
     return entity.minable
   end)
-  record.minable = ok_minable and minable == true
+  record["minable"] = ok_minable and minable == true
   local inventory = chest_inventory_of(entity)
   if inventory ~= nil then
     record.item_count = inventory.get_item_count()
@@ -520,7 +520,10 @@ local function crafter_rate_per_minute(machine, item)
       if product.type == "item" and product.name == item then
         local amount = product.amount or
           (((product.amount_min or 0) + (product.amount_max or 0)) / 2)
-        rate = amount * (product.probability or 1) *
+        -- 2.1 names this independent_probability; 2.0 used probability.
+        local probability = product.independent_probability or
+          product["probability"] or 1
+        rate = amount * probability *
           machine.crafting_speed / recipe.energy * 60
       end
     end
