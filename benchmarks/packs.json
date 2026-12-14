@@ -1,0 +1,23 @@
+{
+  "packs": [
+    {
+      "id": "base",
+      "title": "Base game",
+      "mods": [],
+      "bundled": true
+    },
+    {
+      "id": "space-age",
+      "title": "Space Age",
+      "mods": ["elevated-rails", "quality", "space-age"],
+      "bundled": true
+    },
+    {
+      "id": "aai",
+      "title": "AAI suite (Kyle's last played set)",
+      "mods": ["aai-industry", "flib"],
+      "bundled": false,
+      "notes": "Put the mod archives in benchmarks/mods/aai/. Every archive in that folder is enabled; aai-industry and flib are the minimum. Kyle's set: AAI Containers & Warehouses, Industry, Loaders (+ Reduced Cost), Programmable Structures, Programmable Vehicles (+ Crafting Group), Signal Transmission, Signals, the AAI Vehicles (Chaingunner, Flame Tank, Flame Tumbler, Hauler, Ironclad, Laser Tank, Miner, Warden), Zones, aai_motor_reskin, Factorio Library, Informatron, Merging Chests, Shield Projector."
+    }
+  ]
+}
