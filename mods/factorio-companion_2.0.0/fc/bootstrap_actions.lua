@@ -821,9 +821,9 @@ mission_api.inventory_for_transfer = function(
     if inventory_role == "fuel" then
       inventory = entity.get_fuel_inventory()
     elseif inventory_role == "furnace-source" then
-      inventory = entity.get_inventory(defines.inventory.furnace_source)
+      inventory = entity.get_inventory(defines.inventory.crafter_input)
     elseif inventory_role == "furnace-result" then
-      inventory = entity.get_inventory(defines.inventory.furnace_result)
+      inventory = entity.get_inventory(defines.inventory.crafter_output)
     elseif inventory_role == "lab-input" then
       inventory = entity.get_inventory(defines.inventory.lab_input)
     elseif inventory_role == "chest" then

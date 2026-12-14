@@ -1107,7 +1107,7 @@ mission_api.fluid_connection_for_entity = function(entity, fluidbox_index)
   local connection_position = nil
   local connection_direction = nil
   local ok_connections, connections = pcall(function()
-    return entity.fluidbox.get_pipe_connections(fluidbox_index)
+    return entity.get_fluid_box_pipe_connections(fluidbox_index)
   end)
   if ok_connections and type(connections) == "table" then
     for _, connection in pairs(connections) do
@@ -1145,10 +1145,11 @@ mission_api.store_fluid_endpoint = function(
     tonumber(rate) <= 0 then
     return false, "fluid endpoint fluid and rate are invalid"
   end
-  local ok_fluidbox, fluidbox = pcall(function()
-    return entity.fluidbox
+  local ok_fluids, fluids_count = pcall(function()
+    return entity.fluids_count
   end)
-  if not ok_fluidbox or fluidbox == nil or #fluidbox == 0 then
+  fluids_count = ok_fluids and tonumber(fluids_count) or 0
+  if fluids_count == 0 then
     return false, "fluid endpoint entity has no fluid connection"
   end
   local ok_contents, contents = pcall(function()
@@ -1164,8 +1165,8 @@ mission_api.store_fluid_endpoint = function(
 
   local fluidbox_index = 1
   local temperature = nil
-  for index = 1, #fluidbox do
-    local current = fluidbox[index]
+  for index = 1, fluids_count do
+    local current = entity.get_fluid(index)
     if current ~= nil and current.name == fluid then
       fluidbox_index = index
       temperature = tonumber(current.temperature)

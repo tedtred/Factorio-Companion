@@ -23,7 +23,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Run the proven 60 SPM Nauvis vertical slice."
     )
-    parser.add_argument("--image", default="factoriotools/factorio:2.0.77")
+    parser.add_argument("--image", default="factoriotools/factorio:2.1.25")
     parser.add_argument("--rcon-port", type=int, default=27017)
     parser.add_argument("--timeout", type=float, default=420)
     parser.add_argument("--keep-container", action="store_true")

@@ -1,8 +1,9 @@
 # Factorio Companion 2.0
 
-Factorio Companion is an approval-gated AI foreman for Factorio 2.0 dedicated
-servers. Base 2.0.77 is the current campaign acceptance runtime; Space Age is
-supported as an optional catalog but is not part of the legacy campaign gate.
+Factorio Companion is an approval-gated AI foreman for Factorio 2.1 dedicated
+servers. Factorio 2.1.25 is the pinned acceptance runtime; Factorio 2.0 is no
+longer supported. Space Age is supported as an optional catalog. "Companion
+2.0" below is the mod's own version, not the game's.
 
 It combines:
 
@@ -141,13 +142,14 @@ one uninterrupted mission. Shared-network rail attachment, curved or elevated
 routes, retrofits, and planet-specific layouts remain explicit strategy
 boundaries rather than silently falling back to invented actions.
 
-The Base 1.0 compatibility campaign adds a checked-in, hashed legacy catalog,
+The Base 1.0 compatibility campaign is parked and is no longer a release
+goal; its slices remain as regression tests. It adds a checked-in, hashed legacy catalog,
 finite research bill, separately approved military ledger, deterministic
 architecture quotes, typed 32x32 module templates, and rail service contracts.
 It tracks 190 craftable legacy items (151 civilian and 39 military) against
-their real Base 2.0 equivalents. See
+their real Base 2.x equivalents. See
 [docs/base-1.0-campaign.md](docs/base-1.0-campaign.md) for the exact implemented
-boundary and the remaining release gates.
+boundary and the gates that were open when it was parked.
 
 ## Development
 
