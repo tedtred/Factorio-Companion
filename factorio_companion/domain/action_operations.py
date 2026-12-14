@@ -1,4 +1,4 @@
-"""Translate immutable plan payloads into the sixteen typed operations."""
+"""Translate immutable plan payloads into the typed plan operations."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from .actions import (
     ActionKind,
     BuildEntity,
     ConfigureTrain,
+    DeconstructEntity,
     FuelTrain,
     GatherResource,
     HandCraft,
@@ -21,11 +22,14 @@ from .actions import (
     RegisterFluid,
     RegisterInput,
     RegisterSupply,
+    RepairEntity,
     SetDirection,
     SetRecipe,
     SetStationName,
+    StowMaterials,
     SurveySector,
     TransferInventory,
+    UpgradeEntity,
 )
 
 
@@ -183,6 +187,33 @@ def operation_from_payload(
             ),
             cargo_item=str(payload.get("cargo_item", "")),
         )
+    if kind == ActionKind.DECONSTRUCT_ENTITY:
+        return DeconstructEntity(
+            **common,
+            entity=str(payload.get("entity", "")),
+            position=position,
+            unit_number=_integer(payload.get("unit_number")),
+        )
+    if kind == ActionKind.UPGRADE_ENTITY:
+        return UpgradeEntity(
+            **common,
+            entity=str(payload.get("entity", "")),
+            position=position,
+            unit_number=_integer(payload.get("unit_number")),
+            target=str(payload.get("target", "")),
+            item=str(payload.get("item", "")),
+        )
+    if kind == ActionKind.REPAIR_ENTITY:
+        return RepairEntity(
+            **common,
+            entity=str(payload.get("entity", "")),
+            position=position,
+            unit_number=_integer(payload.get("unit_number")),
+            item=str(payload.get("item", "")),
+            count=_integer(payload.get("count")),
+        )
+    if kind == ActionKind.STOW_MATERIALS:
+        return StowMaterials(**common, position=position)
     return LaunchRocket(
         **common,
         silo_position=_point(payload.get("silo_position") or payload.get("position")),

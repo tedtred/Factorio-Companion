@@ -2,6 +2,7 @@
   "protocol_version": 2,
   "operations": {
     "ack": {"kind": "mutation", "permission": "read", "idempotent": true, "paginated": false},
+    "adopt_sources": {"kind": "mutation", "permission": "plan", "idempotent": true, "paginated": false},
     "approve_mission": {"kind": "mutation", "permission": "mission", "idempotent": true, "paginated": false},
     "architecture_quotes": {"kind": "query", "permission": "plan", "idempotent": true, "paginated": false},
     "begin_bootstrap": {"kind": "mutation", "permission": "mission", "idempotent": true, "paginated": false},
@@ -17,6 +18,9 @@
     "catalog_profile": {"kind": "query", "permission": "read", "idempotent": true, "paginated": false},
     "catalog_status": {"kind": "query", "permission": "read", "idempotent": true, "paginated": false},
     "diagnostics": {"kind": "query", "permission": "read", "idempotent": true, "paginated": false},
+    "discover_sources": {"kind": "query", "permission": "read", "idempotent": true, "paginated": false},
+    "factory_entities": {"kind": "query", "permission": "read", "idempotent": true, "paginated": true},
+    "factory_model": {"kind": "query", "permission": "read", "idempotent": true, "paginated": false},
     "fluid_inputs": {"kind": "query", "permission": "read", "idempotent": true, "paginated": true},
     "inputs": {"kind": "query", "permission": "read", "idempotent": true, "paginated": true},
     "layout_quote": {"kind": "query", "permission": "plan", "idempotent": true, "paginated": false},
@@ -59,6 +63,7 @@
   "action_types": {
     "build": ["entity", "item", "position", "direction"],
     "configure_train": ["train_id", "stations"],
+    "deconstruct_entity": ["entity", "position", "unit_number"],
     "fuel_train": ["train_id", "fuel"],
     "gather_resource": ["surface", "resource", "position", "amount"],
     "hand_craft": ["recipe", "count"],
@@ -68,10 +73,13 @@
     "register_fluid": ["endpoint_id", "fluid", "rate_per_minute", "entity_unit_number", "fluidbox_index"],
     "register_input": ["endpoint_id", "item", "rate_per_minute", "entity_unit_number"],
     "register_supply": ["depot_id", "entity_unit_number"],
+    "repair_entity": ["entity", "position", "unit_number", "item", "count"],
     "set_direction": ["entity", "position", "direction"],
     "set_recipe": ["entity", "position", "recipe"],
     "set_station_name": ["position", "station_name"],
+    "stow_materials": ["position"],
     "survey_sector": ["surface", "center", "radius"],
-    "transfer_inventory": ["source", "destination", "items"]
+    "transfer_inventory": ["source", "destination", "items"],
+    "upgrade_entity": ["entity", "position", "unit_number", "target", "item"]
   }
 }

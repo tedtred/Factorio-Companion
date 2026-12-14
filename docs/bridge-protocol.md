@@ -84,6 +84,28 @@ service failure. Destructive polling and protocol v1 are not present in 2.0.
 
 Paginated responses include `next_cursor`. Omit it or set it to null when complete.
 
+## Existing Factory Actions
+
+- `factory_model` returns a bounded summary around a point: entity and type
+  counts, items on belts, power networks, machine status, recipes, container
+  and tank contents, roboports, occupied chunks, damaged and upgradeable
+  counts, and the surface's supply depots.
+- `factory_entities` pages through existing entities by ascending unit number
+  (`cursor`, `next_cursor`) with `mode` `all`, `damaged`, or `upgradeable`. It
+  also returns each entity's upgrade chain and the repair tools, both read
+  from prototypes.
+- `discover_sources` lists unregistered chests and tanks dominated by one
+  material, with an estimated rate and its basis.
+- `adopt_sources` is a mutation that registers discovered sources as ordinary
+  input contracts. Entities are resolved by name and position because
+  `get_entity_by_unit_number` does not resolve chests in Factorio 2.1.
+
+Plans may carry four site-work action types: `deconstruct_entity`,
+`upgrade_entity`, `repair_entity`, and `stow_materials`. Each one names the
+entity, position, and unit number that the player approved; the worker refuses
+any other target, protected vehicle types, and the companion's own entities.
+A plan that removes entities is rejected when it carries a `mission_id`.
+
 ## Plan Lifecycle
 
 ```text
@@ -187,4 +209,4 @@ service and at least 80% of the approved delivery quote before completing.
 
 Protocol version `2`, mod version `2.0.0`, save schema `1`, and plan schema `6`
 must agree. A 1.x save is reported as requiring a fresh save and is never
-rewritten. The Python store applies the same fresh-major rule to SQLite.
+rewritten. A save that never had the companion may add it at any tick. The Python store applies the same fresh-major rule to SQLite.

@@ -5,7 +5,9 @@ repository.PROTOCOL_VERSION = 2
 repository.SCHEMA_VERSION = 1
 repository.PLAN_REVISION_SCHEMA = 6
 repository.FRESH_SAVE_ERROR =
-  "Factorio Companion 2.0 requires a fresh save and a new companion database."
+  "Factorio Companion 2.0 found Companion 1.x state in this save. It " ..
+  "requires a fresh save or a save without 1.x companion state, and a " ..
+  "new companion database."
 
 local root_key = "factorio_companion"
 local cached_root = nil
@@ -537,9 +539,9 @@ function repository.initialize()
     end
   elseif storage.fc ~= nil then
     return false, repository.FRESH_SAVE_ERROR
-  elseif game ~= nil and game.tick > 0 then
-    return false, repository.FRESH_SAVE_ERROR
   else
+    -- The companion may be added to a save that is already in progress. Only
+    -- leftover 1.x companion state keeps it inert.
     root = new_root(game and game.tick or 0)
     storage[root_key] = root
   end

@@ -233,7 +233,8 @@ mission_api.validate_subplan = function(plan, task)
   for _, action in ipairs(plan.actions or {}) do
     local action_type = tostring(action.type or "")
     local risk = tostring(action.risk or "low")
-    if (action_type == "deconstruct" or action_type == "mine") and
+    if (action_type == "deconstruct" or action_type == "mine" or
+      action_type == "deconstruct_entity") and
       not envelope.allow_deconstruction then
       return false, "mission subplan contains unapproved deconstruction"
     end

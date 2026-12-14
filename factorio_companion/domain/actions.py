@@ -22,6 +22,10 @@ class ActionKind(StrEnum):
     FUEL_TRAIN = "fuel_train"
     CONFIGURE_TRAIN = "configure_train"
     LAUNCH_ROCKET = "launch_rocket"
+    DECONSTRUCT_ENTITY = "deconstruct_entity"
+    UPGRADE_ENTITY = "upgrade_entity"
+    REPAIR_ENTITY = "repair_entity"
+    STOW_MATERIALS = "stow_materials"
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -193,6 +197,61 @@ class LaunchRocket(DomainAction):
     payload_item: str = "satellite"
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _EntityTarget(DomainAction):
+    """An existing entity bound by identity, name, and position."""
+
+    entity: str
+    position: Point
+    unit_number: int
+
+    def __post_init__(self) -> None:
+        DomainAction.__post_init__(self)
+        if not self.entity:
+            raise ValueError("target entity name is required")
+        if self.unit_number <= 0:
+            raise ValueError("target entity unit number is required")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DeconstructEntity(_EntityTarget):
+    kind: ClassVar[ActionKind] = ActionKind.DECONSTRUCT_ENTITY
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class UpgradeEntity(_EntityTarget):
+    kind: ClassVar[ActionKind] = ActionKind.UPGRADE_ENTITY
+    target: str
+    item: str
+
+    def __post_init__(self) -> None:
+        _EntityTarget.__post_init__(self)
+        if not self.target or not self.item:
+            raise ValueError("upgrade target entity and item are required")
+        if self.target == self.entity:
+            raise ValueError("an entity cannot be upgraded to itself")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RepairEntity(_EntityTarget):
+    kind: ClassVar[ActionKind] = ActionKind.REPAIR_ENTITY
+    item: str
+    count: int
+
+    def __post_init__(self) -> None:
+        _EntityTarget.__post_init__(self)
+        if not self.item:
+            raise ValueError("repair item is required")
+        if self.count <= 0:
+            raise ValueError("repair item count must be positive")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StowMaterials(DomainAction):
+    kind: ClassVar[ActionKind] = ActionKind.STOW_MATERIALS
+    position: Point
+
+
 Action: TypeAlias = (
     BuildEntity
     | SetRecipe
@@ -210,4 +269,8 @@ Action: TypeAlias = (
     | FuelTrain
     | ConfigureTrain
     | LaunchRocket
+    | DeconstructEntity
+    | UpgradeEntity
+    | RepairEntity
+    | StowMaterials
 )

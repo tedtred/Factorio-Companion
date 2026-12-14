@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from .domain.orders import choose_skill
+from .domain.orders import choose_skill, parse_site_order
 from .foreman_tools import (
     ForemanToolRegistry,
     ResponsesToolLoop,
@@ -147,6 +147,44 @@ OPENAI_DECISION_TOOLS = [
     },
     {
         "type": "function",
+        "name": "site_work",
+        "description": (
+            "Change entities that already exist near the player: remove them, "
+            "upgrade them in place to a better tier, or repair damage. The "
+            "deterministic planner picks the exact entities and the player "
+            "approves the marked preview. Removal always needs its own approval."
+        ),
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "reply": {"type": "string"},
+                "operation": {
+                    "type": "string",
+                    "enum": ["remove", "upgrade", "repair"],
+                },
+                "target": {
+                    "type": "string",
+                    "description": (
+                        "Entity name, prototype type, or plain word such as "
+                        "belts; empty for everything in range."
+                    ),
+                },
+                "radius": {
+                    "type": "number",
+                    "description": "Tiles around the player; 0 for the default.",
+                },
+                "upgrade_to": {
+                    "type": "string",
+                    "description": "Upgrade target name; empty for the next tier.",
+                },
+            },
+            "required": ["reply", "operation", "target", "radius", "upgrade_to"],
+        },
+        "strict": True,
+    },
+    {
+        "type": "function",
         "name": "choose_factory_skill",
         "description": "Choose the closest existing deterministic factory skill.",
         "parameters": {
@@ -251,6 +289,10 @@ class ReasonerDecision:
     mission_surface: str = ""
     allow_research: bool = True
     mission_architecture: str = "auto"
+    site_operation: str = ""
+    site_target: str = ""
+    site_radius: float = 0.0
+    site_upgrade_to: str = ""
 
     @classmethod
     def from_dict(cls, data: dict) -> ReasonerDecision:
@@ -277,6 +319,10 @@ class ReasonerDecision:
                 or data.get("architecture")
                 or "auto"
             ),
+            site_operation=str(data.get("site_operation", "")),
+            site_target=str(data.get("site_target", "")),
+            site_radius=float(data.get("site_radius", 0.0) or 0.0),
+            site_upgrade_to=str(data.get("site_upgrade_to", "")),
         )
 
 
@@ -310,6 +356,19 @@ class RuleBasedReasoner:
                 reply="I'm here. Give me a factory goal like 'fix power' or 'get green science running'.",
                 skill="",
                 title="",
+            )
+        site_order = parse_site_order(text)
+        if site_order is not None:
+            return ReasonerDecision(
+                intent="site_work",
+                reply=f"I will look at what is built here and draft a {site_order.operation} plan.",
+                skill="",
+                title=text[:64],
+                confidence=0.8,
+                site_operation=site_order.operation,
+                site_target=site_order.target,
+                site_radius=site_order.radius,
+                site_upgrade_to=site_order.upgrade_to,
             )
         if _is_mission_request(lowered):
             target = "rocket-launch" if _mentions_rocket_launch(lowered) else ""
@@ -422,6 +481,8 @@ class OpenAIReasoner:
                     "For build requests, gather enough evidence and call create_goal. "
                     "For outcomes requiring multiple technology or construction stages, "
                     "call create_mission instead of create_goal. "
+                    "To remove, upgrade, or repair things that are already built, "
+                    "call site_work. "
                     "The deterministic planner owns recipes, coordinates, routing, validation, risk, and mutations. "
                     "Never emit Lua, coordinates, console commands, or direct world mutations. "
                     "Plans require player approval and must preserve existing structures by default."
@@ -632,6 +693,18 @@ def _decision_from_tool_call(name: str, arguments: str) -> dict:
     args = json.loads(arguments or "{}")
     if name == "reply":
         return {"intent": "reply", "reply": args.get("reply", ""), "skill": "", "title": "", "confidence": 1}
+    if name == "site_work":
+        return {
+            "intent": "site_work",
+            "reply": args.get("reply", ""),
+            "skill": "",
+            "title": "",
+            "confidence": 1,
+            "site_operation": args.get("operation", ""),
+            "site_target": args.get("target", ""),
+            "site_radius": args.get("radius", 0),
+            "site_upgrade_to": args.get("upgrade_to", ""),
+        }
     if name == "ask_clarifying_question":
         return {
             "intent": "ask_clarifying_question",

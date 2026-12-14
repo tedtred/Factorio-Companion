@@ -1384,6 +1384,11 @@ function handle_fc(command)
     return
   end
 
+  if action == "sources" then
+    mission_api.sources_command(player, rest)
+    return
+  end
+
   if action == "missions" then
     print_to_player(player, mission_api.list_text(player))
     return

@@ -31,6 +31,18 @@ class MissionOrderStager(Protocol):
     ) -> object: ...
 
 
+class SiteWorkOrderStager(Protocol):
+    def stage(
+        self,
+        order: PlayerOrder,
+        *,
+        operation: str,
+        target: str = "",
+        radius: float = 0.0,
+        upgrade_to: str = "",
+    ) -> str: ...
+
+
 class ReasonerSupervisorAdapter:
     """Adapts the established reasoner loop to the 2.0 supervision port."""
 
@@ -39,12 +51,14 @@ class ReasonerSupervisorAdapter:
         reasoner: Reasoner,
         zone_radius: float = 192,
         mission_stager: MissionOrderStager | None = None,
+        site_work_stager: SiteWorkOrderStager | None = None,
     ) -> None:
         if zone_radius <= 0:
             raise ValueError("mission zone radius must be positive")
         self._reasoner = reasoner
         self._zone_radius = zone_radius
         self._mission_stager = mission_stager
+        self._site_work_stager = site_work_stager
 
     def interpret(
         self,
@@ -79,6 +93,21 @@ class ReasonerSupervisorAdapter:
         )
         decision = self._reasoner.decide(event, snapshot, [])
         reply = decision.reply.strip() or "I need a little more detail for that goal."
+        if decision.intent == "site_work":
+            if self._site_work_stager is None:
+                return SupervisionResult(
+                    "Removing, upgrading, and repairing existing entities is not "
+                    "enabled in this service."
+                )
+            return SupervisionResult(
+                self._site_work_stager.stage(
+                    order,
+                    operation=decision.site_operation,
+                    target=decision.site_target,
+                    radius=decision.site_radius,
+                    upgrade_to=decision.site_upgrade_to,
+                )
+            )
         if decision.intent not in {
             "create_goal",
             "create_mission",

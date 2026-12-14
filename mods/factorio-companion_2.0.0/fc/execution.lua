@@ -77,6 +77,8 @@ function package_batch_items(task, plan, batch)
           math.floor(tonumber(payload.count) or 100)
         )
         items[item_name] = (items[item_name] or 0) + count
+      else
+        mission_api.site_work_action_items(action_type, payload, items)
       end
     end
   end
@@ -756,7 +758,8 @@ function bridge_work_package_step(payload)
         tonumber(worker.resource_reach_distance) or 3
       ) - 0.25
     )
-  elseif action_type == "transfer_inventory" then
+  elseif action_type == "transfer_inventory" or
+    action_type == "stow_materials" then
     required_reach = 6
   elseif action_type == "gather_resource" then
     required_reach = 1.5
@@ -803,6 +806,7 @@ function bridge_work_package_step(payload)
           action_type == "survey_sector" or
           action_type == "mine_entity" or
           action_type == "transfer_inventory" or
+          action_type == "stow_materials" or
           action_type == "gather_resource" or
           action_type == "move_to"
         ) and required_reach or nil
@@ -917,6 +921,16 @@ function bridge_work_package_step(payload)
       force,
       action_payload
     )
+  elseif mission_api.is_site_work_action(action_type) then
+    ok_action, action_message, retryable =
+      mission_api.execute_site_work_action(
+        action_type,
+        worker,
+        surface,
+        force,
+        action_payload,
+        task
+      )
   elseif action_type == "set_recipe" then
     ok_action, action_message = worker_set_recipe(surface, action_payload)
   elseif action_type == "set_direction" then

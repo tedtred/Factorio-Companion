@@ -105,6 +105,7 @@ jobs:
           tests.test_reasoner_tool_loop
           tests.test_reasoners
           tests.test_service
+          tests.test_site_work
           tests.test_state_store
           tests.test_world_state
 
