@@ -913,7 +913,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--image",
-        default="factoriotools/factorio:2.0.77",
+        default="factoriotools/factorio:2.1.25",
     )
     parser.add_argument(
         "--artifact-dir",
@@ -1971,7 +1971,7 @@ def main() -> int:
         )
         result = {
             "scenario": "base-1.0-autonomous-modular-factory",
-            "runtime": "Factorio 2.0.77 base-only",
+            "runtime": "Factorio 2.1.25 base-only",
             "architecture": civilian.spec.architecture.value,
             "catalog_profile_hash": civilian.spec.catalog_profile_hash,
             "civilian_mission_id": civilian.spec.id,

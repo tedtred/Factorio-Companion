@@ -318,8 +318,8 @@ mission_api.test_fixture_report = function(task_id)
         end)
         local inventories = {}
         for name, inventory_index in pairs({
-          source = defines.inventory.furnace_source,
-          result = defines.inventory.furnace_result,
+          source = defines.inventory.crafter_input,
+          result = defines.inventory.crafter_output,
           fuel = defines.inventory.fuel
         }) do
           local ok_inventory, inventory = pcall(function()

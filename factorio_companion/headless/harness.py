@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import time
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,13 @@ ROOT = Path(__file__).resolve().parents[2]
 PRODUCTION_MOD = ROOT / "mods" / "factorio-companion_2.0.0"
 TEST_HELPER_MOD = ROOT / "mods" / "factorio-companion-test-helper_2.0.0"
 FIXTURES = ROOT / "tests" / "fixtures"
+
+
+def _json_default(value: object) -> object:
+    """Serialize frozen domain mappings that plain ``json`` cannot encode."""
+    if isinstance(value, Mapping):
+        return dict(value)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
 def run_command(
@@ -153,7 +161,7 @@ class HeadlessScenario:
             "--name",
             self.container,
             "-p",
-            f"{self.rcon_port}:27015",
+            f"127.0.0.1:{self.rcon_port}:27015",
             "-v",
             f"{self.mods}:/factorio/mods",
             "-v",
@@ -170,7 +178,7 @@ class HeadlessScenario:
             f"/opt/factorio/saves/{save.name}",
         ]
         if self.game_port is not None:
-            command[6:6] = ["-p", f"{self.game_port}:34197/udp"]
+            command[6:6] = ["-p", f"127.0.0.1:{self.game_port}:34197/udp"]
         command.extend(
             [
                 "--server-settings",
@@ -224,7 +232,12 @@ class HeadlessScenario:
         encoded = (
             argument
             if isinstance(argument, str)
-            else json.dumps(argument, separators=(",", ":"), sort_keys=True)
+            else json.dumps(
+                argument,
+                separators=(",", ":"),
+                sort_keys=True,
+                default=_json_default,
+            )
         )
         bridge = self.bridge()
         try:
@@ -311,7 +324,7 @@ class HeadlessScenario:
     def write_json(self, name: str, value: object) -> Path:
         path = self.artifact_dir / name
         path.write_text(
-            json.dumps(value, indent=2, sort_keys=True),
+            json.dumps(value, indent=2, sort_keys=True, default=_json_default),
             encoding="utf-8",
         )
         return path

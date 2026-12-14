@@ -720,7 +720,7 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn("release_unstarted_input_allocations", CONTROL)
         self.assertIn("pause_completed_batch_production", CONTROL)
         self.assertIn("pause_and_release_inputs_on_complete", CONTROL)
-        self.assertIn("entity.active = false", CONTROL)
+        self.assertIn("entity.disabled_by_script = true", CONTROL)
         self.assertIn("force.add_research", CONTROL)
         self.assertIn('world_profiles = "world"', CONTROL)
         self.assertIn("state.survey_sectors", CONTROL)

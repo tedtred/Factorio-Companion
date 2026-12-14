@@ -24,6 +24,11 @@
     },
     
     {
+      "name": "recycler",
+      "enabled": true
+    },
+    
+    {
       "name": "factorio-companion",
       "enabled": true
     }

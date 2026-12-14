@@ -1783,7 +1783,7 @@ function pause_completed_batch_production(state, task, fixture_force)
         return false, "batch production machine is missing before input release"
       end
       local ok = pcall(function()
-        entity.active = false
+        entity.disabled_by_script = true
       end)
       if not ok or entity.active then
         return false, "batch production machine could not be paused safely"

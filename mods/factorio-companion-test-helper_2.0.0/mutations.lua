@@ -499,15 +499,14 @@ local function create_fluid_input(spec, call_companion)
       force = force,
       raise_built = false
     })
-  if entity == nil or not entity.valid or entity.fluidbox == nil or
-    #entity.fluidbox == 0 then
+  if entity == nil or not entity.valid or entity.fluids_count == 0 then
     return {ok = false, error = "fixture fluid input has no fluidbox"}
   end
-  entity.fluidbox[1] = {
+  entity.set_fluid(1, {
     name = fluid,
     amount = math.max(1, tonumber(spec.amount) or 25000),
     temperature = tonumber(spec.temperature) or 25
-  }
+  })
   local registration, registration_error = register(call_companion, {
     surface = surface.name,
     force = force.name,

@@ -251,7 +251,7 @@ def test_inventory_rollback_and_cancel(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run extended package safety scenarios.")
-    parser.add_argument("--image", default="factoriotools/factorio:2.0.77")
+    parser.add_argument("--image", default="factoriotools/factorio:2.1.25")
     parser.add_argument("--rcon-port", type=int, default=27019)
     parser.add_argument("--timeout", type=float, default=180)
     parser.add_argument("--keep-container", action="store_true")

@@ -4,6 +4,7 @@
     {"name": "elevated-rails", "enabled": false},
     {"name": "quality", "enabled": false},
     {"name": "space-age", "enabled": false},
+    {"name": "recycler", "enabled": false},
     {"name": "factorio-companion", "enabled": true},
     {"name": "factorio-companion-test-helper", "enabled": true}
   ]

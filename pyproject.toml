@@ -13,7 +13,7 @@ readme = "README.md"
 factorio-companion = "factorio_companion.service:main"
 
 [project.optional-dependencies]
-blueprint = ["factorio-draftsman==3.3.1"]
+blueprint = ["factorio-draftsman==4.0.1"]
 dev = [
     "mypy==1.17.1",
     "ruff==0.12.7",
