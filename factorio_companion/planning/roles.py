@@ -15,7 +15,7 @@ properties. Nothing here requires a particular name to exist.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .catalog import EntitySpec, PrototypeCatalog
 
@@ -281,3 +281,118 @@ class RoleResolver:
 
 def belt_items_per_minute(belt: EntitySpec) -> float:
     return belt.belt_speed * BELT_ITEMS_PER_MINUTE_PER_SPEED
+
+
+# One planner token per role. The curated layout templates and the routers
+# were drawn with these base-game prototypes, so they double as role tokens.
+_ROLE_TOKENS: tuple[tuple[str, str, bool], ...] = (
+    ("transport-belt", "belt", True),
+    ("underground-belt", "underground-belt", True),
+    ("splitter", "splitter", False),
+    ("fast-inserter", "inserter", True),
+    ("inserter", "inserter", True),
+    ("long-handed-inserter", "long-inserter", False),
+    ("steel-chest", "chest", True),
+    ("medium-electric-pole", "pole", True),
+    ("pipe", "pipe", False),
+    ("pipe-to-ground", "pipe-to-ground", False),
+)
+
+_MINIMUM_UNDERGROUND_REACH = {"underground-belt": 5, "pipe-to-ground": 10}
+
+_ITEM_FIELDS = frozenset({"item", "placement_item"})
+_ITEM_KEYED_FIELDS = frozenset({"required_items", "materials", "items"})
+
+
+@dataclass(frozen=True)
+class RoleBinding:
+    """Maps the planners' role tokens onto the prototypes a mod set provides.
+
+    When a mod removes or renames a basic entity, planning runs against
+    ``catalog``, in which the resolved prototype also answers to the role
+    token, and :meth:`apply` then rewrites the finished plan so every action
+    names the real prototype and its real placement item.
+    """
+
+    catalog: PrototypeCatalog
+    entity_names: dict[str, str]
+    item_names: dict[str, str]
+
+    @property
+    def active(self) -> bool:
+        return bool(self.entity_names)
+
+    def apply_payload(self, value: object, field_name: str = "") -> object:
+        if isinstance(value, dict):
+            rename_keys = field_name in _ITEM_KEYED_FIELDS
+            return {
+                (self.item_names.get(key, key) if rename_keys else key): (
+                    self.apply_payload(item, str(key))
+                )
+                for key, item in value.items()
+            }
+        if isinstance(value, list | tuple):
+            return [self.apply_payload(item, field_name) for item in value]
+        if isinstance(value, str):
+            if field_name in _ITEM_FIELDS:
+                return self.item_names.get(value, value)
+            return self.entity_names.get(value, value)
+        return value
+
+
+def bind_roles(catalog: PrototypeCatalog) -> RoleBinding:
+    """Bind role tokens for a catalog; inactive when nothing is missing."""
+    if not catalog.strict_entities:
+        return RoleBinding(catalog, {}, {})
+    resolver = RoleResolver(catalog)
+    resolvers: dict[str, Callable[[], ResolvedRole]] = {
+        "belt": resolver.belt,
+        "underground-belt": resolver.underground_belt,
+        "splitter": resolver.splitter,
+        "inserter": resolver.inserter,
+        "long-inserter": lambda: resolver.inserter(reach=2),
+        "chest": resolver.chest,
+        "pole": resolver.pole,
+        "pipe": resolver.pipe,
+        "pipe-to-ground": resolver.pipe_to_ground,
+    }
+    entities = dict(catalog.entities)
+    items = dict(catalog.items)
+    entity_names: dict[str, str] = {}
+    item_names: dict[str, str] = {}
+    for token, role, required in _ROLE_TOKENS:
+        if token in catalog.entities:
+            continue
+        try:
+            actual = resolvers[role]().entity
+        except RoleUnavailableError:
+            if required:
+                raise
+            continue
+        if token in catalog.items or token in catalog.recipes:
+            raise RoleUnavailableError(
+                f"{token} exists as an item or recipe but not as a placeable "
+                f"entity, so {actual.name} cannot stand in for it"
+            )
+        reach = _MINIMUM_UNDERGROUND_REACH.get(token)
+        if (
+            reach is not None
+            and 0 < actual.max_underground_distance < reach
+        ):
+            raise RoleUnavailableError(
+                f"{actual.name} only spans {actual.max_underground_distance} "
+                f"tiles underground; layouts assume at least {reach}"
+            )
+        entities[token] = replace(actual, name=token)
+        placement = catalog.items.get(actual.item)
+        if placement is not None:
+            items[token] = replace(placement, name=token)
+        entity_names[token] = actual.name
+        item_names[token] = actual.item
+    if not entity_names:
+        return RoleBinding(catalog, {}, {})
+    return RoleBinding(
+        replace(catalog, entities=entities, items=items),
+        entity_names,
+        item_names,
+    )

@@ -64,6 +64,7 @@ from .planning.recipe_solver import (
     ProductionSolverError,
     solve_production,
 )
+from .planning.roles import RoleUnavailableError, bind_roles
 from .planning.types import ProductionNode
 
 
@@ -483,6 +484,24 @@ class GenericProductionCompiler:
         *,
         revision: int = 1,
     ) -> PlanRevision:
+        try:
+            binding = bind_roles(self.catalog)
+        except RoleUnavailableError as exc:
+            raise ValueError(str(exc)) from exc
+        if binding.active:
+            # A mod replaced some basic logistics entity. Plan with the
+            # resolved prototypes standing in, then name the real ones.
+            planner = self.procedural_planner
+            bound = GenericProductionCompiler(
+                binding.catalog,
+                type(planner)(binding.catalog) if planner is not None else None,
+            )
+            plan = bound.compile(goal, snapshot, revision=revision)
+            payload = binding.apply_payload(plan.to_dict())
+            assert isinstance(payload, dict)
+            # The names changed, so the revision hash is recomputed.
+            payload.pop("revision_hash", None)
+            return PlanRevision.from_dict(payload)
         target = goal.target_item
         target_rate = float(goal.target_rate or 0)
         if not target or target_rate <= 0:

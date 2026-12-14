@@ -533,6 +533,19 @@ function bridge_catalog(payload)
     return {ok = true, fluids = result, next_cursor = next_cursor}
   end
 
+  if catalog_type == "mods" then
+    local keys = sorted_keys(script.active_mods or {})
+    local first, last, next_cursor = page_bounds(payload, #keys)
+    local result = {}
+    for index = first, last do
+      table.insert(result, {
+        name = keys[index],
+        version = tostring(script.active_mods[keys[index]])
+      })
+    end
+    return {ok = true, mods = result, next_cursor = next_cursor}
+  end
+
   return {ok = false, error = "unknown catalog type: " .. catalog_type}
 end
 
