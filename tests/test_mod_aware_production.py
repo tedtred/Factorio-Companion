@@ -57,20 +57,24 @@ BASIC_RENAMES = {
 }
 
 
+def catalog_payload_from(source, rename):
+    """Rename prototypes everywhere, keeping each entity's prototype type."""
+    types = [value["type"] for value in source["entities"]]
+    text = json.dumps(source)
+    for old, new in rename.items():
+        text = text.replace(f'"{old}"', f'"{new}"')
+    payload = json.loads(text)
+    for value, entity_type in zip(payload["entities"], types, strict=True):
+        value["type"] = entity_type
+    return payload
+
+
 def catalog_payload(*, without_machines=(), rename=None):
     payload = deepcopy(PAYLOAD)
     payload["machines"] = [
         value for value in payload["machines"] if value["name"] not in without_machines
     ]
-    if rename:
-        types = [value["type"] for value in payload["entities"]]
-        text = json.dumps(payload)
-        for old, new in rename.items():
-            text = text.replace(f'"{old}"', f'"{new}"')
-        payload = json.loads(text)
-        for value, entity_type in zip(payload["entities"], types, strict=True):
-            value["type"] = entity_type
-    return payload
+    return catalog_payload_from(payload, rename) if rename else payload
 
 
 def snapshot(items, fluids=(), fluid_temperature=None):
@@ -350,6 +354,53 @@ class GenericMechanicsTests(unittest.TestCase):
                 item_terminals={"uranium-ore"},
                 fluid_terminals={"sulfuric-acid"},
             )
+
+
+class LiveBaseCatalogTests(unittest.TestCase):
+    """A dump taken from a real Factorio 2.1.25 headless server."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.payload = json.loads(
+            (FIXTURE.parent / "base-2.1.25.json").read_text(encoding="utf-8")
+        )
+        cls.catalog = PrototypeCatalog.from_dict(cls.payload)
+
+    def test_dump_carries_the_fields_planning_depends_on(self):
+        self.assertEqual(self.payload["source"]["mods"]["base"], "2.1.25")
+        entities = self.catalog.entities
+        self.assertEqual(entities["burner-inserter"].energy_source, "burner")
+        self.assertEqual(entities["long-handed-inserter"].inserter_reach, 2)
+        self.assertTrue(entities["bulk-inserter"].inserter_bulk)
+        self.assertEqual(entities["underground-belt"].max_underground_distance, 5)
+        self.assertEqual(
+            entities["transport-belt"].related_underground_belt, "underground-belt"
+        )
+        self.assertEqual(entities["steel-chest"].inventory_size, 48)
+        self.assertEqual(self.catalog.items["coal"].fuel_categories, ("chemical",))
+        self.assertEqual(self.catalog.items["coal"].fuel_value_kj, 4000)
+        self.assertTrue(self.catalog.machines["stone-furnace"].burns_fuel)
+        self.assertEqual(self.catalog.machines["rocket-silo"].fixed_recipe, "rocket-part")
+        self.assertEqual(self.catalog.fluids["steam"].max_temperature, 500)
+
+    def test_property_ranking_agrees_with_the_tuned_base_prototypes(self):
+        renamed = catalog_payload_from(self.payload, BASIC_RENAMES)
+        resolver = RoleResolver(PrototypeCatalog.from_dict(renamed))
+
+        self.assertEqual(resolver.belt().name, "mod-conveyor")
+        self.assertEqual(resolver.underground_belt().name, "mod-conveyor-tunnel")
+        self.assertEqual(resolver.inserter().name, "mod-arm-quick")
+        self.assertEqual(resolver.inserter(reach=2).name, "mod-arm-far")
+        self.assertEqual(resolver.chest().name, "mod-crate-large")
+        self.assertEqual(resolver.pole().name, "mod-pylon")
+        self.assertEqual(resolver.pipe().name, "mod-tube")
+        self.assertEqual(resolver.pipe_to_ground().name, "mod-tube-tunnel")
+
+    def test_base_game_coverage(self):
+        report = pack_report(self.catalog)
+
+        self.assertEqual((report.items, report.solved, report.plannable), (186, 186, 176))
+        self.assertEqual(set(report.refusals), {"byproduct-layout"})
 
 
 class RoleResolverTests(unittest.TestCase):

@@ -12,6 +12,7 @@ it is exactly what the planner sees in the player's own game.
 Usage:
     python scripts/import_factoriolab_catalog.py data.json \
         --overlay tests/fixtures/catalogs/aai-industry.overlay.json \
+        --base-catalog tests/fixtures/catalogs/base-2.1.25.json \
         --output tests/fixtures/catalogs/aai-industry.json
 """
 
@@ -26,9 +27,26 @@ from typing import Any
 SKIPPED_FLAGS = {"technology", "mining", "burn", "infinite"}
 
 
-def convert(data: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
+def convert(
+    data: dict[str, Any],
+    overlay: dict[str, Any],
+    base_catalog: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """``base_catalog`` is a live dump whose geometry is reused for shared prototypes."""
+    live = base_catalog or {}
     items_by_id = {str(item["id"]): item for item in data["items"]}
-    machine_overlay: dict[str, dict[str, Any]] = overlay.get("machines", {})
+    base_machines = {str(value["name"]): value for value in live.get("machines", [])}
+    machine_overlay: dict[str, dict[str, Any]] = {
+        **{
+            name: {
+                "entity_type": value.get("entity_type", "assembling-machine"),
+                "fluidboxes": value.get("fluidboxes", []),
+                "collision_box": value.get("collision_box"),
+            }
+            for name, value in base_machines.items()
+        },
+        **overlay.get("machines", {}),
+    }
 
     def fluid_identity(material: str) -> tuple[str, float | None]:
         """FactorioLab splits a fluid by temperature into separate ids."""
@@ -110,7 +128,8 @@ def convert(data: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
                 "entity_type": extra.get("entity_type", "assembling-machine"),
                 "crafting_speed": machine.get("speed", 1),
                 "categories": sorted(categories_by_machine[name]),
-                "collision_box": {
+                "collision_box": extra.get("collision_box")
+                or {
                     "left_top": {"x": -width / 2 + 0.1, "y": -height / 2 + 0.1},
                     "right_bottom": {"x": width / 2 - 0.1, "y": height / 2 - 0.1},
                 },
@@ -122,6 +141,13 @@ def convert(data: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
             }
         )
 
+    base_fluids = {
+        str(value["name"]): {
+            "default_temperature": value.get("default_temperature", 15),
+            "max_temperature": value.get("max_temperature", 100),
+        }
+        for value in live.get("fluids", [])
+    }
     items = []
     fluids = []
     for item in sorted(data["items"], key=lambda value: str(value["id"])):
@@ -132,8 +158,10 @@ def convert(data: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
                 fluids.append(
                     {
                         "name": name,
-                        **overlay.get("fluids", {}).get(
-                            name, {"default_temperature": 15, "max_temperature": 100}
+                        **(
+                            overlay.get("fluids", {}).get(name)
+                            or base_fluids.get(name)
+                            or {"default_temperature": 15, "max_temperature": 100}
                         ),
                     }
                 )
@@ -148,7 +176,7 @@ def convert(data: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
                 **(
                     {
                         "fuel_value_kj": float(fuel["value"]) * 1000,
-                        "fuel_category": (fuel.get("types") or [""])[0],
+                        "fuel_categories": sorted(fuel.get("types") or []),
                     }
                     if fuel.get("value")
                     else {}
@@ -162,7 +190,7 @@ def convert(data: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
             "mods": data.get("version", {}),
             "note": (
                 "Recipes, machines and items come from FactorioLab's published "
-                "dump. Entity geometry comes from the overlay. Every recipe is "
+                "dump. Geometry comes from a live base-game dump plus the overlay. Every recipe is "
                 "marked enabled, as on a force that has finished research."
             ),
         },
@@ -170,7 +198,13 @@ def convert(data: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
         "machines": machines,
         "items": items,
         "fluids": fluids,
-        "entities": overlay.get("entities", []),
+        "entities": sorted(
+            {
+                str(value["name"]): value
+                for value in (*live.get("entities", []), *overlay.get("entities", []))
+            }.values(),
+            key=lambda value: str(value["name"]),
+        ),
         "resources": [],
     }
 
@@ -180,10 +214,18 @@ def main() -> int:
     parser.add_argument("data", type=Path, help="FactorioLab data.json")
     parser.add_argument("--overlay", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--base-catalog",
+        type=Path,
+        help="live dump whose machine and entity geometry is reused",
+    )
     args = parser.parse_args()
     catalog = convert(
         json.loads(args.data.read_text(encoding="utf-8")),
         json.loads(args.overlay.read_text(encoding="utf-8")),
+        json.loads(args.base_catalog.read_text(encoding="utf-8"))
+        if args.base_catalog
+        else None,
     )
     args.output.write_text(
         json.dumps(catalog, indent=1, sort_keys=True, ensure_ascii=False) + "\n",

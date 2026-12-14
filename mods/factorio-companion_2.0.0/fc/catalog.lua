@@ -199,6 +199,20 @@ function prototype_fuel_categories(prototype)
   return result
 end
 
+function item_fuel_categories(prototype)
+  -- Factorio 2.1 lets one item burn in several fuel categories.
+  local result = {}
+  for key, value in pairs(mission_api.safe_property(prototype, "fuel_categories", {}) or {}) do
+    if type(key) == "number" then
+      table.insert(result, tostring(value))
+    elseif value then
+      table.insert(result, tostring(key))
+    end
+  end
+  table.sort(result)
+  return result
+end
+
 function prototype_name_of(value)
   if value == nil then
     return nil
@@ -365,7 +379,7 @@ function bridge_catalog(payload)
           "fuel_value",
           0
         )) or 0) / 1000,
-        fuel_category = mission_api.safe_property(prototype, "fuel_category", nil),
+        fuel_categories = item_fuel_categories(prototype),
         burnt_result = prototype_name_of(
           mission_api.safe_property(prototype, "burnt_result", nil)
         ),

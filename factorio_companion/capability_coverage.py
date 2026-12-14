@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -68,6 +69,9 @@ def classify_capability_coverage(
             or machine.get("type")
             or "assembling-machine"
         )
+        if machine_type == "furnace" and _footprint(machine) == (3, 3):
+            # Laid out exactly like an assembling machine of the same size.
+            machine_type = "furnace-3x3"
         for category in (
             machine.get("categories")
             or [machine.get("category", "crafting")]
@@ -207,9 +211,24 @@ def _classify_recipe(
             support_status="specialized",
             unsupported_reason="surface-conditioned recipes require a planetary capability",
         )
-    category = str(
-        (recipe.get("categories") or [recipe.get("category", "crafting")])[0]
+    categories = [
+        str(value)
+        for value in (
+            recipe.get("categories") or [recipe.get("category", "crafting")]
+        )
+    ]
+    # A 2.1 recipe may list several crafting categories; any one with an
+    # available machine makes it craftable.
+    category = next(
+        (value for value in categories if value in available_categories),
+        categories[0],
     )
+    machine_types_by_category = {
+        **machine_types_by_category,
+        category: set().union(
+            *(machine_types_by_category.get(value, set()) for value in categories)
+        ),
+    }
     if "recycl" in category.lower() or "recycl" in name.lower():
         return CapabilityCoverage(
             **base,
@@ -237,7 +256,7 @@ def _classify_recipe(
         )
     supported_machine_types = (
         machine_types_by_category.get(category, set())
-        & {"assembling-machine"}
+        & {"assembling-machine", "furnace-3x3"}
     )
     if not supported_machine_types:
         machine_types = ", ".join(
@@ -483,4 +502,16 @@ def _has_catalyst_metadata(value: dict[str, Any]) -> bool:
             "catalyst_amount",
             "ignored_by_productivity",
         )
+    )
+
+
+def _footprint(machine: dict[str, Any]) -> tuple[int, int] | None:
+    box = machine.get("collision_box") or {}
+    left_top = box.get("left_top") or box.get("left-top")
+    right_bottom = box.get("right_bottom") or box.get("right-bottom")
+    if not left_top or not right_bottom:
+        return None
+    return (
+        math.ceil(float(right_bottom.get("x", 0)) - float(left_top.get("x", 0))),
+        math.ceil(float(right_bottom.get("y", 0)) - float(left_top.get("y", 0))),
     )

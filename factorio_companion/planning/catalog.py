@@ -204,7 +204,7 @@ class ItemSpec:
     spoil_ticks: int = 0
     spoil_result: str = ""
     fuel_value_kj: float = 0.0
-    fuel_category: str = ""
+    fuel_categories: tuple[str, ...] = ()
     burnt_result: str = ""
     localised_name: str = ""
 
@@ -217,7 +217,13 @@ class ItemSpec:
             spoil_ticks=max(0, int(data.get("spoil_ticks", 0) or 0)),
             spoil_result=str(data.get("spoil_result", "") or ""),
             fuel_value_kj=max(0.0, float(data.get("fuel_value_kj", 0) or 0)),
-            fuel_category=str(data.get("fuel_category", "") or ""),
+            fuel_categories=tuple(
+                str(value)
+                for value in (
+                    data.get("fuel_categories")
+                    or ([data["fuel_category"]] if data.get("fuel_category") else [])
+                )
+            ),
             burnt_result=str(data.get("burnt_result", "") or ""),
             localised_name=str(data.get("localised_name", "") or ""),
         )
@@ -595,7 +601,7 @@ class PrototypeCatalog:
             item
             for item in self.items.values()
             if item.fuel_value_kj > 0
-            and item.fuel_category in machine.fuel_categories
+            and any(value in machine.fuel_categories for value in item.fuel_categories)
         ]
         values.sort(key=lambda item: (-item.fuel_value_kj, item.name))
         return tuple(values)
