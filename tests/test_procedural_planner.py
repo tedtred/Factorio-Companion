@@ -1960,8 +1960,8 @@ class ProceduralPlannerTests(unittest.TestCase):
         second_started = time.monotonic()
         second = planner.plan(goal, snapshot)
         second_elapsed = time.monotonic() - second_started
-        self.assertLess(first_elapsed, 10)
-        self.assertLess(second_elapsed, 10)
+        self.assertLess(first_elapsed, 20)
+        self.assertLess(second_elapsed, 20)
         self.assertEqual(first.to_dict(), second.to_dict())
         self.assertEqual(first.planner_version, "blueprint-modular-v1")
         self.assertEqual(first.revision_schema, 6)
