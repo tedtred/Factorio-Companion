@@ -201,7 +201,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--image",
-        default="factoriotools/factorio:2.0.77",
+        default="factoriotools/factorio:2.1.25",
     )
     parser.add_argument("--rcon-port", type=int, default=27023)
     parser.add_argument("--timeout", type=float, default=900)

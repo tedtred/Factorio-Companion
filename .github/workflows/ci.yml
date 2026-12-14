@@ -51,7 +51,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install blueprint authoring validator
-        run: pip install factorio-draftsman==3.3.1
+        run: pip install factorio-draftsman==4.0.1
       - name: Validate owned compact blueprint templates
         run: >-
           python scripts/build_geometry_template_manifest.py
@@ -89,6 +89,7 @@ jobs:
           tests.test_capability_coverage
           tests.test_copilot_models
           tests.test_crafting
+          tests.test_factorio_21_api
           tests.test_foreman_tools
           tests.test_fresh_world_harness
           tests.test_live_bridge
@@ -136,7 +137,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Pull pinned Factorio runtime
-        run: docker pull factoriotools/factorio:2.0.77
+        run: docker pull factoriotools/factorio:2.1.25
       - name: Run ${{ matrix.science }} 60 SPM acceptance workflow
         run: python scripts/run_headless_60spm.py --science ${{ matrix.science }} --timeout 600
       - name: Upload scenario artifacts
@@ -155,7 +156,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Pull pinned Factorio runtime
-        run: docker pull factoriotools/factorio:2.0.77
+        run: docker pull factoriotools/factorio:2.1.25
       - name: Run generic solid and fluid acceptance workflow
         run: python scripts/run_headless_generic_production.py --timeout 1200
       - name: Upload scenario artifacts
@@ -174,8 +175,8 @@ jobs:
         with:
           python-version: "3.13"
       - name: Pull pinned Base Factorio runtime
-        run: docker pull factoriotools/factorio:2.0.77
-      - name: Stage the Base 1.0 catalog campaign without shortcuts
+        run: docker pull factoriotools/factorio:2.1.25
+      - name: Stage the parked Base 1.0 catalog campaign as a regression
         run: >-
           python scripts/run_headless_legacy_campaign.py
           --stage-only
@@ -190,14 +191,14 @@ jobs:
 
   headless-fresh-world:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
       - name: Pull pinned Base Factorio runtime
-        run: docker pull factoriotools/factorio:2.0.77
+        run: docker pull factoriotools/factorio:2.1.25
       - name: Certify a normal enemy-free fresh world
         run: >-
           python scripts/run_headless_fresh_campaign.py
@@ -226,7 +227,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Pull pinned Base Factorio runtime
-        run: docker pull factoriotools/factorio:2.0.77
+        run: docker pull factoriotools/factorio:2.1.25
       - name: Certify generated world seed ${{ matrix.seed }}
         run: >-
           python scripts/run_headless_fresh_campaign.py
@@ -250,7 +251,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Pull pinned Factorio runtime
-        run: docker pull factoriotools/factorio:2.0.77
+        run: docker pull factoriotools/factorio:2.1.25
       - name: Run unlocked north-deposit rail smoke workflow
         run: python scripts/run_headless_rail_outpost.py --technology unlocked --skip-restarts --timeout 900
       - name: Upload scenario artifacts

@@ -13,6 +13,19 @@ function serialize_ingredient(ingredient)
   }
 end
 
+-- Factorio 2.1 replaced product.probability with independent_probability and
+-- a shared_probability {min, max} window. The expected yield per craft is the
+-- product of the two, which is what the planners consume as "probability".
+function product_probability(product)
+  local independent = tonumber(product.independent_probability)
+  local shared = product.shared_probability
+  local window = 1
+  if type(shared) == "table" then
+    window = (tonumber(shared.max) or 1) - (tonumber(shared.min) or 0)
+  end
+  return math.max(0, (independent or 1) * window)
+end
+
 function recipe_categories(recipe)
   local result = {}
   local ok_categories, categories = pcall(function()
@@ -25,13 +38,6 @@ function recipe_categories(recipe)
       elseif value then
         table.insert(result, tostring(category))
       end
-    end
-  else
-    local ok_category, category = pcall(function()
-      return recipe.category
-    end)
-    if ok_category and category ~= nil then
-      table.insert(result, tostring(category))
     end
   end
   if #result == 0 then
@@ -178,7 +184,7 @@ function bridge_catalog(payload)
             name = product.name,
             type = product.type or "item",
             amount = product.amount or product.amount_min or 1,
-            probability = product.probability or 1,
+            probability = product_probability(product),
             fluidbox_index = product.fluidbox_index,
             temperature = product.temperature,
             catalyst_amount = product.catalyst_amount,
@@ -397,7 +403,7 @@ function bridge_catalog(payload)
           name = product.name,
           type = product.type or "item",
           amount = product.amount or product.amount_min or 1,
-          probability = product.probability or 1
+          probability = product_probability(product)
         })
       end
       table.sort(products, function(left, right)

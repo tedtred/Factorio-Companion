@@ -55,7 +55,10 @@ seconds. Ruff `0.12.7` reported no findings, strict mypy `1.17.1` reported no
 issues across `31` boundary files, and the regenerated production archive
 passed package-isolation validation.
 
-Live certification uses pinned Base Factorio `2.0.77`. Each headless workflow
+Live certification originally used pinned Base Factorio `2.0.77`, and every
+measurement in [Certification Evidence](#certification-evidence) was taken on
+that runtime. The project was ported to Factorio `2.1.25` on 2026-12-14; see
+[Factorio 2.1 Port](#factorio-21-port) for what was re-run. Each headless workflow
 retains its save, logs, plan, execution state, and result under `artifacts/` so
 the first failure can be diagnosed without speculative reruns.
 
@@ -195,3 +198,66 @@ restart recovery cannot reuse an incompatible construction-distance approach.
 The completed plan retained its immutable revision hash and passed clean-log
 and idempotent recovery checks. Evidence is in
 `artifacts/headless-fish-gathering/result.json`.
+
+## Factorio 2.1 Port
+
+The project moved from Factorio `2.0.77` to `2.1.25` on 2026-12-14. Factorio
+2.0 is no longer supported: a mod declares one `factorio_version`, and 2.1
+saves cannot be opened by 2.0. The mod's own version stays `2.0.0`.
+
+What changed:
+
+- All three `info.json` files declare `factorio_version` `2.1` and
+  `base >= 2.1`. Compose, CI, and every `run_headless_*` script pin
+  `factoriotools/factorio:2.1.25`.
+- 2.1 ships the recycler as a separate built-in mod named `recycler`. It is
+  listed explicitly: enabled with Space Age, disabled in the Base-only fixture
+  lists so "Base only" still means Base only.
+- Lua runtime calls that 2.1 removed were replaced: `LuaEntity.fluidbox`
+  (now `get_fluid`, `set_fluid`, `fluids_count`,
+  `get_fluid_box_pipe_connections`), `defines.inventory.furnace_source` and
+  `furnace_result` (now `crafter_input` and `crafter_output`), writes to
+  `LuaEntity.active` (now `disabled_by_script`), and `product.probability`
+  (now `independent_probability` times the `shared_probability` window; the
+  bridge still reports one expected-yield `probability` per product).
+  `tests/test_factorio_21_api.py` fails if any of these come back.
+- 2.1 places the starting resources closer to spawn, so the first survey ring
+  can hold every resource and still leave no clear 96x96 district. The
+  fresh-world runner now surveys the next ring instead of failing.
+- Recipes can belong to several crafting categories in 2.1 (for example
+  `electronic-circuit` is `crafting` and `electromagnetics`). The Python
+  catalog still keeps only the first category alphabetically, which is correct
+  for the vanilla recipes the slices use but is not a general answer.
+- Draftsman moved from `3.3.1` (2.0.77 data) to `4.0.1` (2.1 data).
+
+Headless results on `2.1.25`, from one local run of each script:
+
+| Workflow | Result |
+| --- | --- |
+| Red science 60 SPM | Passed |
+| Logistic science 60 SPM | Passed |
+| Generic mixed production | Passed |
+| Fresh-world bootstrap, seed `424242` | Passed after the survey fix |
+| Rail outpost, unlocked and locked technology | Passed |
+| Extended adverse suite | Passed after a harness serialization fix that also failed on `2.0.77` |
+| Rocket construction, launch, and endgame | Passed |
+| Rocket fuel, advanced oil, sulfuric electronics, concrete, fish gathering | Passed |
+| Base 1.0 campaign staging | Passed |
+| Basic fluid chemistry | **Failed**: `154.5` plastic bars/min against a `162` minimum |
+
+The fluid chemistry failure is a real 2.1 behaviour change, not a crash. When
+petroleum gas is scarce, 2.1 shares it between consumers in proportion to their
+demand, where 2.0 happened to serve the plastic plants first. The plan builds
+one sulfur plant for a `30`/min target, which can consume four times that, so
+it now takes gas the plastic plants need (`77` sulfur/min measured). The fix
+belongs in the planner: size shared fluid supply for what the connected
+machines can draw, or throttle the oversized consumer. This workflow is not in
+CI.
+
+The fresh-world nightly seeds `1`, `42`, `2020077`, and `8675309` still fail
+on 2.1. With the survey fix they get past site selection and then stop with
+"no compact steam/depot template fits the surveyed shoreline". Seed `1` gets
+past that step on `2.0.77`, so this is a second effect of 2.1's changed
+starting-resource layout on the bootstrap planner. Only the core seed
+`424242` passes today; the nightly seed matrix will be red until the
+steam/depot placement is made less dependent on the spawn layout.

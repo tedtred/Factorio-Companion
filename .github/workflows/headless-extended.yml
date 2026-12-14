@@ -14,7 +14,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: docker pull factoriotools/factorio:2.0.77
+      - run: docker pull factoriotools/factorio:2.1.25
       - name: Exercise service and save recovery
         run: python scripts/run_headless_60spm.py --science logistic --timeout 600
       - name: Exercise generic solid and fluid recovery

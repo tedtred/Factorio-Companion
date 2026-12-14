@@ -462,7 +462,7 @@ function site_context_summary(
         amount = tonumber(product.amount),
         amount_min = tonumber(product.amount_min),
         amount_max = tonumber(product.amount_max),
-        probability = tonumber(product.probability) or 1
+        probability = product_probability(product)
       })
     end
     return result

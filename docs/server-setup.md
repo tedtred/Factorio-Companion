@@ -1,7 +1,7 @@
 # Server Setup
 
-This project targets a dedicated/headless Factorio 2.0 server. The Docker
-compose file pins `factoriotools/factorio:2.0.77` and mounts this repo's `mods/`
+This project targets a dedicated/headless Factorio 2.1 server. The Docker
+compose file pins `factoriotools/factorio:2.1.25` and mounts this repo's `mods/`
 directory into the server. Space Age is optional; the legacy campaign fixture
 runs Base only.
 
@@ -34,7 +34,12 @@ Then start the stack:
 docker compose up --build
 ```
 
-Join the server on UDP port `34197`. RCON is exposed on TCP port `27015`.
+Join the server on UDP port `34197`. RCON is published on `127.0.0.1:27015`
+only, because an RCON client has full console control of the server. The
+companion container reaches it over the compose network as `factorio:27015`.
+Do not publish RCON on a public interface; tunnel to it (for example with SSH)
+if you need remote access, and replace the `change-me` password before the
+first start.
 
 ## Bridge Security
 
@@ -119,7 +124,7 @@ no-op integration plan.
 
 ## Fresh-World Acceptance
 
-Use this as the first campaign gate. It creates a normal Base 2.0.77 world from
+Use this as the first generated-world gate. It creates a normal Base 2.1.25 world from
 seed `424242`, disables enemy-base autoplace, and leaves all other map settings
 at their Factorio defaults:
 
@@ -149,7 +154,7 @@ power/mining/smelting remain the next campaign stage.
 
 ## 60 SPM Acceptance Scenario
 
-Docker must be available locally. The runner pins Factorio `2.0.77`, creates the
+Docker must be available locally. The runner pins Factorio `2.1.25`, creates the
 flat-Nauvis fixture, stages the deterministic plan without OpenAI, and approves it
 through a test-only helper mod:
 
@@ -207,9 +212,13 @@ The locked rail run additionally proves capability-fingerprint refresh,
 research-to-construction transition, worker recovery, schedule persistence, and
 delivery continuity.
 
-## Base 1.0 Campaign
+## Base 1.0 Campaign (parked)
 
-The stage-only contract smoke loads Base 2.0.77, binds the checked-in Factorio
+The Base 1.0 catalog campaign is no longer a release goal; see
+[base-1.0-campaign.md](base-1.0-campaign.md). The commands below still work
+and the stage-only smoke stays in core CI as a regression.
+
+The stage-only contract smoke loads Base 2.1.25, binds the checked-in Factorio
 1.0 catalog to live prototypes, creates civilian and military mission grants,
 and stages the selected architecture without OpenAI:
 

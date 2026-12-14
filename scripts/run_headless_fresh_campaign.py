@@ -38,6 +38,7 @@ from factorio_companion.domain.execution import ExecutionPhase, PackageStatus
 from factorio_companion.fresh_bootstrap import (
     BOOTSTRAP_RADIUS,
     BootstrapSite,
+    FreshBootstrapError,
     bootstrap_mission,
     bootstrap_worker_supply_targets,
     compile_power_direction_repair,
@@ -122,12 +123,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Bootstrap powered plates from the live Freeplay inventory on "
-            "a unique, unprepared Base 2.0.77 world."
+            "a unique, unprepared Base 2.1.25 world."
         )
     )
     parser.add_argument(
         "--image",
-        default="factoriotools/factorio:2.0.77",
+        default="factoriotools/factorio:2.1.25",
     )
     parser.add_argument("--seed", type=int, default=424242)
     parser.add_argument("--rcon-port", type=int, default=27042)
@@ -936,6 +937,15 @@ def survey_until_ready(
                 radius,
                 resource_sample_limit=512,
             )
+            try:
+                select_bootstrap_site(context, patches)
+            except FreshBootstrapError:
+                # The surveyed area holds every resource but no buildable
+                # district (for example ore fields ringing the spawn). Walk
+                # the next ring instead of failing on a legal map.
+                if ring < 4:
+                    continue
+                raise
             return bridge, context, sectors, patches
     raise RuntimeError(
         "physical survey reached the 384-tile mission boundary without "

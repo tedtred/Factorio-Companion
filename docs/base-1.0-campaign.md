@@ -1,12 +1,21 @@
 # Base 1.0 Autonomous Modular Factory Campaign
 
+> **Status: parked on 2026-12-14.** The Base 1.0 catalog campaign is no longer
+> a release goal. The project now targets a general in-game companion that
+> handles arbitrary player requests and modded content, measured by a task
+> benchmark rather than by this vanilla campaign. Nothing here is deleted: the
+> certified slices and the stage-only contract smoke stay in CI as regression
+> tests, and the campaign code keeps working. The gates in
+> [Parked Gates](#parked-gates) do not block a release.
+
 This document is the holding point for the first complete foreman campaign. It
 separates implemented contracts from physically certified behavior so a staged
 mission is never mistaken for a finished autonomous factory.
 
 ## Acceptance Contract
 
-- Runtime: pinned Factorio `2.0.77`, Base only.
+- Runtime: pinned Factorio `2.1.25`, Base only (ported from `2.0.77` on
+  2026-12-14; the measurements below were taken on `2.0.77`).
 - Start: a normal generated Base world with enemy bases disabled, no prepared
   terrain, granted research, created resources, powered depot, or fixture
   supply stock. Bootstrap begins from the ordinary starting inventory.
@@ -96,7 +105,12 @@ Preserved development saves:
 - `fc-smelting-correct-source-failure.zip`: pre-fix mixed-lane starvation
   evidence retained for regression diagnosis.
 
-## Open Release Gates
+## Parked Gates
+
+These were the open release gates when the campaign was parked. They are kept
+as a record of where the campaign stopped, not as a to-do list. Gate 5
+(byproducts and probabilistic recipes) is the one item that carries over to the
+general roadmap, where a general recipe solver replaces per-family work.
 
 1. Extend the certified fresh bootstrap into research and the first science
    stages without introducing prepared terrain, granted research, or fixture
@@ -122,7 +136,8 @@ Preserved development saves:
    20% power reserve, exact budgets, both-worker contribution, and all rail
    contracts under save/service recovery.
 9. Promote the full campaign to a nightly and release gate only after it passes
-   locally without shortcuts. Keep stage-only loading in core CI meanwhile.
+   locally without shortcuts. Stage-only loading stays in core CI as a
+   regression.
 
 ## Commands
 

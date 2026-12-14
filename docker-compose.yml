@@ -1,10 +1,13 @@
 services:
   factorio:
-    image: factoriotools/factorio:2.0.77
+    image: factoriotools/factorio:2.1.25
     container_name: factorio-companion-server
     ports:
       - "34197:34197/udp"
-      - "27015:27015/tcp"
+      # RCON grants full console control, so it is published on loopback only.
+      # The companion container reaches it over the compose network as
+      # factorio:27015 and does not need this mapping at all.
+      - "127.0.0.1:27015:27015/tcp"
     volumes:
       - ./server:/factorio
       - ./mods:/factorio/mods
