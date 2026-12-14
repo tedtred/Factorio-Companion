@@ -33,7 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tasks", default="", help="comma-separated task ids")
     parser.add_argument("--family", default="", help="comma-separated families")
     parser.add_argument("--pack", default="", help="comma-separated mod packs")
-    parser.add_argument("--image", default="factoriotools/factorio:2.0.77")
+    parser.add_argument("--image", default="factoriotools/factorio:2.1.25")
     parser.add_argument("--rcon-port", type=int, default=27060)
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--reasoner", default="", help="overrides FC_REASONER")
