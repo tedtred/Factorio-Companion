@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 
 from factorio_companion.application import CompanionRuntime
 from factorio_companion.domain.events import DurableEvent, EventPage
@@ -210,6 +211,34 @@ class ServiceTests(unittest.TestCase):
         )
         self.assertEqual(report.executions_advanced, 1)
         self.assertEqual(executions.active_calls, [])
+
+    def test_every_unfinished_package_is_stepped_each_cycle(self):
+        class WaitingExecutions(FakeExecutions):
+            def step_package(self, execution_id, package_id, maximum_actions=1):
+                self.step_calls.append((execution_id, package_id, maximum_actions))
+                current = self.values[execution_id]
+                return current, current.packages[0]
+
+        clock = [0.0]
+        current = replace(
+            execution(),
+            packages=(
+                PackageProgress("package-1", ("action-2",)),
+                PackageProgress("package-2", ("action-1",)),
+            ),
+        )
+        executions = WaitingExecutions((current,))
+        events = FakeEvents(
+            (DurableEvent(2, "plan_approved", 20, execution_id=current.id),)
+        )
+        runtime, _ = self.make_runtime(events, executions, clock)
+
+        runtime.run_once()
+
+        self.assertEqual(
+            [call[1] for call in executions.step_calls],
+            ["package-1", "package-2"],
+        )
 
     def test_recovery_reconciliation_is_bounded_and_not_every_cycle(self):
         clock = [0.0]

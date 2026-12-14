@@ -300,7 +300,10 @@ class RconExecutionAdapter:
             },
         )
         execution = decode_execution(_required_mapping(response, "execution"))
-        package_id_value = str(_required_mapping(response, "package").get("id", ""))
+        # While an execution is still inspecting, reserving or verifying, the
+        # bridge advances that phase and answers without a package. The
+        # requested package is then unchanged, so report it as it stands.
+        package_id_value = str(_mapping(response.get("package")).get("id", package_id))
         package = next(
             (value for value in execution.packages if value.id == package_id_value),
             None,
