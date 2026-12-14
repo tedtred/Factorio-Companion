@@ -18,6 +18,7 @@ from .foreman_tools import (
 )
 from .models import BridgeEvent, BuildIntent, WorldSnapshot
 from .persistence.store import CompanionStateStore
+from .toolbox.operations import COMPOSE_OPERATIONS_TOOL, REFUSE_TOOL
 
 LOGGER = logging.getLogger("factorio_companion.reasoners")
 
@@ -237,6 +238,8 @@ OPENAI_DECISION_TOOLS = [
         },
         "strict": True,
     },
+    COMPOSE_OPERATIONS_TOOL,
+    REFUSE_TOOL,
 ]
 
 
@@ -293,6 +296,8 @@ class ReasonerDecision:
     site_target: str = ""
     site_radius: float = 0.0
     site_upgrade_to: str = ""
+    missing_capability: str = ""
+    operations: tuple[dict[str, Any], ...] = ()
 
     @classmethod
     def from_dict(cls, data: dict) -> ReasonerDecision:
@@ -323,6 +328,12 @@ class ReasonerDecision:
             site_target=str(data.get("site_target", "")),
             site_radius=float(data.get("site_radius", 0.0) or 0.0),
             site_upgrade_to=str(data.get("site_upgrade_to", "")),
+            missing_capability=str(data.get("missing_capability", "")),
+            operations=tuple(
+                dict(value)
+                for value in data.get("operations") or ()
+                if isinstance(value, dict)
+            ),
         )
 
 
@@ -370,7 +381,7 @@ class RuleBasedReasoner:
                 site_radius=site_order.radius,
                 site_upgrade_to=site_order.upgrade_to,
             )
-        if _is_mission_request(lowered):
+        if is_mission_request(lowered):
             target = "rocket-launch" if _mentions_rocket_launch(lowered) else ""
             rail_outpost = _mentions_rail_outpost(lowered)
             legacy_campaign = _mentions_legacy_catalog_campaign(lowered)
@@ -478,7 +489,16 @@ class OpenAIReasoner:
                 "content": (
                     "You are Factorio Companion, a practical in-game teammate. "
                     "Use read-only inspection tools before making claims about live factory state. "
+                    "Never answer recipe, ingredient, usage or technology questions from memory, "
+                    "vanilla included: mods change them. Call search_catalog with the player's words, "
+                    "then what_makes, what_uses, what_unlocks or describe_prototype, and name prototypes "
+                    "exactly as those tools return them. "
                     "For build requests, gather enough evidence and call create_goal. "
+                    "When no production planner fits, such as placing buildings, call compose_operations "
+                    "with typed steps. "
+                    "If the request is ambiguous, call ask_clarifying_question. "
+                    "If no tool can carry it out, call refuse and name the missing ability, research "
+                    "or material. Never promise work you have no tool for. "
                     "For outcomes requiring multiple technology or construction stages, "
                     "call create_mission instead of create_goal. "
                     "To remove, upgrade, or repair things that are already built, "
@@ -641,10 +661,17 @@ def create_reasoner(
     tool_executor: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
     tool_registry: ForemanToolRegistry | None = None,
     state_store: CompanionStateStore | None = None,
+    wrap_offline: Callable[[Reasoner], Reasoner] | None = None,
 ) -> Reasoner:
+    """``wrap_offline`` lets the composition root put a catalog-aware
+    interpreter in front of the rule-based reasoner."""
+
     normalized = name.strip().lower()
+    offline: Reasoner = RuleBasedReasoner()
+    if wrap_offline is not None:
+        offline = wrap_offline(offline)
     if normalized in {"", "rule_based", "local", "mock"}:
-        return RuleBasedReasoner()
+        return offline
     if normalized in {"openai", "responses"}:
         return ResilientReasoner(
             OpenAIReasoner(
@@ -655,7 +682,8 @@ def create_reasoner(
                 tool_executor=tool_executor,
                 tool_registry=tool_registry,
                 state_store=state_store,
-            )
+            ),
+            offline,
         )
     return UnconfiguredExternalReasoner(normalized)
 
@@ -755,6 +783,27 @@ def _decision_from_tool_call(name: str, arguments: str) -> dict:
             "skill": args.get("skill", ""),
             "title": args.get("title", ""),
             "confidence": 0.75,
+        }
+    if name == "refuse":
+        return {
+            "intent": "refuse",
+            "reply": args.get("reply", ""),
+            "skill": "",
+            "title": "",
+            "missing_capability": args.get("missing_capability", ""),
+            "confidence": 1,
+        }
+    if name == "compose_operations":
+        return {
+            "intent": "create_mission",
+            "reply": args.get("reply", ""),
+            "skill": "",
+            "title": args.get("title", ""),
+            "mission_kind": "composed_operations",
+            "mission_objective": args.get("title", ""),
+            "operations": args.get("operations", []),
+            "allow_research": False,
+            "confidence": 1,
         }
     if name == "update_task":
         return {"intent": "reply", "reply": args.get("reply", ""), "skill": "", "title": "", "confidence": 0.5}
@@ -861,7 +910,7 @@ def _architecture_from_text(text: str) -> str:
     return "auto"
 
 
-def _is_mission_request(text: str) -> bool:
+def is_mission_request(text: str) -> bool:
     if _mentions_legacy_catalog_campaign(text):
         return True
     if _mentions_rocket_launch(text):

@@ -240,6 +240,7 @@ class HeadlessDriver:
             self.settings, reconciliation_seconds=0.25, actions_per_step=32
         )
         recorders: list[RecordingReasoner] = []
+        supervisor_records: list[dict[str, Any]] = []
 
         def record(reasoner: Reasoner) -> Reasoner:
             recorders.append(RecordingReasoner(reasoner))
@@ -265,14 +266,25 @@ class HeadlessDriver:
                     surface="nauvis",
                     order_id=ORDER_ID,
                     player_name="benchmark-player",
+                    position_x=task.standing_at[0],
+                    position_y=task.standing_at[1],
                 )
             )
             if result.reply and result.reply not in bridge.messages:
                 bridge.messages.append(result.reply)
+            if result.outcome == "refusal":
+                supervisor_records.append(
+                    {
+                        "intent": "refuse",
+                        "reply": result.reply,
+                        "missing_capability": result.missing_capability,
+                        "source": "supervisor",
+                    }
+                )
             self._drive(scenario, bridge, runtime, task, transcript)
         finally:
             transcript.replies = [value for value in bridge.messages if value]
-            transcript.decisions = list(recorders[0].decisions)
+            transcript.decisions = [*recorders[0].decisions, *supervisor_records]
             self._collect_state(bridge, transcript)
             self._collect_usage(store, transcript)
             try:

@@ -101,6 +101,9 @@ Tasks live in `benchmarks/<suite>.json`. One task:
   `set_water`, ...), or one of the shorthands `{"research": [...]}`,
   `{"supply": {item: count}}` (adds to the depot chest) and
   `{"preset": name}` (see `factorio_companion/benchmark/worlds.py`).
+- `standing_at` is `[x, y]`, where the player stands when they speak. Set it
+  for requests about existing buildings ("the belts", "the old furnaces"),
+  because those are resolved near the player. It defaults to the origin.
 - `measure_seconds` is game time to measure production over after the work
   completes.
 

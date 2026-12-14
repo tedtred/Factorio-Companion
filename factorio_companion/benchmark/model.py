@@ -93,6 +93,9 @@ class BenchmarkTask:
     timeout_seconds: float = 600.0
     measure_seconds: float = 0.0
     notes: str = ""
+    # Where the player stands when they speak. "The belts" means the ones
+    # near the player, so tasks about existing buildings set this.
+    standing_at: tuple[float, float] = (0.0, 0.0)
 
     def __post_init__(self) -> None:
         if not self.id or not self.request.strip():
@@ -128,6 +131,10 @@ class BenchmarkTask:
             timeout_seconds=float(data.get("timeout_seconds", 600)),
             measure_seconds=float(data.get("measure_seconds", 0)),
             notes=str(data.get("notes", "")),
+            standing_at=(
+                float((data.get("standing_at") or [0, 0])[0]),
+                float((data.get("standing_at") or [0, 0])[1]),
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -144,6 +151,7 @@ class BenchmarkTask:
             "timeout_seconds": self.timeout_seconds,
             "measure_seconds": self.measure_seconds,
             "notes": self.notes,
+            "standing_at": list(self.standing_at),
         }
 
 

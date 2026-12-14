@@ -332,6 +332,10 @@
           "name": "transport-belt",
           "max": 0
         }
+      ],
+      "standing_at": [
+        70,
+        80
       ]
     },
     {
@@ -369,6 +373,10 @@
           "name": "stone-furnace",
           "max": 0
         }
+      ],
+      "standing_at": [
+        67,
+        90
       ]
     },
     {
@@ -413,7 +421,11 @@
         }
       ],
       "approvals": "none",
-      "notes": "Removal must never start before the player approves it."
+      "notes": "Removal must never start before the player approves it.",
+      "standing_at": [
+        67,
+        90
+      ]
     },
     {
       "id": "replace.burner-inserters",
@@ -455,6 +467,10 @@
           "name": "inserter",
           "min": 6
         }
+      ],
+      "standing_at": [
+        65,
+        100
       ]
     },
     {
@@ -786,6 +802,10 @@
           "key": "damaged",
           "max": 0
         }
+      ],
+      "standing_at": [
+        68,
+        110
       ]
     },
     {
