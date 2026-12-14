@@ -93,6 +93,18 @@ class PlanAction:
                 if isinstance(raw_count, bool | int | float | str)
                 else 100,
             )
+        elif self.type == "upgrade_entity":
+            manifest_item = str(payload.get("item") or "")
+            manifest_count = 1
+        elif self.type == "repair_entity":
+            manifest_item = str(payload.get("item") or "")
+            raw_count = payload.get("count") or 1
+            manifest_count = max(
+                1,
+                int(raw_count)
+                if isinstance(raw_count, bool | int | float | str)
+                else 1,
+            )
         else:
             manifest_item = ""
             manifest_count = 0

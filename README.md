@@ -99,8 +99,26 @@ preview, then approve the exact revision from the Plans tab.
 /fc mission catalog             Show legacy catalog production progress
 /fc persona <description>        Set your companion's conversational style
 /fc alerts                       List active alerts
+/fc sources                      List chests and tanks the companion could draw from
+/fc sources adopt                Register those as inputs
 /fc pause|resume                 Pause or resume new orders
 ```
+
+## Existing Factories
+
+The companion can be added to a save that is already running. It reads what is
+built from live entities and prototypes, so vanilla and modded content are
+handled the same way. See `docs/existing-factories.md`.
+
+- Ask it to `upgrade the belts to fast belts`, `repair the walls`, or
+  `remove the old furnaces within 10 tiles`. It marks the exact entities,
+  stages a plan, and waits for `/fc approve <plan-id>`. Removal is always high
+  risk and never rides inside a mission.
+- Chests and tanks that already hold one material are discovered as sources
+  for materials you have not registered by hand. Set
+  `FC_AUTO_DISCOVER_SOURCES=false` to turn this off.
+- Workers still need one supply depot (`/fc supply add`) to fetch upgrade
+  items and repair tools from, and to return recovered materials to.
 
 ## State And Safety
 

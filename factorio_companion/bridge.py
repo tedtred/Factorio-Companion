@@ -17,6 +17,11 @@ from factorio_companion.domain.factory import (
     ModuleTemplate,
     RailNetworkSpec,
 )
+from factorio_companion.domain.factory_model import (
+    FactoryModel,
+    FactoryScan,
+    SourceCandidate,
+)
 from factorio_companion.domain.gameplay import (
     FluidEndpoint,
     InputEndpoint,
@@ -75,6 +80,9 @@ class FactorioBridge:
         self.secret = secret
         self.snapshot_radius = snapshot_radius
         self.protocol_version = protocol_version
+        # When set, mission planning registers discovered chests and tanks as
+        # sources for items that have no hand-registered input.
+        self.auto_discover_sources = False
         self._request_ids = itertools.count(1)
         self._requests = 0
         self._request_body_bytes = 0
@@ -282,6 +290,123 @@ class FactorioBridge:
                 ),
             }
         ).get("site_context", {})
+
+    def factory_model(
+        self,
+        surface: str,
+        force: str,
+        center: dict[str, float],
+        radius: int = 96,
+    ) -> FactoryModel:
+        """Summarize what the force has already built around a point."""
+
+        response = self._request(
+            {
+                "action": "factory_model",
+                "surface": surface,
+                "force": force,
+                "center": center,
+                "radius": radius,
+            }
+        )
+        return FactoryModel.from_wire(dict(response.get("factory_model") or {}))
+
+    def factory_scan(
+        self,
+        surface: str,
+        force: str,
+        center: dict[str, float],
+        radius: float,
+        *,
+        mode: str = "all",
+        names: tuple[str, ...] = (),
+        types: tuple[str, ...] = (),
+        max_entities: int = 4000,
+    ) -> FactoryScan:
+        """List existing entities, all, damaged, or upgradeable, in a square."""
+
+        entities: list[dict[str, Any]] = []
+        chains: dict[str, Any] = {}
+        header: dict[str, Any] = {}
+        cursor: int | None = None
+        while True:
+            request: dict[str, Any] = {
+                "action": "factory_entities",
+                "surface": surface,
+                "force": force,
+                "center": center,
+                "radius": radius,
+                "mode": mode,
+                "names": list(names),
+                "types": list(types),
+                "limit": 400,
+            }
+            if cursor is not None:
+                request["cursor"] = cursor
+            response = self._request(request)
+            header = header or response
+            entities.extend(dict(item) for item in response.get("entities", []))
+            chains.update(dict(response.get("upgrade_chains") or {}))
+            next_cursor = response.get("next_cursor")
+            if next_cursor in {None, ""} or len(entities) >= max_entities:
+                break
+            cursor = int(next_cursor)
+        return FactoryScan.from_wire(
+            {**header, "upgrade_chains": chains},
+            entities[:max_entities],
+        )
+
+    def discover_sources(
+        self,
+        surface: str,
+        force: str,
+        center: dict[str, float],
+        radius: int = 128,
+        items: tuple[str, ...] = (),
+    ) -> tuple[SourceCandidate, ...]:
+        """Find unregistered chests and tanks that could feed new production."""
+
+        response = self._request(
+            {
+                "action": "discover_sources",
+                "surface": surface,
+                "force": force,
+                "center": center,
+                "radius": radius,
+                "items": list(items),
+            }
+        )
+        return tuple(
+            SourceCandidate.item_from_wire(dict(value))
+            for value in response.get("inputs", [])
+        ) + tuple(
+            SourceCandidate.fluid_from_wire(dict(value))
+            for value in response.get("fluid_inputs", [])
+        )
+
+    def adopt_sources(
+        self,
+        surface: str,
+        force: str,
+        player_index: int,
+        candidates: tuple[SourceCandidate, ...],
+    ) -> dict[str, Any]:
+        """Register discovered sources as ordinary input contracts."""
+
+        payload = {
+            "surface": surface,
+            "force": force,
+            "player_index": player_index,
+            "inputs": [
+                value.to_wire() for value in candidates if value.kind == "item"
+            ],
+            "fluid_inputs": [
+                value.to_wire() for value in candidates if value.kind == "fluid"
+            ],
+        }
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        key = "adopt-sources:" + hashlib.sha256(canonical.encode()).hexdigest()
+        return self.request("adopt_sources", payload, idempotency_key=key)
 
     def world_profile(
         self,

@@ -9,6 +9,7 @@ from factorio_companion.domain.actions import (
     ActionKind,
     BuildEntity,
     ConfigureTrain,
+    DeconstructEntity,
     FuelTrain,
     GatherResource,
     HandCraft,
@@ -20,11 +21,14 @@ from factorio_companion.domain.actions import (
     RegisterFluid,
     RegisterInput,
     RegisterSupply,
+    RepairEntity,
     SetDirection,
     SetRecipe,
     SetStationName,
+    StowMaterials,
     SurveySector,
     TransferInventory,
+    UpgradeEntity,
 )
 
 PROTOCOL_VERSION = 2
@@ -107,6 +111,22 @@ ACTION_CODECS: Mapping[str, ActionContract] = {
     ActionKind.LAUNCH_ROCKET: ActionContract(
         ActionKind.LAUNCH_ROCKET,
         ("silo_position",),
+    ),
+    ActionKind.DECONSTRUCT_ENTITY: ActionContract(
+        ActionKind.DECONSTRUCT_ENTITY,
+        ("entity", "position", "unit_number"),
+    ),
+    ActionKind.UPGRADE_ENTITY: ActionContract(
+        ActionKind.UPGRADE_ENTITY,
+        ("entity", "position", "unit_number", "target", "item"),
+    ),
+    ActionKind.REPAIR_ENTITY: ActionContract(
+        ActionKind.REPAIR_ENTITY,
+        ("entity", "position", "unit_number", "item", "count"),
+    ),
+    ActionKind.STOW_MATERIALS: ActionContract(
+        ActionKind.STOW_MATERIALS,
+        ("position",),
     ),
 }
 
@@ -257,7 +277,33 @@ def _encode_payload(action: Action) -> dict[str, Any]:
                 "payload_item": action.payload_item,
             }
         )
+    if isinstance(action, DeconstructEntity):
+        return _target_dict(action)
+    if isinstance(action, UpgradeEntity):
+        return {
+            **_target_dict(action),
+            "target": action.target,
+            "item": action.item,
+        }
+    if isinstance(action, RepairEntity):
+        return {
+            **_target_dict(action),
+            "item": action.item,
+            "count": action.count,
+        }
+    if isinstance(action, StowMaterials):
+        return {"position": _point_dict(action.position)}
     raise ActionCodecError(f"unsupported action object: {type(action).__name__}")
+
+
+def _target_dict(
+    action: DeconstructEntity | UpgradeEntity | RepairEntity,
+) -> dict[str, Any]:
+    return {
+        "entity": action.entity,
+        "position": _point_dict(action.position),
+        "unit_number": action.unit_number,
+    }
 
 
 Decoder = Callable[[Mapping[str, Any], dict[str, Any]], Action]
@@ -383,6 +429,32 @@ _DECODERS: Mapping[ActionKind, Decoder] = {
         **c,
         silo_position=_point(p["silo_position"]),
         payload_item=str(p.get("payload_item", "satellite")),
+    ),
+    ActionKind.DECONSTRUCT_ENTITY: lambda p, c: DeconstructEntity(
+        **c,
+        entity=str(p["entity"]),
+        position=_point(p["position"]),
+        unit_number=int(p["unit_number"]),
+    ),
+    ActionKind.UPGRADE_ENTITY: lambda p, c: UpgradeEntity(
+        **c,
+        entity=str(p["entity"]),
+        position=_point(p["position"]),
+        unit_number=int(p["unit_number"]),
+        target=str(p["target"]),
+        item=str(p["item"]),
+    ),
+    ActionKind.REPAIR_ENTITY: lambda p, c: RepairEntity(
+        **c,
+        entity=str(p["entity"]),
+        position=_point(p["position"]),
+        unit_number=int(p["unit_number"]),
+        item=str(p["item"]),
+        count=int(p["count"]),
+    ),
+    ActionKind.STOW_MATERIALS: lambda p, c: StowMaterials(
+        **c,
+        position=_point(p["position"]),
     ),
 }
 

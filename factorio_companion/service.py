@@ -14,6 +14,7 @@ from factorio_companion.adapters import (
     RconMissionAdapter,
     RconWorldAdapter,
     ReasonerSupervisorAdapter,
+    SiteWorkStager,
     SQLiteConversationAdapter,
     SQLiteEventJournalAdapter,
 )
@@ -72,6 +73,7 @@ def build_service(settings: Settings) -> CompanionService:
         snapshot_radius=settings.snapshot_radius,
         protocol_version=2,
     )
+    bridge.auto_discover_sources = settings.auto_discover_sources
     try:
         store = CompanionStateStore(settings.state_path)
     except Exception:
@@ -100,7 +102,11 @@ def build_service(settings: Settings) -> CompanionService:
     messages = RconMessageAdapter(bridge)
     orders = HandleOrder(
         RconWorldAdapter(bridge),
-        ReasonerSupervisorAdapter(reasoner, mission_stager=mission_supervisor),
+        ReasonerSupervisorAdapter(
+            reasoner,
+            mission_stager=mission_supervisor,
+            site_work_stager=SiteWorkStager(bridge),
+        ),
         missions,
         conversations,
         messages,

@@ -6,7 +6,8 @@ schema `1`, and `PlanRevision` schema `6`.
 
 ## Compatibility Boundary
 
-- Start 2.0 with a newly generated save and a new SQLite database.
+- Start 2.0 with a new SQLite database. The mod may be added to a newly
+  generated save or to an existing save that never had Companion 1.x.
 - A 1.x save or database is detected and left untouched. Companion remains
   inert and reports the fresh-save requirement.
 - There is no migration or reset command.

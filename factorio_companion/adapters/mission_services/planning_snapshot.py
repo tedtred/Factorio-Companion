@@ -8,10 +8,50 @@ from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 from factorio_companion.contracts.models.topology import PlanSketch
+from factorio_companion.domain.factory_model import SourceCandidate
 from factorio_companion.domain.mission import MissionState
 from factorio_companion.models import Position, WorldSnapshot
 from factorio_companion.planning.catalog import PrototypeCatalog
 from factorio_companion.planning.kernel import ProceduralPlanner
+
+MAX_DISCOVERY_RADIUS = 512
+MAX_ADOPTED_SOURCES = 24
+MAX_SOURCES_PER_MATERIAL = 2
+
+
+def select_discovered_sources(
+    candidates: tuple[SourceCandidate, ...],
+    *,
+    registered_items: set[str],
+    registered_fluids: set[str],
+) -> tuple[SourceCandidate, ...]:
+    """Pick the best few candidates for each material without a contract."""
+
+    ranked = sorted(
+        candidates,
+        key=lambda value: (
+            not value.sustained,
+            -value.rate_per_minute,
+            value.distance,
+            value.unit_number,
+        ),
+    )
+    per_material: dict[tuple[str, str], int] = {}
+    chosen: list[SourceCandidate] = []
+    for candidate in ranked:
+        registered = (
+            registered_items if candidate.kind == "item" else registered_fluids
+        )
+        key = (candidate.kind, candidate.material)
+        if candidate.material in registered or candidate.rate_per_minute < 1:
+            continue
+        if per_material.get(key, 0) >= MAX_SOURCES_PER_MATERIAL:
+            continue
+        per_material[key] = per_material.get(key, 0) + 1
+        chosen.append(candidate)
+        if len(chosen) >= MAX_ADOPTED_SOURCES:
+            break
+    return tuple(chosen)
 
 
 class PlanningWorldPort(Protocol):
@@ -132,6 +172,70 @@ class PreparePlanningSnapshot:
         )
 
     def _material_sources(
+        self,
+        mission: MissionState,
+        scope: SurveyScope,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        endpoints, fluid_endpoints = self._registered_sources(mission, scope)
+        if self._adopt_discovered_sources(
+            mission,
+            scope,
+            endpoints,
+            fluid_endpoints,
+        ):
+            endpoints, fluid_endpoints = self._registered_sources(mission, scope)
+        return endpoints, fluid_endpoints
+
+    def _adopt_discovered_sources(
+        self,
+        mission: MissionState,
+        scope: SurveyScope,
+        endpoints: list[dict[str, Any]],
+        fluid_endpoints: list[dict[str, Any]],
+    ) -> bool:
+        """Register existing chests and tanks for materials nobody registered.
+
+        A hand-registered input always wins: discovery only fills materials
+        that have no contract yet. The contract records where material may be
+        taken from; anything built against it still needs an approved plan.
+        """
+
+        discover = getattr(self._world, "discover_sources", None)
+        adopt = getattr(self._world, "adopt_sources", None)
+        if (
+            not getattr(self._world, "auto_discover_sources", False)
+            or not callable(discover)
+            or not callable(adopt)
+        ):
+            return False
+        try:
+            candidates: tuple[SourceCandidate, ...] = discover(
+                scope.surface,
+                mission.spec.force,
+                scope.center.to_dict(),
+                min(MAX_DISCOVERY_RADIUS, scope.radius),
+            )
+            chosen = select_discovered_sources(
+                candidates,
+                registered_items={str(value.get("item", "")) for value in endpoints},
+                registered_fluids={
+                    str(value.get("fluid", "")) for value in fluid_endpoints
+                },
+            )
+            if not chosen:
+                return False
+            adopt(
+                scope.surface,
+                mission.spec.force,
+                mission.spec.owner_player,
+                chosen,
+            )
+        except RuntimeError:
+            # Discovery is an aid; planning continues with registered inputs.
+            return False
+        return True
+
+    def _registered_sources(
         self,
         mission: MissionState,
         scope: SurveyScope,

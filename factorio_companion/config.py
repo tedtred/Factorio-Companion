@@ -24,6 +24,7 @@ class Settings:
     max_workers_per_player_surface: int = 2
     reconciliation_seconds: float = 30.0
     actions_per_step: int = 8
+    auto_discover_sources: bool = True
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -59,6 +60,10 @@ class Settings:
             ),
             actions_per_step=int(
                 os.getenv("FC_ACTIONS_PER_STEP", str(cls.actions_per_step))
+            ),
+            auto_discover_sources=_env_bool(
+                "FC_AUTO_DISCOVER_SOURCES",
+                cls.auto_discover_sources,
             ),
         )
 

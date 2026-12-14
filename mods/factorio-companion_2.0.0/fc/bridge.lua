@@ -502,6 +502,20 @@ register_bridge_operation(
   "site_context", "query", "read", bridge_site_context, true
 )
 register_bridge_operation(
+  "factory_model", "query", "read", mission_api.bridge_factory_model
+)
+register_bridge_operation(
+  "factory_entities", "query", "read", mission_api.bridge_factory_entities,
+  true
+)
+register_bridge_operation(
+  "discover_sources", "query", "read", mission_api.bridge_discover_sources
+)
+register_bridge_operation(
+  "adopt_sources", "mutation", "plan", mission_api.bridge_adopt_sources,
+  false, true
+)
+register_bridge_operation(
   "world_profile", "query", "read", mission_api.bridge_world_profile
 )
 register_bridge_operation(

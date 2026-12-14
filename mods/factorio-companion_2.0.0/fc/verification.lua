@@ -159,6 +159,7 @@ function validate_execution_preconditions(state, task, surface, force)
     return false, input_error
   end
   if not mission_api.task_uses_bootstrap_supply(task) and
+    not mission_api.is_site_work_plan(plan) and
     not has_power_anchor(task, plan, surface, force) then
     return false, "no reachable existing electric-pole anchor remains near the approved footprint"
   end
@@ -1589,6 +1590,9 @@ function verify_task_plan(state, task, surface, force)
   local plan = state.plans[task.plan_id]
   if plan == nil then
     return "blocked", "plan is missing during verification"
+  end
+  if mission_api.is_site_work_plan(plan) then
+    return mission_api.verify_site_work(plan, surface, force)
   end
   local verification = task.verification_state or {}
   task.verification_state = verification

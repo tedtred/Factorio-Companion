@@ -148,6 +148,17 @@ end
 
 function announce_plan(plan)
   local player = find_player(plan.target_player)
+  if mission_api.is_site_work_plan(plan) then
+    print_to_player(
+      player,
+      "Companion drafted " .. plan.id .. ": " ..
+        tostring(plan.title or "Site work") .. " (" ..
+        mission_api.site_work_summary_text(plan) ..
+        "; red marks removals, yellow upgrades, green repairs). Use /fc approve " ..
+        plan.id .. " after reviewing it."
+    )
+    return
+  end
   local noun = "preview entities"
   local message = "Companion drafted " .. plan.id .. ": " .. tostring(plan.title or "Untitled plan") ..
     " (" .. #(plan.entity_ghosts or {}) .. " " .. noun .. ", " .. #(plan.tile_ghosts or {}) ..
@@ -234,6 +245,7 @@ render_plan_preview = function(plan)
       end
     end
   end
+  mission_api.render_site_work_preview(plan, player, surface, objects)
   state.preview_renderings[key] = objects
   return #objects
 end
@@ -725,6 +737,14 @@ function bridge_stage_plan(payload)
     return {ok = false, error = "execution requires at least one work package"}
   end
   local mission_context = nil
+  if trim(plan.mission_id) ~= "" and
+    mission_api.plan_removes_entities(plan) then
+    return {
+      ok = false,
+      error = "plans that remove entities always need their own approval " ..
+        "and cannot be auto-granted inside a mission"
+    }
+  end
   if trim(plan.mission_id) ~= "" then
     local mission_ok, mission_error, context =
       mission_api.validate_subplan(plan, execution)
