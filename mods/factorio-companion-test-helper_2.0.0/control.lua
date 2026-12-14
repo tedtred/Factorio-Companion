@@ -13,6 +13,7 @@ local function call_companion(method, payload)
 end
 
 local mutations = require("mutations")
+local benchmark_probe = require("probe")
 
 local function probe_inserter_directions()
   local surface = game.surfaces.nauvis or game.surfaces[1]
@@ -509,12 +510,12 @@ commands.add_command("fctest", "Fixture-only RCON bridge.", function(command)
     probe_miners = "probe_mining_directions",
     probe_assembler_inserters = "probe_assembler_inserter_connections"
   }
-  if allowed[method] == nil and method ~= "mutate" then
+  if allowed[method] == nil and method ~= "mutate" and method ~= "probe" then
     rcon.print(helpers.table_to_json({ok = false, error = "unknown fixture action"}))
     return
   end
   local payload = argument
-  if method == "mutate" or method == "watch" then
+  if method == "mutate" or method == "watch" or method == "probe" then
     local ok, decoded = pcall(helpers.json_to_table, argument)
     if not ok then
       rcon.print(helpers.table_to_json({ok = false, error = "invalid fixture JSON"}))
@@ -525,6 +526,8 @@ commands.add_command("fctest", "Fixture-only RCON bridge.", function(command)
   local result
   if method == "mutate" then
     result = mutations.dispatch(payload, call_companion)
+  elseif method == "probe" then
+    result = benchmark_probe.run(payload)
   elseif method == "watch" then
     result = enable_spectator_mode(payload)
   elseif method == "spectator_status" then

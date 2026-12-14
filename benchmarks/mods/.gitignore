@@ -1,0 +1,3 @@
+# Mod archives for non-bundled benchmark packs go in benchmarks/mods/<pack>/.
+*
+!.gitignore

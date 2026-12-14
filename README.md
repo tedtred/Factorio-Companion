@@ -76,6 +76,17 @@ Select a different chest before each input command. `/fc` opens the in-game pane
 Enter a goal such as `build 60 logistic science per minute`, inspect its private
 preview, then approve the exact revision from the Plans tab.
 
+## Task Benchmark
+
+Competence is measured by a task benchmark: player requests run through the
+real service against a headless server and scored on how they end. It is the
+release gate. See [docs/benchmark.md](docs/benchmark.md) and the recorded
+[baseline](docs/benchmark-baseline-v0.md).
+
+```powershell
+python scripts/run_benchmark.py --jobs 4
+```
+
 ## Commands
 
 ```text

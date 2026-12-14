@@ -423,6 +423,64 @@ local function create_power_poles(spec)
   return {ok = true, poles = created}
 end
 
+-- Builds existing-factory fixtures for the task benchmark. Each entry places
+-- one entity, or a straight line of them when it has both "from" and "to".
+local function create_entities(spec)
+  local surface = surface_for(spec.surface)
+  local force = force_for(spec.force)
+  local entries = spec.entities or {}
+  if type(entries) ~= "table" or #entries == 0 or #entries > MAX_POSITIONS then
+    return {ok = false, error = "create_entities accepts 1 to 64 entries"}
+  end
+  local created = 0
+  for _, entry in ipairs(entries) do
+    local name = tostring(entry.name or "")
+    if prototypes.entity[name] == nil then
+      return {ok = false, error = "unknown fixture entity " .. name}
+    end
+    local first = position(entry.from or entry.position)
+    local last = position(entry.to or entry.from or entry.position)
+    if first == nil or last == nil then
+      return {ok = false, error = "invalid fixture entity position for " .. name}
+    end
+    local step = math.max(1, math.floor(tonumber(entry.step) or 1))
+    local count = math.floor(math.max(
+      math.abs(last.x - first.x),
+      math.abs(last.y - first.y)
+    ) / step)
+    if count > 256 then
+      return {ok = false, error = "fixture entity line is too long"}
+    end
+    local dx = last.x > first.x and step or last.x < first.x and -step or 0
+    local dy = last.y > first.y and step or last.y < first.y and -step or 0
+    for index = 0, count do
+      local entity = surface.create_entity({
+        name = name,
+        position = {x = first.x + dx * index, y = first.y + dy * index},
+        direction = defines.direction[tostring(entry.direction or "north")],
+        force = force,
+        recipe = entry.recipe,
+        raise_built = true
+      })
+      if entity == nil or not entity.valid then
+        return {ok = false, error = "fixture could not create " .. name}
+      end
+      local ratio = tonumber(entry.health_ratio)
+      if ratio ~= nil and entity.health ~= nil then
+        entity.health = math.max(1, entity.max_health * ratio)
+      end
+      for item, raw_count in pairs(entry.items or {}) do
+        entity.insert({
+          name = tostring(item),
+          count = math.max(1, math.floor(tonumber(raw_count) or 1))
+        })
+      end
+      created = created + 1
+    end
+  end
+  return {ok = true, created = created}
+end
+
 local function create_input(spec, call_companion)
   local surface = surface_for(spec.surface)
   local force = force_for(spec.force)
@@ -699,6 +757,7 @@ local handlers = {
   research_technologies = research_technologies,
   create_resources = create_resources,
   create_power_poles = create_power_poles,
+  create_entities = create_entities,
   create_ready_silo = create_ready_silo,
   obstruct = obstruct,
   clear_obstructions = clear_obstructions

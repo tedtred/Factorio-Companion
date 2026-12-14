@@ -32,7 +32,11 @@ from factorio_companion.persistence.store import (
     CompanionStateStore,
     FreshDatabaseRequired,
 )
-from factorio_companion.reasoners import OPENAI_OBSERVATION_TOOLS, create_reasoner
+from factorio_companion.reasoners import (
+    OPENAI_OBSERVATION_TOOLS,
+    Reasoner,
+    create_reasoner,
+)
 
 LOGGER = logging.getLogger("factorio_companion")
 
@@ -78,16 +82,49 @@ def build_service(settings: Settings) -> CompanionService:
         bridge.close()
         raise
 
-    tool_registry = _inspection_registry(bridge, store)
-    reasoner = create_reasoner(
-        settings.reasoner,
-        api_key=settings.openai_api_key,
-        model=settings.openai_model,
-        reasoning_effort=settings.openai_reasoning_effort,
-        store_responses=settings.openai_store,
-        tool_registry=tool_registry,
-        state_store=store,
+    return build_service_from(bridge, store, settings)
+
+
+def build_service_from(
+    bridge: FactorioBridge,
+    store: CompanionStateStore,
+    settings: Settings,
+    *,
+    reasoner: Reasoner | None = None,
+) -> CompanionService:
+    """Wire the runtime around an already-open bridge and state store.
+
+    The task benchmark calls this with a recording bridge so it measures the
+    same wiring the shipped service runs.
+    """
+
+    _, runtime = build_runtime(bridge, store, settings, reasoner=reasoner)
+    return CompanionService(
+        runtime,
+        close_callbacks=(store.close, bridge.close),
     )
+
+
+def build_runtime(
+    bridge: FactorioBridge,
+    store: CompanionStateStore,
+    settings: Settings,
+    *,
+    reasoner: Reasoner | None = None,
+    wrap_reasoner: Callable[[Reasoner], Reasoner] | None = None,
+) -> tuple[HandleOrder, CompanionRuntime]:
+    if reasoner is None:
+        reasoner = create_reasoner(
+            settings.reasoner,
+            api_key=settings.openai_api_key,
+            model=settings.openai_model,
+            reasoning_effort=settings.openai_reasoning_effort,
+            store_responses=settings.openai_store,
+            tool_registry=_inspection_registry(bridge, store),
+            state_store=store,
+        )
+    if wrap_reasoner is not None:
+        reasoner = wrap_reasoner(reasoner)
     missions = RconMissionAdapter(bridge)
     telemetry = InMemoryTelemetryAdapter()
     mission_supervisor = EventDrivenMissionSupervisor(
@@ -115,10 +152,7 @@ def build_service(settings: Settings) -> CompanionService:
         reconciliation_seconds=settings.reconciliation_seconds,
         actions_per_step=settings.actions_per_step,
     )
-    return CompanionService(
-        runtime,
-        close_callbacks=(store.close, bridge.close),
-    )
+    return orders, runtime
 
 
 def _inspection_registry(

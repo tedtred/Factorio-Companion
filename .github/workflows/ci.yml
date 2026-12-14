@@ -84,6 +84,7 @@ jobs:
       - name: Run bridge, service, model, and Lua regressions
         run: >-
           python -m unittest -v
+          tests.test_benchmark
           tests.test_bridge
           tests.test_campaign_models
           tests.test_capability_coverage
@@ -260,3 +261,29 @@ jobs:
         with:
           name: headless-rail-outpost-unlocked
           path: artifacts/headless-rail-outpost-unlocked
+
+  task-benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Pull pinned Factorio runtime
+        run: docker pull factoriotools/factorio:2.0.77
+      - name: Run the task benchmark against its recorded baseline
+        run: python scripts/run_benchmark.py --gate --jobs 2
+      - name: Publish the score
+        if: always()
+        run: cat artifacts/benchmark/results.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: task-benchmark
+          path: |
+            artifacts/benchmark/results.md
+            artifacts/benchmark/results.json
+            artifacts/benchmark/tasks/*/transcript.json
+            artifacts/benchmark/tasks/*/factorio.log
