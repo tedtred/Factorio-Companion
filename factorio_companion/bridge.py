@@ -208,12 +208,30 @@ class FactorioBridge:
             "resources",
             {"catalog_type": "resources", "force": force, "limit": page_size},
         )
+        fluids = self._collect_pages(
+            "catalog",
+            "fluids",
+            {"catalog_type": "fluids", "force": force, "limit": page_size},
+        )
         return {
             "recipes": recipes,
             "machines": machines,
             "items": items,
             "entities": entities,
             "resources": resources,
+            "fluids": fluids,
+        }
+
+    def active_mods(self, page_size: int = 200) -> dict[str, str]:
+        """Name and version of every mod active in the running game."""
+        return {
+            str(value.get("name", "")): str(value.get("version", ""))
+            for value in self._collect_pages(
+                "catalog",
+                "mods",
+                {"catalog_type": "mods", "limit": page_size},
+            )
+            if value.get("name")
         }
 
     def inputs(

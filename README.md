@@ -22,6 +22,9 @@ The model can interpret goals and explain tradeoffs, but it cannot emit Lua or m
 - Compile plans through a neutral Blueprint IR with deterministic transforms,
   sparse collision queries, template caching, native blueprint strings, and an
   optional Draftsman diagnostics adapter.
+- Plan modded items and recipes from live prototypes: byproduct and chance
+  yields, fluid temperatures, fuel-burning machines, furnaces and renamed
+  basic entities. See [mod-aware planning](docs/mod-aware-planning.md).
 - Render proposed entities privately without creating construction-bot ghosts.
 - Bind approval to the exact plan revision that the player reviewed.
 - Reserve build areas and real supplied materials.

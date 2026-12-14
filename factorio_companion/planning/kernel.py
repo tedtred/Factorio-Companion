@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from typing import Any, Protocol
 
@@ -34,8 +34,9 @@ from factorio_companion.geometry.routing import (
 )
 from factorio_companion.models import Direction, Position, WorldSnapshot
 
-from .catalog import PrototypeCatalog, RecipeSpec
+from .catalog import MachineSpec, PrototypeCatalog, RecipeSpec
 from .packages import make_work_packages
+from .roles import RoleResolver, RoleUnavailableError
 from .solid_layout import compile_solid_layout
 from .solid_planning import connected_general_solid_plan
 from .types import MissingInputError, ProductionNode
@@ -187,6 +188,57 @@ class ProceduralPlanner:
             revision,
             target_item,
             target_rate,
+            endpoints,
+            allocations,
+            nodes,
+        )
+
+    def plan_from_nodes(
+        self,
+        goal: GoalSpec,
+        snapshot: WorldSnapshot,
+        catalog: PrototypeCatalog,
+        nodes: list[ProductionNode],
+        requirements: dict[str, float],
+        revision: int = 1,
+    ) -> PlanRevision:
+        """Lay out an already solved solid recipe graph.
+
+        The recipe solver decides what to craft and at what rate; this only
+        allocates the registered inputs and compiles the connected layout.
+        """
+        target_item = goal.target_item
+        endpoints = tuple(
+            sorted(
+                (
+                    endpoint
+                    for value in snapshot.input_endpoints
+                    for endpoint in (
+                        value
+                        if isinstance(value, InputEndpoint)
+                        else InputEndpoint.from_dict(value),
+                    )
+                    if endpoint.force == goal.force
+                    and endpoint.surface == goal.surface
+                    and endpoint.item != target_item
+                ),
+                key=lambda endpoint: (
+                    endpoint.item,
+                    endpoint.position.x,
+                    endpoint.position.y,
+                    endpoint.id,
+                ),
+            )
+        )
+        allocations = self.allocate_inputs(endpoints, requirements)
+        return self._connected_general_solid_plan(
+            goal,
+            snapshot,
+            catalog,
+            select_anchor(goal, snapshot),
+            revision,
+            target_item,
+            float(goal.target_rate or 0),
             endpoints,
             allocations,
             nodes,
@@ -706,33 +758,21 @@ class ProceduralPlanner:
     ) -> None:
         if not catalog.strict_entities:
             return
-        alternatives = {
-            "transport belt": ("transport-belt",),
-            "solid-item inserter": (
-                "fast-inserter",
-                "bulk-inserter",
-                "inserter",
-            ),
-            "output chest": (
-                "steel-chest",
-                "iron-chest",
-                "wooden-chest",
-            ),
-            "compact electric pole": (
-                "medium-electric-pole",
-                "small-electric-pole",
-            ),
+        resolver = RoleResolver(catalog)
+        roles: dict[str, Callable[[], object]] = {
+            "transport belt": resolver.belt,
+            "solid-item inserter": resolver.inserter,
+            "output chest": resolver.chest,
+            "compact electric pole": resolver.pole,
         }
         if any(len(node.recipe.ingredients) >= 2 for node in nodes):
-            alternatives["long-handed inserter"] = ("long-handed-inserter",)
-        missing = [
-            role
-            for role, names in alternatives.items()
-            if not any(
-                name in catalog.entities and catalog.entities[name].available
-                for name in names
-            )
-        ]
+            roles["long-handed inserter"] = lambda: resolver.inserter(reach=2)
+        missing = []
+        for role, resolve in roles.items():
+            try:
+                resolve()
+            except RoleUnavailableError:
+                missing.append(role)
         if missing:
             raise ValueError(
                 "the solid-item compiler has no currently placeable "
@@ -1202,89 +1242,122 @@ class ProceduralPlanner:
                 expand(ingredient.name, ingredient_rate, depth + 1, next_path)
 
         expand(target_item, target_rate, 0, frozenset())
-        nodes: list[ProductionNode] = []
-        for recipe_name in reversed(expansion_order):
-            recipe = recipes_by_name[recipe_name]
-            crafts_per_minute = crafts_by_recipe[recipe_name]
-            ingredient_rates = sorted(
-                (
-                    crafts_per_minute * ingredient.amount
-                    for ingredient in recipe.ingredients
-                ),
-                reverse=True,
+        return [
+            ProceduralPlanner.size_solid_node(
+                catalog,
+                recipes_by_name[recipe_name],
+                crafts_by_recipe[recipe_name],
+                surface,
             )
-            port_capacities = (
-                (120.0,) * len(ingredient_rates)
-                if len(ingredient_rates) > 5
-                else (
-                    120.0 * 2,
-                    60.0,
-                    120.0 * 2,
-                    60.0,
-                    120.0,
-                )
+            for recipe_name in reversed(expansion_order)
+        ]
+
+    @staticmethod
+    def size_solid_node(
+        catalog: PrototypeCatalog,
+        recipe: RecipeSpec,
+        crafts_per_minute: float,
+        surface: str,
+    ) -> ProductionNode:
+        """Choose the machine and machine count for one solid recipe.
+
+        Every candidate comes from the live catalog by crafting category. An
+        electric machine is preferred over a fuel-burning one; among those,
+        the choice that overshoots the requested rate least wins.
+        """
+        ingredient_rates = sorted(
+            (
+                crafts_per_minute * ingredient.amount
+                for ingredient in recipe.ingredients
+            ),
+            reverse=True,
+        )
+        port_capacities = (
+            (120.0,) * len(ingredient_rates)
+            if len(ingredient_rates) > 5
+            else (
+                120.0 * 2,
+                60.0,
+                120.0 * 2,
+                60.0,
+                120.0,
             )
-            handling_count = max(
+        )
+        handling_count = max(
+            (
+                math.ceil(rate / port_capacities[index])
+                for index, rate in enumerate(ingredient_rates)
+            ),
+            default=1,
+        )
+        output_rate = crafts_per_minute * recipe.products[0].amount
+        handling_count = max(handling_count, math.ceil(output_rate / (120.0 * 3)))
+        machine_options: dict[str, MachineSpec] = {}
+        for category in recipe.all_categories:
+            try:
+                candidates = catalog.machines_for_category(category, surface)
+            except ValueError:
+                if len(recipe.all_categories) == 1:
+                    raise
+                continue
+            for machine in candidates:
+                if (
+                    machine.entity_type in {"assembling-machine", "furnace", ""}
+                    and not machine.hidden
+                    and machine.fixed_recipe in {"", recipe.name}
+                ):
+                    machine_options[machine.name] = machine
+        if not machine_options:
+            raise ValueError(f"{recipe.name} requires an unsupported machine type")
+        standard = {
+            name: machine
+            for name, machine in machine_options.items()
+            if (machine.width, machine.height) == (3, 3)
+        }
+        # The compact templates are drawn around a 3x3 machine, so one of
+        # that size is used whenever the recipe allows it.
+        machine_options = standard or machine_options
+        machine, machine_count = min(
+            (
                 (
-                    math.ceil(rate / port_capacities[index])
-                    for index, rate in enumerate(ingredient_rates)
-                ),
-                default=1,
-            )
-            output_rate = crafts_per_minute * recipe.products[0].amount
-            handling_count = max(handling_count, math.ceil(output_rate / (120.0 * 3)))
-            machine_options = [
-                machine
-                for machine in catalog.machines_for_category(
-                    recipe.category,
-                    surface,
-                )
-                if machine.entity_type in {"assembling-machine", ""}
-            ]
-            if not machine_options:
-                raise ValueError(f"{recipe.name} requires an unsupported machine type")
-            machine, machine_count = min(
-                (
-                    (
-                        machine,
-                        max(
-                            1,
-                            handling_count,
-                            math.ceil(
-                                crafts_per_minute
-                                * recipe.energy
-                                / (60 * machine.crafting_speed)
-                            ),
+                    machine,
+                    max(
+                        1,
+                        handling_count,
+                        math.ceil(
+                            crafts_per_minute
+                            * recipe.energy
+                            / (60 * machine.crafting_speed)
                         ),
-                    )
-                    for machine in machine_options
-                ),
-                key=lambda value: (
-                    round(
-                        value[1]
-                        * 60
-                        * value[0].crafting_speed
-                        / recipe.energy
-                        * recipe.products[0].amount
-                        - output_rate,
-                        9,
                     ),
-                    value[1],
-                    value[1] * value[0].energy_usage_kw,
-                    value[0].name,
+                )
+                for machine in machine_options.values()
+            ),
+            key=lambda value: (
+                value[0].burns_fuel,
+                round(
+                    value[1]
+                    * 60
+                    * value[0].crafting_speed
+                    / recipe.energy
+                    * recipe.products[0].amount
+                    - output_rate,
+                    9,
                 ),
-            )
-            if len(recipe.ingredients) >= 2 and catalog.strict_entities:
-                long_inserter = catalog.entities.get("long-handed-inserter")
-                if long_inserter is None or not long_inserter.available:
-                    raise ValueError(
-                        f"{recipe.name} requires a currently placeable "
-                        "long-handed inserter"
-                    )
-            nodes.append(
-                ProductionNode(recipe, machine, crafts_per_minute, machine_count)
-            )
-        return nodes
+                value[1],
+                value[1] * value[0].energy_usage_kw,
+                value[0].name,
+            ),
+        )
+        if len(recipe.ingredients) >= 2 and catalog.strict_entities:
+            try:
+                RoleResolver(catalog).inserter(reach=2)
+            except RoleUnavailableError as exc:
+                raise ValueError(
+                    f"{recipe.name} requires a currently placeable "
+                    "long-handed inserter"
+                ) from exc
+        return ProductionNode(recipe, machine, crafts_per_minute, machine_count)
 
     @staticmethod
     def _layout_nodes(

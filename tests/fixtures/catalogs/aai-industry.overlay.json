@@ -1,0 +1,35 @@
+{
+ "entities": [
+  {
+   "available": true,
+   "collision_box": {
+    "left_top": {
+     "x": -0.4,
+     "y": -0.4
+    },
+    "right_bottom": {
+     "x": 0.4,
+     "y": 0.4
+    }
+   },
+   "item": "small-iron-electric-pole",
+   "max_wire_distance": 7.5,
+   "name": "small-iron-electric-pole",
+   "supply_area_distance": 2.5,
+   "type": "electric-pole"
+  }
+ ],
+ "fluids": {},
+ "machines": {
+  "burner-assembling-machine": {
+   "entity_type": "assembling-machine"
+  },
+  "fuel-processor": {
+   "entity_type": "furnace"
+  },
+  "industrial-furnace": {
+   "entity_type": "furnace"
+  }
+ },
+ "note": "Geometry of AAI Industry 0.7.5 prototypes that neither FactorioLab data nor the base-game dump carries."
+}

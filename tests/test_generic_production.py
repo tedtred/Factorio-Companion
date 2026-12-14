@@ -562,7 +562,10 @@ class GenericProductionTests(unittest.TestCase):
         ] = 100
         catalog = PrototypeCatalog.from_dict(catalog_payload)
 
-        with self.assertRaisesRegex(ValueError, "temperature mechanics"):
+        with self.assertRaisesRegex(
+            ValueError,
+            "lubricant at 100 degrees or hotter.*unknown temperature",
+        ):
             GenericProductionCompiler(
                 catalog,
                 ProceduralPlanner(catalog),

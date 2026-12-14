@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -68,6 +69,9 @@ def classify_capability_coverage(
             or machine.get("type")
             or "assembling-machine"
         )
+        if machine_type == "furnace" and _footprint(machine) == (3, 3):
+            # Laid out exactly like an assembling machine of the same size.
+            machine_type = "furnace-3x3"
         for category in (
             machine.get("categories")
             or [machine.get("category", "crafting")]
@@ -173,26 +177,29 @@ def _classify_recipe(
             **base,
             mechanic_family="multi-output",
             support_status="specialized",
-            unsupported_reason="multi-output recipes require a byproduct capability",
+            unsupported_reason=(
+                "rates are solved for multi-output recipes, but no layout "
+                "carries a second output away from the machine yet"
+            ),
         )
     product = products[0]
-    if float(product.get("probability", 1) or 1) != 1:
-        return CapabilityCoverage(
-            **base,
-            mechanic_family="probabilistic",
-            support_status="specialized",
-            unsupported_reason="probabilistic products require a stochastic capability",
-        )
-    if _has_temperature_constraint(product) or any(
-        _has_temperature_constraint(ingredient)
-        for ingredient in ingredients
-    ):
+    probabilistic = float(product.get("probability", 1) or 1) != 1 or (
+        product.get("amount_min") is not None
+        and product.get("amount_min") != product.get("amount_max")
+    )
+    if _has_temperature_constraint(product):
         return CapabilityCoverage(
             **base,
             mechanic_family="temperature",
             support_status="specialized",
-            unsupported_reason="temperature-constrained fluids require a temperature capability",
+            unsupported_reason=(
+                "a product made at a set temperature requires a managed "
+                "fluid output capability"
+            ),
         )
+    temperature_inputs = any(
+        _has_temperature_constraint(ingredient) for ingredient in ingredients
+    )
     has_catalyst = _has_catalyst_metadata(product) or any(
         _has_catalyst_metadata(ingredient)
         for ingredient in ingredients
@@ -204,9 +211,24 @@ def _classify_recipe(
             support_status="specialized",
             unsupported_reason="surface-conditioned recipes require a planetary capability",
         )
-    category = str(
-        (recipe.get("categories") or [recipe.get("category", "crafting")])[0]
+    categories = [
+        str(value)
+        for value in (
+            recipe.get("categories") or [recipe.get("category", "crafting")]
+        )
+    ]
+    # A 2.1 recipe may list several crafting categories; any one with an
+    # available machine makes it craftable.
+    category = next(
+        (value for value in categories if value in available_categories),
+        categories[0],
     )
+    machine_types_by_category = {
+        **machine_types_by_category,
+        category: set().union(
+            *(machine_types_by_category.get(value, set()) for value in categories)
+        ),
+    }
     if "recycl" in category.lower() or "recycl" in name.lower():
         return CapabilityCoverage(
             **base,
@@ -234,7 +256,7 @@ def _classify_recipe(
         )
     supported_machine_types = (
         machine_types_by_category.get(category, set())
-        & {"assembling-machine"}
+        & {"assembling-machine", "furnace-3x3"}
     )
     if not supported_machine_types:
         machine_types = ", ".join(
@@ -299,6 +321,10 @@ def _classify_recipe(
         mechanic_family=(
             "catalyst-no-productivity"
             if has_catalyst
+            else "generic-chance-output"
+            if probabilistic
+            else "generic-temperature-input"
+            if temperature_inputs
             else "generic-solid-fluid"
             if has_fluid
             else "generic-solid"
@@ -476,4 +502,16 @@ def _has_catalyst_metadata(value: dict[str, Any]) -> bool:
             "catalyst_amount",
             "ignored_by_productivity",
         )
+    )
+
+
+def _footprint(machine: dict[str, Any]) -> tuple[int, int] | None:
+    box = machine.get("collision_box") or {}
+    left_top = box.get("left_top") or box.get("left-top")
+    right_bottom = box.get("right_bottom") or box.get("right-bottom")
+    if not left_top or not right_bottom:
+        return None
+    return (
+        math.ceil(float(right_bottom.get("x", 0)) - float(left_top.get("x", 0))),
+        math.ceil(float(right_bottom.get("y", 0)) - float(left_top.get("y", 0))),
     )

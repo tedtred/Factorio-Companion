@@ -59,8 +59,28 @@ def decorate_solid_block(
         ports = [value for value in ports if value.id not in output_port_ids]
     buffers = _output_buffers(entities)
     if buffers and not has_downstream:
-        entities = _without_template_output_buffers(entities, buffers)
-        buffers = []
+        if _product_belts(entities, product, logistics):
+            entities = _without_template_output_buffers(entities, buffers)
+            buffers = []
+        else:
+            # A template that delivers straight into a chest has no output
+            # belt to collect from, so its own chests are the final storage.
+            if len(buffers) < max(1, int(minimum_output_buffers)):
+                raise CompactLayoutError(
+                    f"block {block_id} needs {minimum_output_buffers} output "
+                    f"buffers but its template provides {len(buffers)}"
+                )
+            buffer_ids = {value.id for value in buffers}
+            entities = [
+                replace(
+                    value,
+                    metadata={**value.metadata, "buffer_item": product},
+                )
+                if value.id in buffer_ids
+                else value
+                for value in entities
+            ]
+            buffers = _output_buffers(entities)
     direct_source = has_downstream and not buffers
     if direct_source:
         ports.append(
@@ -170,15 +190,7 @@ def _build_managed_output_buffers(
     minimum_output_buffers: int,
     logistics: SolidLogistics,
 ) -> tuple[BlueprintEntity, ...]:
-    existing_belts = [
-        value
-        for value in entities
-        if value.name == "transport-belt"
-        and (
-            value.metadata.get("material_item") == product
-            or value.metadata.get("material_name") == product
-        )
-    ]
+    existing_belts = _product_belts(entities, product, logistics)
     if not existing_belts:
         raise CompactLayoutError(
             f"block {block_id} has no output belt for managed storage"
@@ -236,6 +248,22 @@ def _build_managed_output_buffers(
         )
         generated.extend((inserter, buffer))
     return tuple(generated)
+
+
+def _product_belts(
+    entities: Iterable[BlueprintEntity],
+    product: str,
+    logistics: SolidLogistics,
+) -> list[BlueprintEntity]:
+    return [
+        value
+        for value in entities
+        if value.name == logistics.belt_name
+        and (
+            value.metadata.get("material_item") == product
+            or value.metadata.get("material_name") == product
+        )
+    ]
 
 
 def _output_belt_lanes(
