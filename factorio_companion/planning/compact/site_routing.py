@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 from factorio_companion.blueprint_ir import BlueprintEntity, BlueprintIR, BlueprintPort
 from factorio_companion.compact_layout import CompactLayoutError
@@ -21,6 +21,11 @@ from factorio_companion.geometry_templates import (
 from factorio_companion.models import Direction, Position
 from factorio_companion.planning.catalog import (
     PrototypeCatalog,
+)
+from factorio_companion.planning.roles import (
+    ResolvedRole,
+    RoleResolver,
+    RoleUnavailableError,
 )
 
 from .contracts import (
@@ -130,59 +135,40 @@ def select_solid_logistics(
             60.0,
         )
 
-    def select(role: str, candidates: tuple[str, ...]) -> str:
-        selected = next(
-            (
-                name
-                for name in candidates
-                if name in catalog.entities and catalog.entities[name].available
-            ),
-            "",
-        )
-        if not selected:
-            raise CompactLayoutError(
-                f"compact production has no currently placeable {role}; "
-                f"checked {', '.join(candidates)}"
-            )
-        return selected
+    resolver = RoleResolver(catalog)
 
-    belt_name = select("transport belt", ("transport-belt",))
-    inserter_name = select(
-        "solid-item inserter",
-        ("fast-inserter", "bulk-inserter", "inserter"),
-    )
-    long_handed_name = next(
-        (
-            name
-            for name in ("long-handed-inserter",)
-            if name in catalog.entities and catalog.entities[name].available
-        ),
-        "",
-    )
+    def select(role: str, resolve: Callable[[], ResolvedRole]) -> str:
+        try:
+            return resolve().name
+        except RoleUnavailableError as exc:
+            raise CompactLayoutError(
+                f"compact production has no currently placeable {role}: {exc}"
+            ) from exc
+
+    belt_name = select("transport belt", resolver.belt)
+    inserter_name = select("solid-item inserter", resolver.inserter)
+    try:
+        long_handed_name = resolver.inserter(reach=2).name
+    except RoleUnavailableError:
+        long_handed_name = ""
     if requires_long_handed and not long_handed_name:
         raise CompactLayoutError(
             "compact multi-input production requires a currently "
             "placeable long-handed inserter"
         )
-    chest_name = select(
-        "output chest",
-        ("steel-chest", "iron-chest", "wooden-chest"),
-    )
-    pole_name = select(
-        "compact electric pole",
-        ("medium-electric-pole", "small-electric-pole"),
-    )
+    chest_name = select("output chest", resolver.chest)
+    pole_name = select("compact electric pole", resolver.pole)
     return SolidLogistics(
         belt_name,
         inserter_name,
         long_handed_name or inserter_name,
         chest_name,
         pole_name,
-        inserter_capacity_per_minute(inserter_name),
+        resolver.inserter_items_per_minute(inserter_name),
         (
-            inserter_capacity_per_minute(long_handed_name)
+            resolver.inserter_items_per_minute(long_handed_name)
             if long_handed_name
-            else inserter_capacity_per_minute(inserter_name)
+            else resolver.inserter_items_per_minute(inserter_name)
         ),
     )
 
@@ -280,15 +266,6 @@ def core_origin_within_bounds(
         and origin.x + district_size <= right
         and origin.y + district_size <= bottom
     )
-
-
-def inserter_capacity_per_minute(name: str) -> float:
-    return {
-        "inserter": 45.0,
-        "long-handed-inserter": 60.0,
-        "fast-inserter": 120.0,
-        "bulk-inserter": 240.0,
-    }.get(name, 45.0)
 
 
 def entity_item(catalog: PrototypeCatalog, name: str) -> str:

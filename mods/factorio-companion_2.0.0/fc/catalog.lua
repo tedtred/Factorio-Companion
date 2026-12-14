@@ -158,6 +158,71 @@ function serialize_fluidboxes(prototype)
   return result
 end
 
+function prototype_energy_source(prototype)
+  if mission_api.safe_property(prototype, "burner_prototype", nil) ~= nil then
+    return "burner"
+  end
+  if mission_api.safe_property(prototype, "electric_energy_source_prototype", nil) ~= nil then
+    return "electric"
+  end
+  if mission_api.safe_property(prototype, "fluid_energy_source_prototype", nil) ~= nil then
+    return "fluid"
+  end
+  if mission_api.safe_property(prototype, "heat_energy_source_prototype", nil) ~= nil then
+    return "heat"
+  end
+  if mission_api.safe_property(prototype, "void_energy_source_prototype", nil) ~= nil then
+    return "void"
+  end
+  return nil
+end
+
+function prototype_fuel_categories(prototype)
+  local burner = mission_api.safe_property(prototype, "burner_prototype", nil)
+  local result = {}
+  if burner ~= nil then
+    for category, enabled in pairs(mission_api.safe_property(burner, "fuel_categories", {}) or {}) do
+      if type(category) == "number" then
+        table.insert(result, tostring(enabled))
+      elseif enabled then
+        table.insert(result, tostring(category))
+      end
+    end
+  end
+  table.sort(result)
+  return result
+end
+
+function prototype_name_of(value)
+  if value == nil then
+    return nil
+  end
+  if type(value) == "string" then
+    return value
+  end
+  return mission_api.safe_property(value, "name", nil)
+end
+
+function inserter_reach(prototype)
+  local pickup = mission_api.safe_property(prototype, "inserter_pickup_position", nil)
+  if pickup == nil then
+    return nil
+  end
+  local x = tonumber(pickup.x or pickup[1]) or 0
+  local y = tonumber(pickup.y or pickup[2]) or 0
+  return math.max(math.abs(x), math.abs(y))
+end
+
+function container_inventory_size(prototype)
+  local ok, size = pcall(function()
+    return prototype.get_inventory_size(defines.inventory.chest)
+  end)
+  if ok and size ~= nil then
+    return size
+  end
+  return nil
+end
+
 function bridge_catalog(payload)
   local catalog_type = tostring(payload.catalog_type or "recipes")
   local force = get_force(payload.force)
@@ -178,6 +243,9 @@ function bridge_catalog(payload)
             name = product.name,
             type = product.type or "item",
             amount = product.amount or product.amount_min or 1,
+            amount_min = product.amount_min,
+            amount_max = product.amount_max,
+            extra_count_fraction = product.extra_count_fraction,
             probability = product.probability or 1,
             fluidbox_index = product.fluidbox_index,
             temperature = product.temperature,
@@ -259,6 +327,12 @@ function bridge_catalog(payload)
          },
          fluidboxes = serialize_fluidboxes(prototype),
           energy_usage_kw = (prototype.energy_usage or 0) * 60 / 1000,
+          energy_source = prototype_energy_source(prototype),
+          fuel_categories = prototype_fuel_categories(prototype),
+          fixed_recipe = prototype_name_of(
+            mission_api.safe_property(prototype, "fixed_recipe", nil)
+          ),
+          hidden = mission_api.safe_property(prototype, "hidden", false),
           rocket_parts_required = tonumber(mission_api.safe_property(
             prototype,
             "rocket_parts_required",
@@ -279,6 +353,16 @@ function bridge_catalog(payload)
         name = prototype.name,
         stack_size = prototype.stack_size,
         available = item_is_available(force, prototype.name),
+        hidden = mission_api.safe_property(prototype, "hidden", false),
+        fuel_value_kj = (tonumber(mission_api.safe_property(
+          prototype,
+          "fuel_value",
+          0
+        )) or 0) / 1000,
+        fuel_category = mission_api.safe_property(prototype, "fuel_category", nil),
+        burnt_result = prototype_name_of(
+          mission_api.safe_property(prototype, "burnt_result", nil)
+        ),
         spoil_ticks = tonumber(mission_api.safe_property(
           prototype,
           "spoil_ticks",
@@ -365,6 +449,20 @@ function bridge_catalog(payload)
         inserter_rotation_speed = ok_rotation and rotation_speed or 0,
         inserter_extension_speed = ok_extension and extension_speed or 0,
          mining_speed = ok_mining and mining_speed or 0,
+         max_underground_distance = mission_api.safe_property(
+           prototype,
+           "max_underground_distance",
+           nil
+         ),
+         related_underground_belt = prototype_name_of(
+           mission_api.safe_property(prototype, "related_underground_belt", nil)
+         ),
+         inserter_reach = inserter_reach(prototype),
+         inserter_bulk = mission_api.safe_property(prototype, "bulk", nil),
+         inventory_size = container_inventory_size(prototype),
+         energy_source = prototype_energy_source(prototype),
+         hidden = mission_api.safe_property(prototype, "hidden", false),
+         fluid_capacity = mission_api.safe_property(prototype, "fluid_capacity", nil),
          fluidboxes = serialize_fluidboxes(prototype),
          collision_box = {
           left_top = position_to_table(collision_box.left_top or collision_box[1]),
@@ -417,6 +515,22 @@ function bridge_catalog(payload)
       })
     end
     return {ok = true, resources = result, next_cursor = next_cursor}
+  end
+
+  if catalog_type == "fluids" then
+    local keys = sorted_keys(prototypes.fluid or {})
+    local first, last, next_cursor = page_bounds(payload, #keys)
+    local result = {}
+    for index = first, last do
+      local prototype = prototypes.fluid[keys[index]]
+      table.insert(result, {
+        name = prototype.name,
+        default_temperature = prototype.default_temperature,
+        max_temperature = prototype.max_temperature,
+        hidden = mission_api.safe_property(prototype, "hidden", false)
+      })
+    end
+    return {ok = true, fluids = result, next_cursor = next_cursor}
   end
 
   return {ok = false, error = "unknown catalog type: " .. catalog_type}

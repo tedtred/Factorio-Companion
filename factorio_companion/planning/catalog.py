@@ -580,6 +580,7 @@ class PrototypeCatalog:
             )
         usable.sort(
             key=lambda machine: (
+                (machine.width, machine.height) != (3, 3),
                 machine.burns_fuel,
                 -machine.crafting_speed,
                 machine.energy_usage_kw,

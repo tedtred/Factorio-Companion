@@ -55,6 +55,7 @@ from .planning.compact import (
     CompactSolidProductionCompiler,
 )
 from .planning.fluid_allocations import allocate_fluid_endpoints
+from .planning.kernel import ProceduralPlanner
 from .planning.kernel import select_anchor as _select_anchor
 from .planning.packages import make_work_packages as _make_work_packages
 from .planning.recipe_solver import (
@@ -358,27 +359,36 @@ class GenericProductionCompiler:
         nodes: list[ProductionNode] = []
         for recipe in solution.recipes:
             primary = solution.primary_products[recipe.name][1]
-            machine = self.catalog.machine_for_recipe(recipe, surface)
+            recipe_crafts = solution.crafts_per_minute[recipe.name]
+            layout_recipe = self._layout_recipe(recipe, primary)
+            if solution.fluid_imports:
+                machine = self.catalog.machine_for_recipe(recipe, surface)
+                count = max(
+                    1,
+                    math.ceil(
+                        solution.exact_crafts_per_minute[recipe.name]
+                        * Fraction(str(recipe.energy))
+                        / (60 * Fraction(str(machine.crafting_speed)))
+                    ),
+                )
+            else:
+                sized = ProceduralPlanner.size_solid_node(
+                    self.catalog,
+                    layout_recipe,
+                    recipe_crafts,
+                    surface,
+                )
+                machine, count = sized.machine, sized.machine_count
             if machine.entity_type not in {
                 "",
                 "assembling-machine",
+                "furnace",
                 "rocket-silo",
             }:
                 raise ValueError(
                     f"{recipe.name} requires specialized machine type "
                     f"{machine.entity_type}"
                 )
-            exact_crafts = solution.exact_crafts_per_minute[recipe.name]
-            count = max(
-                1,
-                math.ceil(
-                    exact_crafts
-                    * Fraction(str(recipe.energy))
-                    / (60 * Fraction(str(machine.crafting_speed)))
-                ),
-            )
-            recipe_crafts = solution.crafts_per_minute[recipe.name]
-            layout_recipe = self._layout_recipe(recipe, primary)
             if machine.burns_fuel:
                 fuel, fuel_rate = self._fuel_supply(
                     machine,
@@ -536,6 +546,13 @@ class GenericProductionCompiler:
                 ).items()
             },
         )
+        for node in graph.nodes:
+            if (node.machine.width, node.machine.height) != (3, 3):
+                raise ValueError(
+                    f"{node.recipe.name} is made in {node.machine.name}, which is "
+                    f"{node.machine.width}x{node.machine.height}; compact "
+                    "layouts are only drawn for 3x3 machines so far"
+                )
         allocations = allocate_fluid_endpoints(
             fluid_endpoints,
             graph.fluid_requirements,
@@ -556,11 +573,12 @@ class GenericProductionCompiler:
                 allocations,
                 revision=revision,
             )
-        solid_catalog = self._solidized_catalog(graph.nodes)
-        base = self.procedural_planner.plan(
+        base = self.procedural_planner.plan_from_nodes(
             goal,
             snapshot,
-            catalog=solid_catalog,
+            self._solidized_catalog(graph.nodes),
+            list(graph.nodes),
+            graph.item_requirements,
             revision=revision,
         )
         return replace(

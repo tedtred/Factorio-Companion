@@ -200,12 +200,18 @@ class FactorioBridge:
             "resources",
             {"catalog_type": "resources", "force": force, "limit": page_size},
         )
+        fluids = self._collect_pages(
+            "catalog",
+            "fluids",
+            {"catalog_type": "fluids", "force": force, "limit": page_size},
+        )
         return {
             "recipes": recipes,
             "machines": machines,
             "items": items,
             "entities": entities,
             "resources": resources,
+            "fluids": fluids,
         }
 
     def inputs(
