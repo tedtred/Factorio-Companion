@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import math
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from typing import Any
 
 from factorio_companion.contracts.models.topology import (
@@ -43,7 +44,12 @@ from .geometry.routing import (
     site_blocker_tiles as _site_blocker_tiles,
 )
 from .models import Direction, Position, WorldSnapshot
-from .planning.catalog import PrototypeCatalog, RecipeSpec
+from .planning.catalog import (
+    MachineSpec,
+    PrototypeCatalog,
+    RecipeIngredient,
+    RecipeSpec,
+)
 from .planning.compact import (
     COMPACT_MIXED_PLANNER_VERSION,
     CompactSolidProductionCompiler,
@@ -51,6 +57,12 @@ from .planning.compact import (
 from .planning.fluid_allocations import allocate_fluid_endpoints
 from .planning.kernel import select_anchor as _select_anchor
 from .planning.packages import make_work_packages as _make_work_packages
+from .planning.recipe_solver import (
+    FluidSupply,
+    ProductionSolution,
+    ProductionSolverError,
+    solve_production,
+)
 from .planning.types import ProductionNode
 
 
@@ -59,6 +71,7 @@ class GenericProductionGraph:
     nodes: tuple[ProductionNode, ...]
     item_requirements: dict[str, float]
     fluid_requirements: dict[str, float]
+    solution: ProductionSolution | None = None
 
 
 class CompactMixedProductionCompiler:
@@ -297,78 +310,55 @@ class GenericProductionCompiler:
         surface: str,
         *,
         item_terminals: set[str],
-        fluid_terminals: set[str],
+        fluid_terminals: set[str] | Mapping[str, FluidSupply],
+        recipe_overrides: Mapping[str, str] | None = None,
     ) -> GenericProductionGraph:
-        recipes: dict[str, RecipeSpec] = {}
-        crafts: dict[str, float] = defaultdict(float)
-        expansion_order: list[str] = []
-        item_requirements: dict[str, float] = defaultdict(float)
-        fluid_requirements: dict[str, float] = defaultdict(float)
+        """Solve the recipe graph for one target from live prototype data.
 
-        def expand(
-            material: str,
-            kind: str,
-            rate: float,
-            depth: int,
-            path: frozenset[tuple[str, str]],
-        ) -> None:
-            identity = (kind, material)
-            if depth > 24:
-                raise ValueError(
-                    f"generic recipe graph exceeds depth at {material}"
-                )
-            if identity in path:
-                raise ValueError(f"cyclic recipe dependency at {material}")
-            if kind == "fluid":
-                if material not in fluid_terminals:
-                    raise ValueError(
-                        f"registered fluid endpoint required for {material}: "
-                        f"{rate:g}/min"
-                    )
-                fluid_requirements[material] += rate
-                return
-            if material in item_terminals:
-                item_requirements[material] += rate
-                return
-
-            recipe = self.catalog.recipe_for_product(material)
-            if recipe is None:
-                item_requirements[material] += rate
-                return
-            self._require_generic_recipe(recipe, material)
-            output = recipe.products[0].amount
-            if output <= 0:
-                raise ValueError(f"recipe {recipe.name} has no fixed output")
-            recipe_crafts = rate / output
-            if recipe.name not in recipes:
-                recipes[recipe.name] = recipe
-                expansion_order.append(recipe.name)
-            crafts[recipe.name] += recipe_crafts
-            next_path = path | {identity}
-            for ingredient in recipe.ingredients:
-                expand(
-                    ingredient.name,
-                    ingredient.type,
-                    recipe_crafts * ingredient.amount,
-                    depth + 1,
-                    next_path,
-                )
-
-        target_recipe = self.catalog.recipe_for_product(target)
-        target_kind = (
-            target_recipe.products[0].type
-            if target_recipe is not None and target_recipe.products
-            else "item"
+        Recipes, yields, machines and fuel all come from the catalog the
+        running game exported, so a modded item is planned the same way as a
+        vanilla one. Chance products are planned at their average yield and
+        fluid ingredients are matched to a supply inside their temperature
+        window.
+        """
+        supplies = (
+            dict(fluid_terminals)
+            if isinstance(fluid_terminals, Mapping)
+            else {name: FluidSupply() for name in fluid_terminals}
         )
-        expand(target, target_kind, target_rate, 0, frozenset())
-
-        nodes: list[ProductionNode] = []
-        for recipe_name in reversed(expansion_order):
-            recipe = recipes[recipe_name]
-            machine = self.catalog.machine_for_category(
-                recipe.category,
-                surface,
+        target_recipe = self.catalog.recipe_for_product(target)
+        target_kind = next(
+            (
+                product.type
+                for product in (target_recipe.products if target_recipe else ())
+                if product.name == target
+            ),
+            "fluid" if target in self.catalog.fluids else "item",
+        )
+        if target_kind == "fluid" and target not in supplies:
+            raise ValueError(
+                f"registered fluid endpoint required for {target}: "
+                f"{target_rate:g}/min"
             )
+        try:
+            solution = solve_production(
+                self.catalog,
+                {(target_kind, target): target_rate},
+                item_terminals=item_terminals,
+                fluid_terminals=supplies,
+                craft_fluids=False,
+                recipe_overrides=recipe_overrides,
+            )
+        except ProductionSolverError as exc:
+            raise ValueError(str(exc)) from exc
+
+        item_requirements: dict[str, float] = defaultdict(float)
+        for name, rate in solution.item_imports.items():
+            item_requirements[name] += rate
+        nodes: list[ProductionNode] = []
+        for recipe in solution.recipes:
+            primary = solution.primary_products[recipe.name][1]
+            machine = self.catalog.machine_for_recipe(recipe, surface)
             if machine.entity_type not in {
                 "",
                 "assembling-machine",
@@ -378,22 +368,102 @@ class GenericProductionCompiler:
                     f"{recipe.name} requires specialized machine type "
                     f"{machine.entity_type}"
                 )
-            recipe_crafts = crafts[recipe_name]
+            exact_crafts = solution.exact_crafts_per_minute[recipe.name]
             count = max(
                 1,
                 math.ceil(
-                    recipe_crafts
-                    * recipe.energy
-                    / (60 * machine.crafting_speed)
+                    exact_crafts
+                    * Fraction(str(recipe.energy))
+                    / (60 * Fraction(str(machine.crafting_speed)))
                 ),
             )
+            recipe_crafts = solution.crafts_per_minute[recipe.name]
+            layout_recipe = self._layout_recipe(recipe, primary)
+            if machine.burns_fuel:
+                fuel, fuel_rate = self._fuel_supply(
+                    machine,
+                    count,
+                    item_terminals,
+                )
+                item_requirements[fuel] += fuel_rate
+                layout_recipe = replace(
+                    layout_recipe,
+                    ingredients=(
+                        *layout_recipe.ingredients,
+                        RecipeIngredient(fuel, fuel_rate / recipe_crafts),
+                    ),
+                )
+            self._require_generic_recipe(layout_recipe, primary)
             nodes.append(
-                ProductionNode(recipe, machine, recipe_crafts, count)
+                ProductionNode(layout_recipe, machine, recipe_crafts, count)
             )
         return GenericProductionGraph(
             tuple(nodes),
             dict(sorted(item_requirements.items())),
-            dict(sorted(fluid_requirements.items())),
+            dict(sorted(solution.fluid_imports.items())),
+            solution,
+        )
+
+    @staticmethod
+    def _layout_recipe(recipe: RecipeSpec, primary: str) -> RecipeSpec:
+        """The recipe as the layout engine sees it.
+
+        A chance or ranged primary product becomes one deterministic product
+        at its average yield, which is what belts and inserters have to carry.
+        Any other product is a byproduct and stays listed for the checks.
+        """
+        products = []
+        for product in recipe.products:
+            if product.name == primary:
+                products.insert(
+                    0,
+                    replace(
+                        product,
+                        amount=sum(
+                            value.expected_amount
+                            for value in recipe.products
+                            if value.name == primary
+                        ),
+                        probability=1.0,
+                        amount_min=None,
+                        amount_max=None,
+                        extra_count_fraction=0.0,
+                    ),
+                )
+                break
+        products.extend(
+            product for product in recipe.products if product.name != primary
+        )
+        return replace(recipe, products=tuple(products))
+
+    def _fuel_supply(
+        self,
+        machine: MachineSpec,
+        machine_count: int,
+        item_terminals: Iterable[str],
+    ) -> tuple[str, float]:
+        """Fuel item and rate per minute for fuel-burning machines.
+
+        Fuel is delivered like any other ingredient: an inserter feeds it
+        from a belt, so the plan needs a registered input that carries it.
+        """
+        terminals = set(item_terminals)
+        accepted = self.catalog.fuels_for(machine)
+        fuel = next((item for item in accepted if item.name in terminals), None)
+        if fuel is None:
+            examples = ", ".join(item.name for item in accepted[-3:]) or "a fuel item"
+            raise ValueError(
+                f"{machine.name} burns fuel and no electric machine for this "
+                f"recipe is unlocked; register an input chest of fuel "
+                f"({examples}) or research an electric machine"
+            )
+        if machine.energy_usage_kw <= 0:
+            raise ValueError(
+                f"{machine.name} burns fuel but exports no energy usage"
+            )
+        return (
+            fuel.name,
+            machine_count * machine.energy_usage_kw * 60 / fuel.fuel_value_kj,
         )
 
     def compile(
@@ -458,8 +528,12 @@ class GenericProductionCompiler:
             item_terminals={
                 value.item for value in item_endpoint_values
             },
-            fluid_terminals={
-                endpoint.fluid for endpoint in fluid_endpoints
+            fluid_terminals=_fluid_supplies(fluid_endpoints),
+            recipe_overrides={
+                str(material): str(recipe)
+                for material, recipe in dict(
+                    goal.constraints.get("recipes") or {}
+                ).items()
             },
         )
         allocations = allocate_fluid_endpoints(
@@ -953,18 +1027,22 @@ class GenericProductionCompiler:
         recipe: RecipeSpec,
         target: str,
     ) -> None:
-        if len(recipe.products) != 1:
-            raise ValueError(
-                f"{recipe.name} has byproducts and needs a specialized capability"
-            )
-        product = recipe.products[0]
-        if product.name != target or product.probability != 1:
-            raise ValueError(
-                f"{recipe.name} has probabilistic or alternate output"
-            )
+        """Refuse, precisely, what the layout engine cannot build yet."""
+        product = recipe.products[0] if recipe.products else None
+        if product is None or product.name != target or product.amount <= 0:
+            raise ValueError(f"recipe {recipe.name} has no fixed output")
         if product.type != "item":
             raise ValueError(
                 f"{recipe.name} does not have a primary item output"
+            )
+        byproducts = sorted(
+            {value.name for value in recipe.products[1:]}
+        )
+        if byproducts:
+            raise ValueError(
+                f"{recipe.name} has byproducts ({', '.join(byproducts)}); the "
+                "rates are solved, but no layout can carry a second output "
+                "away from the machine yet"
             )
         fluid_ingredients = tuple(
             ingredient
@@ -978,17 +1056,13 @@ class GenericProductionCompiler:
         )
         if fluid_ingredients and len(item_ingredients) > 3:
             raise ValueError(
-                f"{recipe.name} has {len(item_ingredients)} item inputs; "
-                "mixed production supports at most three"
+                f"{recipe.name} has {len(item_ingredients)} item inputs "
+                "(fuel included); mixed production supports at most three"
             )
         if len(fluid_ingredients) > 2:
             raise ValueError(
                 f"{recipe.name} has {len(fluid_ingredients)} fluid inputs; "
                 "mixed production supports at most two"
-            )
-        if product.temperature is not None:
-            raise ValueError(
-                f"{recipe.name} has temperature mechanics"
             )
         for ingredient in recipe.ingredients:
             if ingredient.type not in {"item", "fluid"}:
@@ -996,13 +1070,24 @@ class GenericProductionCompiler:
                     f"{recipe.name} has unsupported material kind "
                     f"{ingredient.type}"
                 )
-            if (
-                ingredient.minimum_temperature is not None
-                or ingredient.maximum_temperature is not None
-            ):
-                raise ValueError(
-                    f"{recipe.name} has temperature mechanics"
-                )
+
+
+def _fluid_supplies(
+    endpoints: Iterable[FluidEndpoint],
+) -> dict[str, FluidSupply]:
+    """Temperature window each registered fluid is delivered at."""
+    grouped: dict[str, list[FluidEndpoint]] = defaultdict(list)
+    for endpoint in endpoints:
+        grouped[endpoint.fluid].append(endpoint)
+    supplies: dict[str, FluidSupply] = {}
+    for fluid, values in sorted(grouped.items()):
+        lows = [value.minimum_temperature for value in values]
+        highs = [value.maximum_temperature for value in values]
+        supplies[fluid] = FluidSupply(
+            None if any(v is None for v in lows) else min(v for v in lows if v is not None),
+            None if any(v is None for v in highs) else max(v for v in highs if v is not None),
+        )
+    return supplies
 
 
 def _allocated_fluid_endpoints(

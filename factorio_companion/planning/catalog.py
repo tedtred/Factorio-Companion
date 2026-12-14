@@ -27,6 +27,38 @@ class RecipeProduct:
     fluidbox_index: int = 0
     temperature: float | None = None
     catalyst_amount: float = 0.0
+    amount_min: float | None = None
+    amount_max: float | None = None
+    extra_count_fraction: float = 0.0
+
+    @property
+    def expected_amount(self) -> float:
+        """Long-run average yield per craft, including chance and ranges."""
+        base = self.amount
+        if self.amount_min is not None and self.amount_max is not None:
+            base = (self.amount_min + self.amount_max) / 2
+        return self.probability * (base + self.extra_count_fraction)
+
+    @classmethod
+    def from_dict(cls, item: dict[str, Any]) -> RecipeProduct:
+        amount_min = item.get("amount_min")
+        amount_max = item.get("amount_max")
+        return cls(
+            name=str(item.get("name", "")),
+            amount=float(item.get("amount", amount_min if amount_min is not None else 1)),
+            type=str(item.get("type", "item")),
+            probability=float(item.get("probability", 1)),
+            fluidbox_index=int(item.get("fluidbox_index", 0) or 0),
+            temperature=(
+                float(item["temperature"])
+                if item.get("temperature") is not None
+                else None
+            ),
+            catalyst_amount=float(item.get("catalyst_amount", 0) or 0),
+            amount_min=float(amount_min) if amount_min is not None else None,
+            amount_max=float(amount_max) if amount_max is not None else None,
+            extra_count_fraction=float(item.get("extra_count_fraction", 0) or 0),
+        )
 
 
 @dataclass(frozen=True)
@@ -37,6 +69,13 @@ class RecipeSpec:
     ingredients: tuple[RecipeIngredient, ...]
     products: tuple[RecipeProduct, ...]
     enabled: bool = True
+    categories: tuple[str, ...] = ()
+    hidden: bool = False
+    surface_conditions: tuple[dict[str, Any], ...] = ()
+
+    @property
+    def all_categories(self) -> tuple[str, ...]:
+        return self.categories or (self.category,)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RecipeSpec:
@@ -67,21 +106,14 @@ class RecipeSpec:
                 if item.get("name")
             ),
             products=tuple(
-                RecipeProduct(
-                    name=str(item.get("name", "")),
-                    amount=float(item.get("amount", item.get("amount_min", 1))),
-                    type=str(item.get("type", "item")),
-                    probability=float(item.get("probability", 1)),
-                    fluidbox_index=int(item.get("fluidbox_index", 0) or 0),
-                    temperature=(
-                        float(item["temperature"])
-                        if item.get("temperature") is not None
-                        else None
-                    ),
-                    catalyst_amount=float(item.get("catalyst_amount", 0) or 0),
-                )
+                RecipeProduct.from_dict(item)
                 for item in data.get("products", [])
                 if item.get("name")
+            ),
+            categories=tuple(str(value) for value in categories) or ("crafting",),
+            hidden=bool(data.get("hidden", False)),
+            surface_conditions=tuple(
+                dict(value) for value in data.get("surface_conditions") or ()
             ),
             enabled=bool(data.get("enabled", True)),
         )
@@ -100,6 +132,14 @@ class MachineSpec:
     entity_type: str = "assembling-machine"
     fluidboxes: tuple[FluidBoxSpec, ...] = ()
     rocket_parts_required: int = 0
+    energy_source: str = "electric"
+    fuel_categories: tuple[str, ...] = ()
+    fixed_recipe: str = ""
+    hidden: bool = False
+
+    @property
+    def burns_fuel(self) -> bool:
+        return self.energy_source == "burner"
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> MachineSpec:
@@ -147,6 +187,12 @@ class MachineSpec:
                 0,
                 int(data.get("rocket_parts_required", 0) or 0),
             ),
+            energy_source=str(data.get("energy_source") or "electric"),
+            fuel_categories=tuple(
+                str(value) for value in data.get("fuel_categories") or ()
+            ),
+            fixed_recipe=str(data.get("fixed_recipe") or ""),
+            hidden=bool(data.get("hidden", False)),
         )
 
 
@@ -157,6 +203,10 @@ class ItemSpec:
     available: bool = True
     spoil_ticks: int = 0
     spoil_result: str = ""
+    fuel_value_kj: float = 0.0
+    fuel_category: str = ""
+    burnt_result: str = ""
+    localised_name: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ItemSpec:
@@ -166,6 +216,28 @@ class ItemSpec:
             available=bool(data.get("available", True)),
             spoil_ticks=max(0, int(data.get("spoil_ticks", 0) or 0)),
             spoil_result=str(data.get("spoil_result", "") or ""),
+            fuel_value_kj=max(0.0, float(data.get("fuel_value_kj", 0) or 0)),
+            fuel_category=str(data.get("fuel_category", "") or ""),
+            burnt_result=str(data.get("burnt_result", "") or ""),
+            localised_name=str(data.get("localised_name", "") or ""),
+        )
+
+
+@dataclass(frozen=True)
+class FluidSpec:
+    name: str
+    default_temperature: float = 15.0
+    max_temperature: float = 15.0
+    available: bool = True
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> FluidSpec:
+        default = float(data.get("default_temperature", 15) or 0)
+        return cls(
+            name=str(data["name"]),
+            default_temperature=default,
+            max_temperature=float(data.get("max_temperature", default) or default),
+            available=bool(data.get("available", True)),
         )
 
 
@@ -223,6 +295,14 @@ class EntitySpec:
     fluidboxes: tuple[FluidBoxSpec, ...] = ()
     width: int = 1
     height: int = 1
+    max_underground_distance: int = 0
+    related_underground_belt: str = ""
+    inserter_reach: float = 0.0
+    inserter_bulk: bool = False
+    inventory_size: int = 0
+    energy_source: str = ""
+    hidden: bool = False
+    fluid_capacity: float = 0.0
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> EntitySpec:
@@ -251,6 +331,16 @@ class EntitySpec:
             fluidboxes=tuple(
                 FluidBoxSpec.from_dict(value) for value in data.get("fluidboxes", [])
             ),
+            max_underground_distance=max(
+                0, int(data.get("max_underground_distance", 0) or 0)
+            ),
+            related_underground_belt=str(data.get("related_underground_belt") or ""),
+            inserter_reach=float(data.get("inserter_reach", 0) or 0),
+            inserter_bulk=bool(data.get("inserter_bulk", False)),
+            inventory_size=max(0, int(data.get("inventory_size", 0) or 0)),
+            energy_source=str(data.get("energy_source") or ""),
+            hidden=bool(data.get("hidden", False)),
+            fluid_capacity=float(data.get("fluid_capacity", 0) or 0),
             width=max(
                 1,
                 math.ceil(
@@ -304,6 +394,7 @@ class PrototypeCatalog:
     items: dict[str, ItemSpec] = field(default_factory=dict)
     entities: dict[str, EntitySpec] = field(default_factory=dict)
     resources: dict[str, ResourceSpec] = field(default_factory=dict)
+    fluids: dict[str, FluidSpec] = field(default_factory=dict)
     strict_machines: bool = False
     strict_entities: bool = False
 
@@ -338,7 +429,14 @@ class PrototypeCatalog:
                 ResourceSpec.from_dict(value) for value in data.get("resources", [])
             )
         }
+        fluids = {
+            fluid.name: fluid
+            for fluid in (
+                FluidSpec.from_dict(value) for value in data.get("fluids", [])
+            )
+        }
         catalog = cls(
+            fluids=fluids,
             recipes=recipes,
             machines=machines,
             items=items,
@@ -361,6 +459,50 @@ class PrototypeCatalog:
             key=lambda recipe: (recipe.name != product, recipe.energy, recipe.name)
         )
         return candidates[0] if candidates else None
+
+    def recipes_for_product(
+        self,
+        product: str,
+        kind: str | None = None,
+    ) -> tuple[RecipeSpec, ...]:
+        """Every enabled recipe that nets a positive amount of the product.
+
+        The order is the planner's preference: the recipe named after the
+        product first, then recipes that have a machine able to craft them,
+        then the fastest, with the name as the final deterministic tiebreak.
+        """
+        candidates = []
+        for recipe in self.recipes.values():
+            if not recipe.enabled or recipe.hidden:
+                continue
+            produced = sum(
+                item.expected_amount
+                for item in recipe.products
+                if item.name == product and (kind is None or item.type == kind)
+            )
+            consumed = sum(
+                item.amount
+                for item in recipe.ingredients
+                if item.name == product and (kind is None or item.type == kind)
+            )
+            if produced - consumed > 1e-9:
+                candidates.append(recipe)
+        craftable = {
+            category
+            for machine in self.machines.values()
+            if machine.available
+            for category in machine.categories
+        }
+        candidates.sort(
+            key=lambda recipe: (
+                recipe.name != product,
+                bool(craftable)
+                and not any(value in craftable for value in recipe.all_categories),
+                recipe.energy,
+                recipe.name,
+            )
+        )
+        return tuple(candidates)
 
     def machines_for_category(
         self,
@@ -408,6 +550,54 @@ class PrototypeCatalog:
             )
         )
         return candidates[0]
+
+    def machine_for_recipe(self, recipe: RecipeSpec, surface: str) -> MachineSpec:
+        """Best currently placeable machine for a recipe, from prototypes.
+
+        Machines locked to a different recipe and hidden helper machines are
+        skipped. An electric machine is preferred over a fuel-burning one,
+        then the fastest, then the one that draws the least power.
+        """
+        candidates: dict[str, MachineSpec] = {}
+        failure: ValueError | None = None
+        for category in recipe.all_categories:
+            try:
+                for machine in self.machines_for_category(category, surface):
+                    candidates[machine.name] = machine
+            except ValueError as exc:
+                failure = failure or exc
+        usable = [
+            machine
+            for machine in candidates.values()
+            if not machine.hidden
+            and machine.fixed_recipe in {"", recipe.name}
+        ]
+        if not usable:
+            if failure is not None:
+                raise failure
+            raise ValueError(
+                f"no currently available machine can craft {recipe.name}"
+            )
+        usable.sort(
+            key=lambda machine: (
+                machine.burns_fuel,
+                -machine.crafting_speed,
+                machine.energy_usage_kw,
+                machine.name,
+            )
+        )
+        return usable[0]
+
+    def fuels_for(self, machine: MachineSpec) -> tuple[ItemSpec, ...]:
+        """Items this fuel-burning machine accepts, best energy first."""
+        values = [
+            item
+            for item in self.items.values()
+            if item.fuel_value_kj > 0
+            and item.fuel_category in machine.fuel_categories
+        ]
+        values.sort(key=lambda item: (-item.fuel_value_kj, item.name))
+        return tuple(values)
 
     def _add_fallbacks(self) -> None:
         fallback_machines = [

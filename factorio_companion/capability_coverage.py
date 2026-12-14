@@ -173,26 +173,29 @@ def _classify_recipe(
             **base,
             mechanic_family="multi-output",
             support_status="specialized",
-            unsupported_reason="multi-output recipes require a byproduct capability",
+            unsupported_reason=(
+                "rates are solved for multi-output recipes, but no layout "
+                "carries a second output away from the machine yet"
+            ),
         )
     product = products[0]
-    if float(product.get("probability", 1) or 1) != 1:
-        return CapabilityCoverage(
-            **base,
-            mechanic_family="probabilistic",
-            support_status="specialized",
-            unsupported_reason="probabilistic products require a stochastic capability",
-        )
-    if _has_temperature_constraint(product) or any(
-        _has_temperature_constraint(ingredient)
-        for ingredient in ingredients
-    ):
+    probabilistic = float(product.get("probability", 1) or 1) != 1 or (
+        product.get("amount_min") is not None
+        and product.get("amount_min") != product.get("amount_max")
+    )
+    if _has_temperature_constraint(product):
         return CapabilityCoverage(
             **base,
             mechanic_family="temperature",
             support_status="specialized",
-            unsupported_reason="temperature-constrained fluids require a temperature capability",
+            unsupported_reason=(
+                "a product made at a set temperature requires a managed "
+                "fluid output capability"
+            ),
         )
+    temperature_inputs = any(
+        _has_temperature_constraint(ingredient) for ingredient in ingredients
+    )
     has_catalyst = _has_catalyst_metadata(product) or any(
         _has_catalyst_metadata(ingredient)
         for ingredient in ingredients
@@ -299,6 +302,10 @@ def _classify_recipe(
         mechanic_family=(
             "catalyst-no-productivity"
             if has_catalyst
+            else "generic-chance-output"
+            if probabilistic
+            else "generic-temperature-input"
+            if temperature_inputs
             else "generic-solid-fluid"
             if has_fluid
             else "generic-solid"
