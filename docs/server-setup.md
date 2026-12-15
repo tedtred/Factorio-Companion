@@ -1,5 +1,9 @@
 # Server Setup
 
+To play on your own computer without Docker, use the installer described in
+the [README](../README.md#install) instead. This page covers the dedicated
+server.
+
 This project targets a dedicated/headless Factorio 2.1 server. The Docker
 compose file pins `factoriotools/factorio:2.1.25` and mounts this repo's `mods/`
 directory into the server. Space Age is optional; the legacy campaign fixture
@@ -40,6 +44,15 @@ companion container reaches it over the compose network as `factorio:27015`.
 Do not publish RCON on a public interface; tunnel to it (for example with SSH)
 if you need remote access, and replace the `change-me` password before the
 first start.
+
+## Model Key
+
+Set `FC_REASONER` and the matching key in `.env`, or have an administrator
+type `/fc setup` in game. A key set from the game is checked with the
+provider, applied without a restart, and saved in
+`companion-state/companion.env` (`FC_CONFIG_FILE`), whose values win over
+`.env`. The mod holds the key only until the service collects it, and it is
+never written to a durable event or the service log.
 
 ## Bridge Security
 

@@ -133,6 +133,16 @@ The mod renders previews only to the owner. Approval stores `approved_revision_h
 `propose`, `apply`, `upsert_task`, `worker_step`, and destructive v1 polling are
 rejected as removed operations.
 
+## Service Setup
+
+`service_setup` is called by the service every cycle. The request carries
+`status` (`reasoner` and `key_configured`), which the in-game setup window
+shows, and counts as a heartbeat. The response carries `pending` when an
+administrator submitted a model choice (`provider`, `api_key`,
+`player_index`); the mod clears it as it answers, so a key is delivered once
+and does not stay in the save. It is deliberately not a durable event,
+because events are journaled.
+
 ## Mission Lifecycle
 
 ```text

@@ -61,6 +61,7 @@ local key_context = {
   conversations = "interface",
   personalities = "interface",
   alerts = "interface",
+  service_setup = "interface",
 
   gui_open = "ui"
 }
@@ -149,7 +150,8 @@ local function new_root(initialized_tick)
         idempotency_order = {},
         conversations = {},
         personalities = {},
-        alerts = {}
+        alerts = {},
+        service_setup = {}
       },
       ui = {gui_open = {}},
       diagnostics = {
