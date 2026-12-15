@@ -272,7 +272,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Pull pinned Factorio runtime
-        run: docker pull factoriotools/factorio:2.0.77
+        run: docker pull factoriotools/factorio:2.1.25
       - name: Run the task benchmark against its recorded baseline
         run: python scripts/run_benchmark.py --gate --jobs 2
       - name: Publish the score

@@ -48,6 +48,7 @@ from factorio_companion.fresh_bootstrap import (
     inventory_preparation_plan,
     power_plan_has_fuel_buffer,
     select_bootstrap_site,
+    site_reaches_water,
     starter_plan,
     survey_plan,
     survey_requirements_met,
@@ -938,7 +939,11 @@ def survey_until_ready(
                 resource_sample_limit=512,
             )
             try:
-                select_bootstrap_site(context, patches)
+                candidate = select_bootstrap_site(context, patches)
+                if ring < 4 and not site_reaches_water(candidate):
+                    # No district sits beside a usable shoreline yet, so the
+                    # starter steam block would have nowhere to go.
+                    continue
             except FreshBootstrapError:
                 # The surveyed area holds every resource but no buildable
                 # district (for example ore fields ringing the spawn). Walk

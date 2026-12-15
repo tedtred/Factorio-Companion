@@ -85,7 +85,7 @@ def prepare_world(scenario: HeadlessScenario) -> None:
                     "x": -104.5 + (index % 5) * 8,
                     "y": -80.5 + (index // 5) * 8,
                 }
-                for index in range(10)
+                for index in range(15)
             ],
         },
     )

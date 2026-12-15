@@ -23,7 +23,7 @@ from factorio_companion.bootstrap.types import (
 )
 from factorio_companion.domain.mission import MissionState
 from factorio_companion.domain.planning import PlanAction, PlanRevision
-from factorio_companion.models import Position
+from factorio_companion.models import Direction, Position
 from factorio_companion.world_state import ResourcePatch, SurveySector
 
 _DEFAULT_ORIGIN = Position(0, 0)
@@ -119,6 +119,57 @@ def survey_plan(
     )
 
 
+# The starter steam block is placed 6 to 22 tiles from the pump along one axis
+# and has to sit at least 4 tiles inside the district, so a district only works
+# when a pump lies just outside one of its edges.
+_PUMP_REACH_TILES = 10
+_PUMP_EDGE_MARGIN_TILES = 16
+
+
+def _pump_reaches_district(pump: dict[str, Any], bounds: AABB) -> bool:
+    position = Position.from_dict(pump.get("position"))
+    # A pump faces the water, so its outlet points the opposite way. The water
+    # pipe can only leave on that side.
+    direction = int(pump.get("direction", Direction.NORTH))
+    if direction == Direction.NORTH:
+        gap = bounds.top - position.y
+    elif direction == Direction.SOUTH:
+        gap = position.y - bounds.bottom
+    elif direction == Direction.WEST:
+        gap = bounds.left - position.x
+    elif direction == Direction.EAST:
+        gap = position.x - bounds.right
+    else:
+        return False
+    if not 0 <= gap <= _PUMP_REACH_TILES:
+        return False
+    if direction in (Direction.NORTH, Direction.SOUTH):
+        return (
+            bounds.left + _PUMP_EDGE_MARGIN_TILES
+            <= position.x
+            <= bounds.right - _PUMP_EDGE_MARGIN_TILES
+        )
+    return (
+        bounds.top + _PUMP_EDGE_MARGIN_TILES
+        <= position.y
+        <= bounds.bottom - _PUMP_EDGE_MARGIN_TILES
+    )
+
+
+def site_reaches_water(site: BootstrapSite) -> bool:
+    """Whether the site's pump can feed a steam block inside the district."""
+
+    return _pump_reaches_district(
+        site.offshore_pump,
+        AABB(
+            site.bounds["left"],
+            site.bounds["top"],
+            site.bounds["right"],
+            site.bounds["bottom"],
+        ),
+    )
+
+
 def select_bootstrap_site(
     site_context: dict[str, Any],
     patches: Iterable[ResourcePatch],
@@ -174,6 +225,7 @@ def select_bootstrap_site(
     ]
     candidates: list[
         tuple[
+            bool,
             tuple[float, int, float, float, float],
             Position,
             dict[str, Any],
@@ -196,12 +248,14 @@ def select_bootstrap_site(
         nearest_pump = min(
             pumps,
             key=lambda value: (
+                not _pump_reaches_district(value, bounds),
                 distance(center, Position.from_dict(value.get("position"))),
                 float(value.get("position", {}).get("y", 0)),
                 float(value.get("position", {}).get("x", 0)),
                 int(value.get("direction", 0)),
             ),
         )
+        pump_reachable = _pump_reaches_district(nearest_pump, bounds)
         pump_distance = distance(
             center, Position.from_dict(nearest_pump.get("position"))
         )
@@ -235,6 +289,7 @@ def select_bootstrap_site(
         )
         candidates.append(
             (
+                not pump_reachable,
                 score,
                 center,
                 dict(nearest_pump),
@@ -245,7 +300,7 @@ def select_bootstrap_site(
         raise FreshBootstrapError(
             "no cliff-free 96x96 district reaches water and all resources"
         )
-    score, center, pump, patch_ids = min(candidates)
+    _, score, center, pump, patch_ids = min(candidates)
     return BootstrapSite(
         center,
         {

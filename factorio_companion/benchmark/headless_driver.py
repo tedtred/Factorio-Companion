@@ -136,7 +136,7 @@ class HeadlessDriver:
     def __init__(
         self,
         *,
-        image: str = "factoriotools/factorio:2.0.77",
+        image: str = "factoriotools/factorio:2.1.25",
         rcon_port: int = 27060,
         packs: dict[str, ModPack],
         artifact_root: Path | None = None,

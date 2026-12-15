@@ -20,6 +20,7 @@ from factorio_companion.bootstrap.power import (
 )
 from factorio_companion.bootstrap.survey import (
     select_bootstrap_site,
+    site_reaches_water,
     survey_plan,
     survey_requirements_met,
     survey_sector_centers,
@@ -66,6 +67,7 @@ __all__ = [
     "power_plan_has_fuel_buffer",
     "project_hand_crafting",
     "select_bootstrap_site",
+    "site_reaches_water",
     "starter_plan",
     "survey_plan",
     "survey_requirements_met",

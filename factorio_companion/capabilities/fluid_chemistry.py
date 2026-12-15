@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Iterable
 from typing import Any
 
 from factorio_companion.capabilities.fluid_chemistry_phases import (
@@ -41,6 +42,28 @@ from factorio_companion.domain.technology import (
 )
 from factorio_companion.models import WorldSnapshot
 from factorio_companion.planning.catalog import PrototypeCatalog
+
+
+def shared_fluid_supply(draws: Iterable[tuple[float, float]]) -> float:
+    """Supply that gives every consumer on one fluid network what it needs.
+
+    Each draw is ``(needed rate, rate the machines can pull at full speed)``.
+    Since Factorio 2.1 a scarce fluid is shared between consumers in
+    proportion to how much each can pull, so a lightly loaded machine takes
+    more than it needs and starves the others. The supply must therefore
+    cover the hungriest consumer's share of the total pull, not only the sum
+    of the needs. A single consumer simply gets its need.
+    """
+    values = [(need, max(need, pull)) for need, pull in draws if need > 0]
+    if not values:
+        return 0.0
+    if len(values) == 1:
+        return values[0][0]
+    total_pull = sum(pull for _, pull in values)
+    return max(
+        sum(need for need, _ in values),
+        max(need / pull for need, pull in values) * total_pull,
+    )
 
 
 class FluidChemistryCapabilityPlanner:
@@ -236,6 +259,7 @@ class FluidChemistryCapabilityPlanner:
         machine_counts: dict[str, int] = {}
         fluid_inputs: Counter[str] = Counter()
         item_inputs: Counter[str] = Counter()
+        fluid_draws: dict[str, list[tuple[float, float]]] = {}
         for output_item, output_rate in sorted(outputs.items()):
             recipe = self._recipe_for_output(output_item)
             if recipe is None or not recipe.enabled:
@@ -261,10 +285,16 @@ class FluidChemistryCapabilityPlanner:
                 demand = crafts_per_minute * ingredient.amount
                 if ingredient.type == "fluid":
                     fluid_inputs[ingredient.name] += demand
+                    fluid_draws.setdefault(ingredient.name, []).append(
+                        (
+                            demand,
+                            machine_counts[output_item] * capacity * ingredient.amount,
+                        )
+                    )
                 else:
                     item_inputs[ingredient.name] += demand
 
-        petroleum_rate = fluid_inputs.get("petroleum-gas", 0.0)
+        petroleum_rate = shared_fluid_supply(fluid_draws.get("petroleum-gas", ()))
         if petroleum_rate <= 0:
             raise MissionStrategyRequired(
                 "fluid chemistry quote has no petroleum-gas demand"

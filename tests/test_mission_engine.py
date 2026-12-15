@@ -5188,7 +5188,7 @@ class MissionEngineTests(unittest.TestCase):
                                 "y": -72.5 + (index // 5) * 8,
                             }
                         }
-                        for index in range(10)
+                        for index in range(15)
                     ]
                 },
                 "offshore_pump_placements": [
@@ -5588,9 +5588,9 @@ class MissionEngineTests(unittest.TestCase):
                 Position.from_dict(action.payload["egress_belt_position"]),
                 chest_position.offset(2, 0),
             )
-        self.assertEqual(plan.required_items["oil-refinery"], 5)
+        self.assertEqual(plan.required_items["oil-refinery"], 6)
         self.assertEqual(plan.required_items["chemical-plant"], 3)
-        self.assertEqual(plan.required_items["pumpjack"], 9)
+        self.assertEqual(plan.required_items["pumpjack"], 12)
         self.assertGreater(plan.required_items["pipe-to-ground"], 0)
         self.assertEqual(len(plan.work_packages), 2)
         deferred_machines = [
