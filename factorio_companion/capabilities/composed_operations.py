@@ -30,7 +30,7 @@ from factorio_companion.contracts.models.topology import (
     StrategyCandidate,
 )
 from factorio_companion.domain.enums import RiskLevel
-from factorio_companion.domain.gameplay import GoalSpec, RiskAssessment
+from factorio_companion.domain.gameplay import GoalSpec, InputEndpoint, RiskAssessment
 from factorio_companion.domain.mission import MissionStage, MissionState
 from factorio_companion.domain.planning import (
     PlanAction,
@@ -38,20 +38,32 @@ from factorio_companion.domain.planning import (
     VerificationSpec,
 )
 from factorio_companion.domain.technology import CapabilitySnapshot
-from factorio_companion.geometry.routing import bounded_wire_path
+from factorio_companion.geometry.routing import (
+    bounded_path,
+    bounded_wire_path,
+    direction_between,
+    maximum_route_tiles,
+)
 from factorio_companion.models import Direction, Position, WorldSnapshot
 from factorio_companion.planning.catalog import EntitySpec, PrototypeCatalog
+from factorio_companion.planning.compact.contracts import (
+    reserved_endpoint_egress_tiles,
+)
 from factorio_companion.planning.packages import make_work_packages
 from factorio_companion.toolbox.operations import (
     AMMO_PER_TURRET,
     CRAFTING_MACHINE_TYPES,
     MAX_FORTIFY_TURRETS,
     MAX_FORTIFY_WALLS,
+    MAX_TRANSFER_BELTS,
+    OUTPUT_ANCHOR,
+    ROBOTS_PER_ROBOPORT,
     AddMachinesOperation,
     ConnectPowerOperation,
     FortifyOperation,
     OperationError,
     PlaceOperation,
+    TransferOperation,
     parse_operations,
 )
 from factorio_companion.toolbox.placer import (
@@ -111,6 +123,9 @@ FORTIFY_CLEARANCE = 3
 FORTIFY_TURRET_GAP = 1
 # One turret per this many tiles of line; a gun turret reaches further.
 FORTIFY_TURRET_SPACING = 10
+# A roboport's logistic area reaches 25 tiles in the base game. Two output
+# chests this close together share one roboport.
+ROBOPORT_COVER = 20
 
 
 @dataclass
@@ -132,6 +147,8 @@ class _Draft:
     # The build action of each new pole, by tile, so a wire's child can wait
     # for the pole it really hangs from.
     pole_actions: dict[Tile, str] = field(default_factory=dict)
+    # Roboports this plan builds: build action, position and centre tile.
+    roboports: list[tuple[str, Position, Tile]] = field(default_factory=list)
 
 
 class ComposedOperationsCapabilityPlanner:
@@ -178,6 +195,11 @@ class ComposedOperationsCapabilityPlanner:
                 and operation.recipe not in self.catalog.recipes
             ):
                 reasons.append(f"{operation.recipe} is not a known recipe")
+            if (
+                isinstance(operation, TransferOperation)
+                and operation.item not in self.catalog.items
+            ):
+                reasons.append(f"{operation.item} is not a known item")
             if not isinstance(operation, PlaceOperation) and not operation.entity:
                 continue  # resolved from what is already built
             if operation.entity not in self.catalog.entities:
@@ -264,6 +286,8 @@ class ComposedOperationsCapabilityPlanner:
                 )
             elif isinstance(operation, ConnectPowerOperation):
                 self._connect_power(draft, operation)
+            elif isinstance(operation, TransferOperation):
+                self._transfer(draft, operation)
             elif operation in steam_operations:
                 # Boilers, engines and their pump are one connected machine,
                 # so every steam step is laid out together at the first one.
@@ -272,8 +296,10 @@ class ComposedOperationsCapabilityPlanner:
                         draft, steam_operations, draft.anchors[operation.near]
                     )
                 draft.anchors[operation.id] = steam_centre
-            else:
+            elif not self._shares_roboport(draft, operation):
                 self._place_block(draft, operation)
+        if self.stage.verification.get("load_robots"):
+            self._load_robots(draft, notes)
 
         short = {
             item: count - draft.supply.get(item, 0)
@@ -847,7 +873,7 @@ class ComposedOperationsCapabilityPlanner:
             extra = {"recipe": operation.recipe, "requires_power": powered}
         else:
             entity = operation.entity
-            near = draft.anchors[operation.near]
+            near = self._anchor(draft, operation.near)
             arrangement = operation.arrangement
             powered = self.catalog.entities[entity].type in POWERED_TYPES
             margin = 2 if operation.near == "depot" else 1
@@ -921,6 +947,344 @@ class ComposedOperationsCapabilityPlanner:
                     depends_on=previous,
                     extra=extra,
                 ),
+            )
+            if spec.type == "roboport":
+                draft.roboports.append(
+                    (
+                        previous[0],
+                        Position(center_x, center_y),
+                        (math.floor(center_x), math.floor(center_y)),
+                    )
+                )
+
+    def _endpoints(self, draft: _Draft) -> list[InputEndpoint]:
+        """The force's registered item chests, with their exit runs kept free.
+
+        Nothing may be built on the run of tiles a later line needs to take
+        items out of a registered chest.
+        """
+
+        force = self.mission.spec.force
+        endpoints = [
+            endpoint
+            for value in self.snapshot.input_endpoints
+            for endpoint in (
+                value
+                if isinstance(value, InputEndpoint)
+                else InputEndpoint.from_dict(value),
+            )
+            if endpoint.force == force
+        ]
+        for endpoint in endpoints:
+            draft.blocked |= reserved_endpoint_egress_tiles(endpoint)
+        return endpoints
+
+    def _stocked(
+        self,
+        draft: _Draft,
+        prototype_type: str,
+        label: str,
+        accept: Any = None,
+    ) -> EntitySpec:
+        """The placeable one-tile prototype of a type the depot holds most of."""
+
+        options = [
+            spec
+            for spec in self.catalog.entities.values()
+            if spec.type == prototype_type
+            and spec.name in draft.capabilities.entities
+            and (spec.width, spec.height) == (1, 1)
+            and (accept is None or accept(spec))
+        ]
+        stocked = [
+            spec for spec in options if draft.supply.get(spec.item or spec.name, 0) > 0
+        ]
+        if not stocked:
+            names = ", ".join(sorted(spec.name for spec in options)) or "none known"
+            raise PlacementError(
+                f"the supply depot holds no {label} (any of: {names})"
+            )
+        return min(
+            stocked,
+            key=lambda spec: (-draft.supply[spec.item or spec.name], spec.name),
+        )
+
+    def _transfer(self, draft: _Draft, operation: TransferOperation) -> None:
+        """Belt an item from its registered input chest into a new chest.
+
+        An inserter takes the item out of the input chest onto a belt. The
+        belt runs to the new chest, where a second inserter unloads it. Both
+        inserters are wired to live power.
+        """
+
+        chest = self.catalog.entities[operation.entity]
+        if chest.type not in {"container", "logistic-container"} or (
+            chest.width,
+            chest.height,
+        ) != (1, 1):
+            raise PlacementError(f"{chest.name} is not a one-tile chest")
+        sources = [
+            endpoint
+            for endpoint in self._endpoints(draft)
+            if endpoint.item == operation.item
+        ]
+        if not sources:
+            raise PlacementError(
+                f"no chest is registered as an input for {operation.item}, so "
+                "there is nothing to take it from"
+            )
+        belt = self._stocked(draft, "transport-belt", "transport belts")
+        inserter = self._stocked(
+            draft,
+            "inserter",
+            "electric inserters",
+            lambda spec: spec.energy_source in {"", "electric"}
+            and spec.inserter_reach < 1.6,
+        )
+        pole_spec = self._pole(draft)
+        if not draft.network or not draft.has_source:
+            raise PlacementError(
+                "the inserters need electricity and there is no working power "
+                "source on any pole network in the approved zone"
+            )
+        site = find_site(
+            self._anchor(draft, operation.near),
+            1,
+            1,
+            1,
+            draft.blocked,
+            draft.bounds,
+            margin=2 if operation.near == "depot" else 1,
+        )
+        target = (site.footprints[0].left, site.footprints[0].top)
+        vectors = ((1, 0), (0, 1), (-1, 0), (0, -1))
+        left, top, right, bottom = draft.bounds
+
+        def free(tile: Tile) -> bool:
+            return (
+                tile not in draft.blocked
+                and left <= tile[0] <= right
+                and top <= tile[1] <= bottom
+            )
+
+        route: tuple[Tile, list[Tile], Tile] | None = None
+        for source in sorted(
+            sources,
+            key=lambda value: (
+                tile_distance(position_tile(value.position), target),
+                value.id,
+            ),
+        ):
+            origin = position_tile(source.position)
+            own_run = reserved_endpoint_egress_tiles(source)
+            exits = [
+                vector
+                for vector in vectors
+                if source.egress_inserter_position is None
+                or position_tile(source.egress_inserter_position)
+                == (origin[0] + vector[0], origin[1] + vector[1])
+            ]
+            for out in sorted(
+                exits,
+                key=lambda vector: tile_distance(
+                    (origin[0] + 2 * vector[0], origin[1] + 2 * vector[1]), target
+                ),
+            ):
+                take = (origin[0] + out[0], origin[1] + out[1])
+                start = (origin[0] + 2 * out[0], origin[1] + 2 * out[1])
+                blocked = draft.blocked - own_run
+                if take in blocked or start in blocked:
+                    continue
+                for back in sorted(
+                    vectors,
+                    key=lambda vector: tile_distance(
+                        (target[0] + 2 * vector[0], target[1] + 2 * vector[1]), start
+                    ),
+                ):
+                    give = (target[0] + back[0], target[1] + back[1])
+                    end = (target[0] + 2 * back[0], target[1] + 2 * back[1])
+                    if not free(give) or (end in blocked and end != start):
+                        continue
+                    if give in {take, start} or end == take:
+                        continue
+                    path = [
+                        position_tile(position)
+                        for position in bounded_path(
+                            Position(*start),
+                            Position(*end),
+                            blocked | {take, give, target},
+                            min(
+                                MAX_TRANSFER_BELTS,
+                                maximum_route_tiles(Position(*start), Position(*end)),
+                            ),
+                            prefer_goal=True,
+                        )
+                    ]
+                    if path and all(
+                        left <= x <= right and top <= y <= bottom for x, y in path
+                    ):
+                        route = (take, path, give)
+                        break
+                if route is not None:
+                    break
+            if route is not None:
+                break
+        if route is None:
+            raise PlacementError(
+                f"no clear belt route runs from the {operation.item} input chest "
+                f"to a new chest near the {operation.near}"
+            )
+        take, path, give = route
+        origin = (
+            take[0] - (path[0][0] - take[0]),
+            take[1] - (path[0][1] - take[1]),
+        )
+
+        def centre(tile: Tile) -> Position:
+            return Position(tile[0] + 0.5, tile[1] + 0.5)
+
+        # An inserter's direction points at the tile it picks up from.
+        previous = self._add(
+            draft,
+            inserter.name,
+            centre(take),
+            operation.id,
+            role="source-inserter",
+            direction=direction_between(take, origin),
+            extra={"requires_power": True},
+        )
+        heading = direction_between(take, path[0])
+        for index, tile in enumerate(path):
+            if index + 1 < len(path):
+                heading = direction_between(tile, path[index + 1])
+            previous = self._add(
+                draft,
+                belt.name,
+                centre(tile),
+                operation.id,
+                role="belt",
+                direction=heading,
+                depends_on=(previous,),
+            )
+        chest_id = self._add(
+            draft, chest.name, centre(target), operation.id, depends_on=(previous,)
+        )
+        self._add(
+            draft,
+            inserter.name,
+            centre(give),
+            operation.id,
+            role="buffer-inserter",
+            direction=direction_between(give, path[-1]),
+            depends_on=(chest_id,),
+            extra={"requires_power": True},
+        )
+        draft.blocked |= {take, give, target, *path}
+        cover = cover_footprints_with_poles(
+            [Footprint(take[0], take[1], 1, 1), Footprint(give[0], give[1], 1, 1)],
+            draft.blocked,
+            draft.bounds,
+            pole_spec.supply_area_distance,
+        )
+        draft.blocked |= set(cover)
+        self._wire(draft, list(cover), operation.id, "transfer inserters")
+        draft.anchors[operation.id] = target
+
+    def _anchor(self, draft: _Draft, near: str) -> Tile:
+        """The tile a step is placed beside."""
+
+        if near in draft.anchors:
+            return draft.anchors[near]
+        if not near.startswith(OUTPUT_ANCHOR):
+            raise PlacementError(f"there is nothing called {near} to build beside")
+        item = near[len(OUTPUT_ANCHOR) :]
+        endpoints = self._endpoints(draft)
+        outputs = [endpoint for endpoint in endpoints if endpoint.item == item]
+        if not outputs:
+            raise PlacementError(
+                f"no chest is registered as holding {item}, so there is no "
+                "output to build beside"
+            )
+        mission_id = self.mission.spec.id
+        chosen = min(
+            outputs,
+            key=lambda endpoint: (
+                mission_id not in endpoint.id,
+                endpoint.position.y,
+                endpoint.position.x,
+                endpoint.id,
+            ),
+        )
+        draft.anchors[near] = position_tile(chosen.position)
+        return draft.anchors[near]
+
+    def _shares_roboport(
+        self,
+        draft: _Draft,
+        operation: PlaceOperation | AddMachinesOperation,
+    ) -> bool:
+        """True when a roboport this plan already builds covers the step's chest."""
+
+        if (
+            not isinstance(operation, PlaceOperation)
+            or not operation.near.startswith(OUTPUT_ANCHOR)
+            or operation.entity not in self.catalog.entities
+            or self.catalog.entities[operation.entity].type != "roboport"
+        ):
+            return False
+        anchor = self._anchor(draft, operation.near)
+        for _, _, tile in draft.roboports:
+            if tile_distance(tile, anchor) <= ROBOPORT_COVER:
+                draft.anchors[operation.id] = tile
+                return True
+        return False
+
+    def _load_robots(self, draft: _Draft, notes: list[str]) -> None:
+        """Share the depot's robots between the roboports this plan builds."""
+
+        if not draft.roboports:
+            return
+        loaded: list[str] = []
+        for spec in sorted(self.catalog.entities.values(), key=lambda v: v.name):
+            limit = ROBOTS_PER_ROBOPORT.get(spec.type, 0)
+            item = spec.item or spec.name
+            share = min(limit, draft.supply.get(item, 0) // len(draft.roboports))
+            if share < 1:
+                continue
+            for build_id, position, _ in draft.roboports:
+                build = next(
+                    action for action in draft.actions if action.id == build_id
+                )
+                entity = str(build.payload["entity"])
+                action_id = f"load-{len(draft.actions):04d}-{item}"
+                draft.actions.append(
+                    PlanAction(
+                        action_id,
+                        "load_ammo",
+                        f"Load {share} {item} into {entity}.",
+                        {
+                            "entity": entity,
+                            "position": position.to_dict(),
+                            "unit_number": 0,
+                            "item": item,
+                            "count": share,
+                            "owner_player": self.mission.spec.owner_player,
+                            "block_id": str(build.payload.get("block_id", "")),
+                        },
+                        depends_on=(build_id,),
+                        preconditions=("approved_revision", "reserved_item"),
+                        idempotency_key=(
+                            f"{self.mission.spec.id}:{self.stage.id}:{action_id}"
+                        ),
+                    )
+                )
+                draft.required[item] += share
+            loaded.append(f"{share} {item}")
+        if loaded:
+            notes.append(f"Each roboport is loaded with {' and '.join(loaded)}.")
+        else:
+            notes.append(
+                "The depot holds no robots, so the roboport is built empty."
             )
 
     def _machines_to_extend(

@@ -63,6 +63,17 @@ _PLACE = re.compile(
     r"(?:\s+(?:near|next to|beside|by|at)\s+(?:the\s+|my\s+)?(?P<near>[a-z ]+?))?"
     r"\s*[.!]?$"
 )
+
+_TRANSFER = re.compile(
+    r"^(?:please\s+)?(?:belt|move|send|carry|transfer|run)\s+"
+    r"(?:the\s+|my\s+|some\s+)?(?P<item>[a-z][a-z0-9 \-]*?)\s+from\s+"
+    r"(?:my\s+|the\s+)?(?P<source>[a-z0-9 \-]+?)\s+(?:in)?to\s+"
+    r"(?:an?\s+|another\s+|one\s+)?(?:new\s+)?(?:buffer\s+|storage\s+)?"
+    r"(?P<chest>[a-z0-9 \-]*?chest)"
+    r"(?:\s+(?:beside|next to|near|by|at)\s+(?:the\s+|my\s+)?(?P<near>[a-z ]+?))?"
+    r"\s*[.!]?$"
+)
+
 _MALL_ITEM = re.compile(
     r"(?P<count>\d+)\s+(?P<item>[a-z][a-z0-9 \-]*?)"
     r"(?=\s+and\b|,|\s+ready\b|\s+stocked\b|\s+in stock\b|\s+on hand\b|[.!]?$)"
@@ -120,6 +131,8 @@ class CatalogSource(Protocol):
     def index(self, force: str) -> CatalogIndex: ...
 
     def supply(self, force: str) -> dict[str, int]: ...
+
+    def inputs(self, force: str) -> set[str]: ...
 
     def observe(self, category: str, force: str, surface: str) -> dict[str, Any]: ...
 
@@ -267,6 +280,9 @@ class CatalogReasoner:
                 )
         if side is not None:
             return self._fortify(raw, text, side, index, force)
+        transfer = _TRANSFER.match(text)
+        if transfer is not None:
+            return self._transfer(raw, transfer, index, force)
         if self._mission_reasoner is not None and parse_site_order(text) is not None:
             # Remove, upgrade, repair and ammunition orders have their own
             # typed planner.
@@ -649,6 +665,76 @@ class CatalogReasoner:
                     "id": "placement-1",
                     "entity": entity.name,
                     "count": count,
+                    "near": anchor,
+                },
+            ),
+        )
+
+    def _transfer(
+        self,
+        raw: str,
+        match: re.Match[str],
+        index: CatalogIndex,
+        force: str,
+    ) -> ReasonerDecision:
+        """Belt an item from its registered input chest into a new chest."""
+
+        resolution = index.resolve(match.group("item").strip())
+        if not resolution.found:
+            return self._unknown(resolution)
+        item = resolution.name
+        name = display_name(item)
+        if item not in self._source.inputs(force):
+            return _refuse(
+                f"No chest is registered as an input for {name}, so I have "
+                f"nothing to take it from. Select the chest and run '/fc input "
+                f"add {item} <rate>', then ask again.",
+                f"registered input: {item}",
+            )
+        supply = self._source.supply(force)
+        wanted = match.group("chest").strip()
+        chest = ""
+        if wanted not in {"chest", ""}:
+            named = index.resolve(wanted)
+            spec = index.catalog.entities.get(named.name) if named.found else None
+            if spec is None or spec.type not in {"container", "logistic-container"}:
+                return self._unknown(Resolution(wanted, candidates=named.candidates))
+            chest = spec.name
+            if supply.get(spec.item or spec.name, 0) < 1:
+                return _refuse(
+                    f"I can't build a {display_name(chest)}: the depot holds "
+                    "none. Add one to a supply chest and ask again.",
+                    f"missing material: {spec.item or spec.name}",
+                )
+        else:
+            chest = _stocked_entity(index, supply, ("container",))
+            if not chest:
+                return _refuse(
+                    "I can't build the new chest: the depot holds no chests. "
+                    "Add one to a supply chest and ask again.",
+                    "missing material: chest",
+                )
+        near = (match.group("near") or "").strip()
+        anchor = "player" if near in {"me", "here"} else "depot"
+        return ReasonerDecision(
+            intent="create_mission",
+            reply=(
+                f"I'll belt {name} from your registered {name} chest into a new "
+                f"{display_name(chest)} near the {anchor}, with an inserter at "
+                "each end wired to power. You will get the plan to approve first."
+            ),
+            skill="",
+            title=f"Belt {name} into a new chest"[:64],
+            confidence=0.9,
+            mission_kind="composed_operations",
+            mission_objective=raw,
+            allow_research=False,
+            operations=(
+                {
+                    "op": "transfer",
+                    "id": "transfer-1",
+                    "item": item,
+                    "entity": chest,
                     "near": anchor,
                 },
             ),

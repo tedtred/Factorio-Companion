@@ -92,6 +92,25 @@ mission_api.turret_ammo_inventory = function(entity)
   return nil
 end
 
+-- Where a load step puts its items: a turret's ammunition slots, or the
+-- robot slots of a roboport.
+mission_api.loadable_inventory = function(entity)
+  local ammo = mission_api.turret_ammo_inventory(entity)
+  if ammo ~= nil then
+    return ammo
+  end
+  local ok, inventory = pcall(function()
+    if entity.type ~= "roboport" then
+      return nil
+    end
+    return entity.get_inventory(defines.inventory.roboport_robot)
+  end)
+  if ok and inventory ~= nil and inventory.valid then
+    return inventory
+  end
+  return nil
+end
+
 mission_api.is_site_work_action = function(action_type)
   return SITE_WORK_ACTIONS[tostring(action_type or "")] == true
 end
@@ -463,13 +482,13 @@ mission_api.worker_load_ammo = function(worker, surface, force, action)
   if entity.name ~= trim(action.entity) then
     return false, "a different entity now occupies the approved identity"
   end
-  local ammo = mission_api.turret_ammo_inventory(entity)
+  local ammo = mission_api.loadable_inventory(entity)
   if ammo == nil then
-    return false, entity.name .. " has no ammunition inventory"
+    return false, entity.name .. " has no inventory to load"
   end
   local item_name = trim(action.item)
   if prototypes.item[item_name] == nil then
-    return false, "ammunition item " .. item_name .. " does not exist"
+    return false, "item " .. item_name .. " does not exist"
   end
   local wanted = math.max(1, math.floor(tonumber(action.count) or 1))
   if not worker_in_reach(worker, entity) then
@@ -485,7 +504,10 @@ mission_api.worker_load_ammo = function(worker, surface, force, action)
     return ammo.insert({name = item_name, count = offered})
   end)
   if not ok_insert or (tonumber(inserted) or 0) < 1 then
-    if not ammo.is_empty() then
+    if ammo.get_item_count(item_name) > 0 then
+      return true, entity.name .. " already holds " .. item_name
+    end
+    if not ammo.is_empty() and entity.type ~= "roboport" then
       return true, entity.name .. " is full of other ammunition"
     end
     return false, entity.name .. " does not accept " .. item_name
@@ -600,11 +622,11 @@ mission_api.verify_loaded_ammo = function(plan, surface, force)
         return nil, tostring(payload.entity) ..
           " was destroyed before it could be loaded"
       end
-      local ammo = mission_api.turret_ammo_inventory(entity)
+      local ammo = mission_api.loadable_inventory(entity)
       if ammo == nil or ammo.is_empty() then
         return nil, tostring(payload.entity) .. " at " ..
           string.format("%.1f,%.1f", entity.position.x, entity.position.y) ..
-          " has no ammunition"
+          (entity.type == "roboport" and " has no robots" or " has no ammunition")
       end
       loaded = loaded + 1
     end

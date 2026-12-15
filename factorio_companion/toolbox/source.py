@@ -54,6 +54,16 @@ class BridgeCatalogSource:
                 totals[str(name)] = totals.get(str(name), 0) + int(count)
         return totals
 
+    def inputs(self, force: str) -> set[str]:
+        """Items the force has a registered input chest for."""
+
+        return {
+            str(endpoint.get("item", ""))
+            for endpoint in self._bridge.snapshot().input_endpoints
+            if endpoint.get("item")
+            and str(endpoint.get("force") or force) == force
+        }
+
     def observe(self, category: str, force: str, surface: str) -> dict[str, Any]:
         observation = self._bridge.observe(category, force=force, surface=surface)
         return dict(observation.to_dict())

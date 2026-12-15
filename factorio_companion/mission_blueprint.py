@@ -48,10 +48,13 @@ from .toolbox.operations import (
     AMMO_PER_TURRET,
     CRAFTING_MACHINE_TYPES,
     MAX_FORTIFY_TURRETS,
+    MAX_TRANSFER_BELTS,
+    ROBOTS_PER_ROBOPORT,
     AddMachinesOperation,
     ConnectPowerOperation,
     FortifyOperation,
     PlaceOperation,
+    TransferOperation,
     parse_operations,
 )
 from .toolbox.steam import (
@@ -892,6 +895,18 @@ class MissionBlueprintCompiler:
                         item = items_by_entity.get(entity, entity)
                         source[item] = source.get(item, 0) + count
                     continue
+                if isinstance(operation, TransferOperation):
+                    # One chest, plus whichever belt and inserter the planner
+                    # finds in the depot, found by prototype type.
+                    item = items_by_entity.get(operation.entity, operation.entity)
+                    source[item] = source.get(item, 0) + 1
+                    allowance = {"transport-belt": MAX_TRANSFER_BELTS, "inserter": 2}
+                    for entity in catalog.get("entities", []):
+                        count = allowance.get(str(entity.get("type", "")), 0)
+                        item = str(entity.get("item") or entity.get("name", ""))
+                        if count and item:
+                            source[item] = source.get(item, 0) + count
+                    continue
                 item = items_by_entity.get(operation.entity, operation.entity)
                 source[item] = source.get(item, 0) + operation.count
                 kind = types_by_entity.get(operation.entity, "")
@@ -941,19 +956,29 @@ class MissionBlueprintCompiler:
                 "fast-inserter": 400,
                 "medium-electric-pole": 400,
             }
-            if decision.mission_kind == "stock_campaign" and decision.operations:
+            if decision.mission_kind == "stock_campaign":
                 items_by_entity = {
                     str(entity.get("name", "")): str(
                         entity.get("item") or entity.get("name", "")
                     )
                     for entity in catalog.get("entities", [])
                 }
+                for target in decision.stock_targets:
+                    chest = str(target.get("output_chest", ""))
+                    if chest:
+                        item = items_by_entity.get(chest, chest)
+                        source[item] = source.get(item, 0) + 8
+            if decision.mission_kind == "stock_campaign" and decision.operations:
+                operations = parse_operations(list(decision.operations))
                 for entity in catalog.get("entities", []):
-                    if str(entity.get("type", "")) == "electric-pole":
-                        source.setdefault(
-                            str(entity.get("item") or entity.get("name", "")), 400
-                        )
-                for operation in parse_operations(list(decision.operations)):
+                    item = str(entity.get("item") or entity.get("name", ""))
+                    kind = str(entity.get("type", ""))
+                    if kind == "electric-pole":
+                        source.setdefault(item, 400)
+                    elif kind in ROBOTS_PER_ROBOPORT:
+                        # A new roboport is loaded with the depot's robots.
+                        source[item] = ROBOTS_PER_ROBOPORT[kind] * len(operations)
+                for operation in operations:
                     item = items_by_entity.get(operation.entity, operation.entity)
                     source[item] = source.get(item, 0) + operation.count
         if not available_items:
@@ -1046,35 +1071,14 @@ class MissionBlueprintCompiler:
     ) -> tuple[MissionStage, ...]:
         """One stage per thing the player was promised.
 
-        A roboport is its own stage, so the mission cannot complete without
-        it. Each stocked item is a production line whose output chest is
-        depot supply and which is verified by the stock it reaches.
+        Each stocked item is a production line whose output chest is depot
+        supply and which is verified by the stock it reaches. The roboports
+        come last, because they stand beside the output chests the lines
+        register. They are a stage of their own, so the mission cannot
+        complete without them.
         """
         stages: list[MissionStage] = []
-        if decision.operations:
-            operations = parse_operations(list(decision.operations))
-            listing = ", ".join(
-                f"{operation.count} x {operation.entity}" for operation in operations
-            )
-            placement = _construction_stage(
-                mission_id,
-                10,
-                "mall-placement",
-                f"Place {listing}.",
-                "composed-operations",
-            )
-            stages.append(
-                replace(
-                    placement,
-                    verification={
-                        **placement.verification,
-                        "operations": [
-                            operation.to_dict() for operation in operations
-                        ],
-                    },
-                )
-            )
-        for index, target in enumerate(decision.stock_targets, start=2):
+        for index, target in enumerate(decision.stock_targets, start=1):
             item = str(target.get("item", ""))
             count = int(target.get("count", 0))
             rate = float(target.get("rate", 0))
@@ -1098,6 +1102,42 @@ class MissionBlueprintCompiler:
                         **production.verification,
                         "register_supply": True,
                         "minimum_supply_count": count,
+                        **(
+                            {"output_chest": str(target["output_chest"])}
+                            if target.get("output_chest")
+                            else {}
+                        ),
+                    },
+                )
+            )
+        if decision.operations:
+            operations = parse_operations(list(decision.operations))
+            totals: dict[str, int] = {}
+            for operation in operations:
+                totals[operation.entity] = (
+                    totals.get(operation.entity, 0) + operation.count
+                )
+            listing = ", ".join(
+                f"{count} x {entity}" for entity, count in totals.items()
+            )
+            placement = _construction_stage(
+                mission_id,
+                (len(stages) + 1) * 10,
+                "mall-placement",
+                f"Place up to {listing} and load the depot's robots."
+                if decision.stock_robots
+                else f"Place {listing}.",
+                "composed-operations",
+            )
+            stages.append(
+                replace(
+                    placement,
+                    verification={
+                        **placement.verification,
+                        "operations": [
+                            operation.to_dict() for operation in operations
+                        ],
+                        "load_robots": bool(decision.stock_robots),
                     },
                 )
             )

@@ -1,5 +1,7 @@
+import copy
 import json
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from factorio_companion.adapters import ReasonerSupervisorAdapter
@@ -62,7 +64,27 @@ def decide(text: str, supply=None) -> ReasonerDecision:
     return reasoner.decide(event(text), WorldSnapshot.from_dict({}), [])
 
 
-def keep(items, *, mall=False, robots=False, supply=None) -> ReasonerDecision:
+def robot_index() -> CatalogIndex:
+    """The catalog as a game with the logistic system researched exports it."""
+
+    catalog = copy.copy(INDEX.catalog)
+    catalog.entities = {
+        **catalog.entities,
+        "passive-provider-chest": replace(
+            catalog.entities["passive-provider-chest"],
+            available=True,
+            logistic_mode="passive-provider",
+        ),
+        "requester-chest": replace(
+            catalog.entities["requester-chest"],
+            available=True,
+            logistic_mode="requester",
+        ),
+    }
+    return CatalogIndex(catalog, INDEX.technologies.values())
+
+
+def keep(items, *, mall=False, robots=False, supply=None, index=None) -> ReasonerDecision:
     return resolve_stock_order(
         ReasonerDecision(
             "keep_stocked",
@@ -75,7 +97,7 @@ def keep(items, *, mall=False, robots=False, supply=None) -> ReasonerDecision:
             stock_mall=mall,
             stock_robots=robots,
         ),
-        INDEX,
+        index or INDEX,
         DEPOT if supply is None else supply,
     )
 
@@ -129,11 +151,73 @@ class StockOrderTests(unittest.TestCase):
             [value["item"] for value in decision.stock_targets],
             ["transport-belt", "inserter"],
         )
+        # One roboport beside the chest each line leaves its product in.
         self.assertEqual(
-            [(step["entity"], step["count"]) for step in decision.operations],
-            [("roboport", 1)],
+            [
+                (step["entity"], step["count"], step["near"])
+                for step in decision.operations
+            ],
+            [
+                ("roboport", 1, "output:transport-belt"),
+                ("roboport", 1, "output:inserter"),
+            ],
         )
         self.assertIn("roboport", decision.reply)
+        self.assertIn("no robots", decision.reply)
+        self.assertIn("no passive provider chests", decision.reply)
+
+    def test_plain_belts_in_a_mall_mean_the_basic_belt(self):
+        decision = decide("Set up a bot mall that keeps 50 belts and 50 inserters ready")
+
+        self.assertEqual(
+            [value["item"] for value in decision.stock_targets],
+            ["transport-belt", "inserter"],
+        )
+
+    def test_a_robot_mall_uses_the_depots_provider_chests_and_robots(self):
+        decision = keep(
+            [("transport-belt", 50), ("inserter", 50)],
+            mall=True,
+            robots=True,
+            supply={
+                **DEPOT,
+                "passive-provider-chest": 20,
+                "requester-chest": 20,
+                "logistic-robot": 50,
+            },
+            index=robot_index(),
+        )
+
+        self.assertEqual(
+            [value.get("output_chest") for value in decision.stock_targets],
+            ["passive-provider-chest", "passive-provider-chest"],
+        )
+        self.assertIn("passive provider chest", decision.reply)
+        self.assertIn("logistic robots", decision.reply)
+
+    def test_roboports_are_limited_to_what_the_depot_holds(self):
+        decision = keep(
+            [("transport-belt", 50), ("inserter", 50)],
+            mall=True,
+            robots=True,
+            supply={**DEPOT, "roboport": 1},
+        )
+
+        self.assertEqual(len(decision.operations), 1)
+
+    def test_one_provider_chest_is_not_enough_for_two_lines(self):
+        decision = keep(
+            [("transport-belt", 50), ("inserter", 50)],
+            mall=True,
+            robots=True,
+            supply={**DEPOT, "passive-provider-chest": 1},
+            index=robot_index(),
+        )
+
+        self.assertEqual(
+            [value.get("output_chest") for value in decision.stock_targets],
+            [None, None],
+        )
 
     def test_a_robot_mall_without_a_roboport_is_refused_by_name(self):
         decision = keep(
@@ -144,7 +228,7 @@ class StockOrderTests(unittest.TestCase):
         self.assertEqual(decision.missing_capability, "missing material: roboport")
 
     def test_unclear_unknown_and_locked_items_end_honestly(self):
-        ambiguous = decide("Set up a mall that keeps 50 belts ready")
+        ambiguous = decide("Set up a mall that keeps 50 circuits ready")
         self.assertEqual(ambiguous.intent, "ask_clarifying_question")
 
         unknown = keep([("flux capacitor", 10)])
@@ -281,19 +365,22 @@ class StockMissionTests(unittest.TestCase):
 
         stages = MissionBlueprintCompiler()._stages(decision, "mission-1", ())
 
+        # The roboports come last: they stand beside the chests the lines
+        # register, which do not exist before the lines are built.
         self.assertEqual(
             [stage.id for stage in stages],
             [
-                "stage-010-mall-placement",
-                "stage-020-stock-transport-belt",
-                "stage-030-stock-inserter",
+                "stage-010-stock-transport-belt",
+                "stage-020-stock-inserter",
+                "stage-030-mall-placement",
             ],
         )
-        self.assertEqual(stages[0].verification["domain"], "composed-operations")
-        self.assertEqual(stages[0].verification["operations"][0]["entity"], "roboport")
-        self.assertEqual(stages[1].dependencies, ("stage-010-mall-placement",))
+        self.assertEqual(stages[2].verification["domain"], "composed-operations")
+        self.assertEqual(stages[2].verification["operations"][0]["entity"], "roboport")
+        self.assertTrue(stages[2].verification["load_robots"])
+        self.assertEqual(stages[2].dependencies, ("stage-020-stock-inserter",))
         self.assertEqual(
-            stages[2].verification,
+            stages[1].verification,
             {
                 "domain": "solid-assembly",
                 "target_item": "inserter",
@@ -303,6 +390,24 @@ class StockMissionTests(unittest.TestCase):
             },
         )
 
+    def test_a_provider_chest_reaches_the_line_stage_and_the_budget(self):
+        decision = keep(
+            [("transport-belt", 50)],
+            mall=True,
+            robots=True,
+            supply={**DEPOT, "passive-provider-chest": 20, "logistic-robot": 50},
+            index=robot_index(),
+        )
+
+        stages = MissionBlueprintCompiler()._stages(decision, "mission-1", ())
+        budget = MissionBlueprintCompiler._material_budget(decision, DATA["catalog"])
+
+        self.assertEqual(
+            stages[0].verification["output_chest"], "passive-provider-chest"
+        )
+        self.assertGreater(budget["passive-provider-chest"], 0)
+        self.assertEqual(budget["logistic-robot"], 50)
+
     def test_the_roboport_is_inside_the_mission_budget(self):
         decision = decide(
             "Set up a bot mall that keeps 50 yellow belts and 50 inserters ready"
@@ -310,7 +415,7 @@ class StockMissionTests(unittest.TestCase):
 
         budget = MissionBlueprintCompiler._material_budget(decision, DATA["catalog"])
 
-        self.assertEqual(budget["roboport"], 1)
+        self.assertEqual(budget["roboport"], 2)
         self.assertGreater(budget["assembling-machine-1"], 0)
 
     def test_an_empty_stock_mission_is_rejected(self):

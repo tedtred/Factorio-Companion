@@ -104,7 +104,8 @@ Paginated responses include `next_cursor`. Omit it or set it to null when comple
 Plans may carry five site-work action types: `deconstruct_entity`,
 `upgrade_entity`, `repair_entity`, `load_ammo`, and `stow_materials`.
 `load_ammo` carries an item and the count to add; a turret built earlier in
-the same plan is named by position with unit number 0. Each one names the
+the same plan is named by position with unit number 0. The same action loads
+robots into a roboport. Each one names the
 entity, position, and unit number that the player approved; the worker refuses
 any other target, protected vehicle types, and the companion's own entities.
 A plan that removes entities is rejected when it carries a `mission_id`.

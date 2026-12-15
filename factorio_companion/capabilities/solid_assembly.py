@@ -291,6 +291,16 @@ class SolidAssemblyCapabilityPlanner:
                 "allow_deconstruction": False,
                 "cross_surface": False,
                 "require_input_endpoints": True,
+                # The finished product's buffer is registered as an output
+                # below, which needs a free run of tiles beside it.
+                "require_output_egress": not (
+                    self.stage.verification.get("defer_output_registration", False)
+                    or self.stage.verification.get("batch_production", False)
+                ),
+                # A robot mall leaves its product in a logistic chest.
+                "output_buffer_entity": str(
+                    self.stage.verification.get("output_chest", "")
+                ),
                 "site_blockers": list(
                     (
                         *fixed_blockers,
@@ -319,6 +329,19 @@ class SolidAssemblyCapabilityPlanner:
             },
         )
         base = self._goal_compiler(goal)
+        wanted_chest = str(goal.constraints["output_buffer_entity"])
+        if wanted_chest:
+            spec = self.catalog.entities.get(wanted_chest)
+            item = (spec.item or wanted_chest) if spec is not None else wanted_chest
+            held = self._construction_supply_counts(goal.surface).get(item, 0)
+            if base.required_items.get(item, 0) > held:
+                # Not enough of them in the depot: keep the usual chest.
+                base = self._goal_compiler(
+                    replace(
+                        goal,
+                        constraints={**goal.constraints, "output_buffer_entity": ""},
+                    )
+                )
         if not self.stage.verification.get(
             "defer_output_registration",
             False,

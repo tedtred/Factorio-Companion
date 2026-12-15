@@ -46,6 +46,9 @@ phrasings it can parse exactly:
 - Recipe, usage, research and power questions are answered from the catalog.
 - "Wall and turret the west side" becomes a `fortify` operation, when the
   depot holds walls or turrets.
+- "Belt iron plates from my iron input chest into a new buffer chest beside
+  the depot" becomes a `transfer` operation, when a chest is registered as an
+  input for that item and the depot holds a chest to build.
 - Remove, upgrade, repair and turret ammunition orders are passed to the
   site-work planner.
 - Rocket, rail and campaign requests are passed to the mission reasoner.
@@ -80,7 +83,7 @@ power, is refused up front by name.
 
 A composed plan is a chain of at most 12 typed steps
 (`toolbox/operations.py`). The step kinds are `place`,
-`add_machines`, `connect_power` and `fortify`. Two of them:
+`add_machines`, `connect_power`, `fortify` and `transfer`. Three of them:
 
 ```json
 {"op": "place", "id": "solar", "entity": "solar-panel", "count": 40,
@@ -92,11 +95,23 @@ A composed plan is a chain of at most 12 typed steps
  "wall": "stone-wall", "turret": "gun-turret"}
 ```
 
+```json
+{"op": "transfer", "id": "buffer", "item": "iron-plate",
+ "entity": "steel-chest", "near": "depot"}
+```
+
+`transfer` builds a new chest and belts an item into it from the chest
+registered as that item's input. An inserter takes the item out of the input
+chest, a belt of at most 400 tiles carries it, and a second inserter unloads
+it into the new chest. Both inserters are wired to live power. The belt and
+inserter are the kinds the depot holds most of.
+
 `fortify` draws a wall line just outside the named edge of the base, with
 turrets behind it every ten tiles, each loaded with ten rounds from the depot.
 The line is sized to the stock on hand and leaves gaps over blocked tiles.
 
-`near` is `depot`, `player`, `power`, or the id of an earlier step. Any
+`near` is `depot`, `player`, `power`, the id of an earlier step, or
+`output:<item>` for the chest registered as holding that item. Any
 geometry key is rejected. The model drafts a chain with the
 `compose_operations` decision tool; the interpreter drafts single-step chains.
 
@@ -131,9 +146,13 @@ decides the rest from live data:
   chest is registered as depot supply. The rate comes from the level (a tenth
   of it per minute, between 10 and 30), and the stage is verified only once
   the stock reaches the level.
-- A robot mall adds a stage that places a roboport from the depot, so the
-  mission cannot complete without one. Loading robots and logistic chests is
-  left to the player.
+- A robot mall builds its lines first. Each line ends in a passive provider
+  chest when the depot holds one for every line, and in an ordinary chest
+  otherwise. The last stage places a roboport beside the output chests, so
+  the mission cannot complete without one. Chests within 20 tiles of each
+  other share a roboport. The depot's logistic and construction robots are
+  shared between the roboports, up to 50 and 10 each. With no robots in the
+  depot the roboport is built empty and the plan says so.
 
 `StockOrderReasoner` wraps whichever reasoner the service runs, so a model's
 stock order is resolved the same way as the interpreter's.
@@ -157,8 +176,10 @@ Two defects kept the real service from finishing any build. Both are fixed:
 
 ## Not built yet
 
-- Step kinds beyond `place`, `add_machines`, `connect_power` and `fortify`:
-  connect with belts, feed from a source, wall a whole perimeter.
+- Step kinds beyond `place`, `add_machines`, `connect_power`, `fortify` and
+  `transfer`: belt between two arbitrary buildings, wall a whole perimeter.
+- Requester and buffer chests, and robot networks wider than one roboport per
+  group of output chests.
 - Recipes that make a fluid, or that leave a second product behind.
 - Automatic ammunition resupply, per-machine diagnosis.
 - Model-backed scores. No model key was available, so the recorded benchmark

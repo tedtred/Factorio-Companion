@@ -5,13 +5,16 @@ and *where relative to something that already exists*. It never carries a
 coordinate, a direction or a command: a deterministic placer chooses every
 tile and Factorio validates the result before the player is asked to approve.
 
-Three kinds of step exist:
+These kinds of step exist:
 
 - ``place``: put a count of one self-contained entity near an anchor.
 - ``add_machines``: put more crafting machines beside the ones that already
   run a recipe, with the same recipe set and electricity connected.
 - ``connect_power``: run electric poles from live power to machines that have
   none.
+- ``fortify``: run a wall and turret line along one side of the base.
+- ``transfer``: belt an item from its registered input chest into a new chest
+  near an anchor.
 """
 
 from __future__ import annotations
@@ -48,6 +51,12 @@ SELF_CONTAINED_TYPES = frozenset(
 CRAFTING_MACHINE_TYPES = frozenset({"assembling-machine", "furnace"})
 
 ANCHORS = ("depot", "player", "power")
+# "output:<item>" anchors a step on the chest a production line leaves that
+# item in, once the line has registered it.
+OUTPUT_ANCHOR = "output:"
+# Robots a new roboport is loaded with, by robot prototype type, when the
+# depot holds them.
+ROBOTS_PER_ROBOPORT = {"logistic-robot": 50, "construction-robot": 10}
 ARRANGEMENTS = ("grid", "row", "column")
 SIDES = ("north", "east", "south", "west")
 MAX_COUNT = 400
@@ -56,6 +65,8 @@ MAX_OPERATIONS = 12
 MAX_FORTIFY_WALLS = 400
 MAX_FORTIFY_TURRETS = 40
 AMMO_PER_TURRET = 10
+# The longest belt one transfer step may lay.
+MAX_TRANSFER_BELTS = 400
 
 
 class OperationError(ValueError):
@@ -175,10 +186,44 @@ class ConnectPowerOperation:
         return f"electricity for {self.entity or 'machines'} without power"
 
 
+@dataclass(frozen=True)
+class TransferOperation:
+    """Belt ``item`` from its registered input chest into a new chest.
+
+    ``entity`` is the chest to build and ``near`` is where it goes. The
+    planner picks the input chest, the belt route, both inserters and their
+    electricity.
+    """
+
+    id: str
+    item: str
+    entity: str
+    near: str = "depot"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "op": "transfer",
+            "id": self.id,
+            "item": self.item,
+            "entity": self.entity,
+            "near": self.near,
+        }
+
+    def describe(self) -> str:
+        return f"a belt carrying {self.item} into a new {self.entity}"
+
+    def entities(self) -> tuple[str, ...]:
+        return (self.entity,)
+
+
 Operation = (
-    PlaceOperation | AddMachinesOperation | ConnectPowerOperation | FortifyOperation
+    PlaceOperation
+    | AddMachinesOperation
+    | ConnectPowerOperation
+    | FortifyOperation
+    | TransferOperation
 )
-KINDS = ("place", "add_machines", "connect_power", "fortify")
+KINDS = ("place", "add_machines", "connect_power", "fortify", "transfer")
 
 
 def parse_operations(raw: Any) -> tuple[Operation, ...]:
@@ -223,6 +268,23 @@ def parse_operations(raw: Any) -> tuple[Operation, ...]:
             operations.append(FortifyOperation(identifier, side, wall, turret))
             continue
         entity = str(data.get("entity") or "")
+        if kind == "transfer":
+            item = str(data.get("item") or "")
+            if not item:
+                raise OperationError(f"operation {identifier} names no item to move")
+            if not entity:
+                raise OperationError(
+                    f"operation {identifier} names no chest to move {item} into"
+                )
+            near = str(data.get("near") or "depot")
+            if near not in ANCHORS and near not in seen:
+                raise OperationError(
+                    f"operation {identifier} is near {near!r}; use one of "
+                    f"{', '.join(ANCHORS)} or the id of an earlier operation"
+                )
+            seen.add(identifier)
+            operations.append(TransferOperation(identifier, item, entity, near))
+            continue
         if kind == "connect_power":
             seen.add(identifier)
             operations.append(ConnectPowerOperation(identifier, entity))
@@ -247,7 +309,11 @@ def parse_operations(raw: Any) -> tuple[Operation, ...]:
         if not entity:
             raise OperationError(f"operation {identifier} names no entity")
         near = str(data.get("near") or "depot")
-        if near not in ANCHORS and near not in seen:
+        if (
+            near not in ANCHORS
+            and near not in seen
+            and not (near.startswith(OUTPUT_ANCHOR) and near != OUTPUT_ANCHOR)
+        ):
             raise OperationError(
                 f"operation {identifier} is near {near!r}; use one of "
                 f"{', '.join(ANCHORS)} or the id of an earlier operation"
@@ -279,7 +345,10 @@ COMPOSE_OPERATIONS_TOOL: dict[str, Any] = {
         "status is no_power; entity narrows it to one machine name, empty means "
         "all of them. fortify runs a defensive line of walls, ammunition turrets "
         "or both along one side of the base; deterministic code measures the "
-        "base, sizes the line to the depot's stock and loads the turrets. Steam "
+        "base, sizes the line to the depot's stock and loads the turrets. "
+        "transfer belts item from the chest the player registered as its input "
+        "into one new chest (entity) built near an anchor; deterministic code "
+        "lays the belt, both inserters and their poles. Steam "
         "power is one machine: place steps for steam engines and boilers are "
         "built together on the nearest shore with one offshore pump and the "
         "water pipe added for you, two engines per boiler unless you say "
@@ -310,6 +379,12 @@ COMPOSE_OPERATIONS_TOOL: dict[str, Any] = {
                         "arrangement": {
                             "type": "string",
                             "enum": list(ARRANGEMENTS),
+                        },
+                        "item": {
+                            "type": "string",
+                            "description": (
+                                "transfer only: the item to move; empty otherwise"
+                            ),
                         },
                         "recipe": {
                             "type": "string",
@@ -346,6 +421,7 @@ COMPOSE_OPERATIONS_TOOL: dict[str, Any] = {
                         "count",
                         "near",
                         "arrangement",
+                        "item",
                         "recipe",
                         "side",
                         "wall",

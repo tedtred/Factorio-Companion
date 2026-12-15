@@ -45,8 +45,12 @@ INDEX = load_index()
 
 
 class FakeSource:
-    def __init__(self, supply=None):
+    def __init__(self, supply=None, inputs=()):
         self._supply = dict(supply or {})
+        self._inputs = set(inputs)
+
+    def inputs(self, force):
+        return set(self._inputs)
 
     def index(self, force):
         return INDEX
@@ -58,9 +62,9 @@ class FakeSource:
         return {"data": {}}
 
 
-def decide(text: str, supply=None) -> ReasonerDecision:
+def decide(text: str, supply=None, inputs=()) -> ReasonerDecision:
     reasoner = CatalogReasoner(
-        FakeSource(supply), RuleBasedReasoner(), is_mission_request
+        FakeSource(supply, inputs), RuleBasedReasoner(), is_mission_request
     )
     event = BridgeEvent(
         1, "user_order", 0, {"text": text, "force": "player", "surface": "nauvis"}
@@ -194,6 +198,41 @@ class InterpreterTests(unittest.TestCase):
         self.assertEqual(decide("Launch a rocket").mission_kind, "rocket_launch")
 
 
+class TransferOrderTests(unittest.TestCase):
+    ORDER = (
+        "Belt iron plates from my iron input chest into a new buffer chest "
+        "beside the depot"
+    )
+
+    def test_belting_from_an_input_chest_becomes_a_transfer_step(self):
+        decision = decide(self.ORDER, {"steel-chest": 5}, inputs={"iron-plate"})
+        self.assertEqual(decision.intent, "create_mission")
+        self.assertEqual(decision.mission_kind, "composed_operations")
+        self.assertEqual(
+            decision.operations,
+            (
+                {
+                    "op": "transfer",
+                    "id": "transfer-1",
+                    "item": "iron-plate",
+                    "entity": "steel-chest",
+                    "near": "depot",
+                },
+            ),
+        )
+
+    def test_an_item_with_no_registered_input_is_refused_by_name(self):
+        decision = decide(self.ORDER, {"steel-chest": 5})
+        self.assertEqual(decision.intent, "refuse")
+        self.assertEqual(decision.missing_capability, "registered input: iron-plate")
+        self.assertIn("/fc input add iron-plate", decision.reply)
+
+    def test_no_chest_in_the_depot_is_refused_by_name(self):
+        decision = decide(self.ORDER, {}, inputs={"iron-plate"})
+        self.assertEqual(decision.intent, "refuse")
+        self.assertIn("holds no chests", decision.reply)
+
+
 class OperationTests(unittest.TestCase):
     def test_coordinates_are_rejected(self):
         with self.assertRaises(OperationError):
@@ -222,6 +261,24 @@ class OperationTests(unittest.TestCase):
             ]
         )
         self.assertEqual(operations[1].near, "solar")
+
+    def test_a_transfer_step_names_an_item_and_a_chest(self):
+        (operation,) = parse_operations(
+            [
+                {
+                    "op": "transfer",
+                    "id": "move",
+                    "item": "iron-plate",
+                    "entity": "steel-chest",
+                }
+            ]
+        )
+        self.assertEqual(
+            (operation.to_dict()["op"], operation.item, operation.entity, operation.near),
+            ("transfer", "iron-plate", "steel-chest", "depot"),
+        )
+        with self.assertRaises(OperationError):
+            parse_operations([{"op": "transfer", "id": "move", "entity": "steel-chest"}])
 
     def test_decision_tools_offer_compose_and_refuse(self):
         names = {tool["name"] for tool in OPENAI_DECISION_TOOLS}
@@ -325,6 +382,8 @@ class ComposedOperationsPlannerTests(unittest.TestCase):
         blockers=None,
         catalog=None,
         site=None,
+        verification=None,
+        inputs=None,
     ):
         from factorio_companion.capabilities.composed_operations import (
             ComposedOperationsCapabilityPlanner,
@@ -356,10 +415,15 @@ class ComposedOperationsPlannerTests(unittest.TestCase):
             10,
             "construction",
             "Place things.",
-            verification={"domain": "composed-operations", "operations": operations},
+            verification={
+                "domain": "composed-operations",
+                "operations": operations,
+                **(verification or {}),
+            },
         )
         snapshot = WorldSnapshot.from_dict(
             {
+                "input_endpoints": inputs or [],
                 "supply_chests": {
                     "player": [
                         {
@@ -554,6 +618,216 @@ class ComposedOperationsPlannerTests(unittest.TestCase):
         self.assertEqual(len(positions), len(set(positions)))
         radars = [a for a in plan.actions if a.payload["entity"] == "radar"]
         self.assertTrue(all(action.depends_on for action in radars))
+
+    def mall_roboports(self, inventory, outputs):
+        """Roboport steps beside the registered output chest of each item."""
+
+        return self.planner(
+            [
+                {
+                    "op": "place",
+                    "id": f"mall-roboport-{number}",
+                    "entity": "roboport",
+                    "count": 1,
+                    "near": f"output:{item}",
+                }
+                for number, item in enumerate(outputs, start=1)
+            ],
+            {"medium-electric-pole": 50, **inventory},
+            verification={"load_robots": True},
+            inputs=[
+                {
+                    "id": f"fc-mission-input-mission-1-stage-{item}-01",
+                    "item": item,
+                    "rate_per_minute": 10,
+                    "unit_number": 100 + number,
+                    "position": {"x": x, "y": y},
+                    "direction": 0,
+                    "force": "player",
+                    "surface": "nauvis",
+                    "owner_player": 1,
+                    "egress_direction": 4,
+                    "egress_inserter_position": {"x": x + 1, "y": y},
+                    "egress_belt_position": {"x": x + 2, "y": y},
+                }
+                for number, (item, (x, y)) in enumerate(outputs.items())
+            ],
+        )
+
+    TRANSFER = [
+        {
+            "op": "transfer",
+            "id": "transfer-1",
+            "item": "iron-plate",
+            "entity": "steel-chest",
+            "near": "depot",
+        }
+    ]
+    IRON_INPUT = {
+        "id": "iron-1",
+        "item": "iron-plate",
+        "rate_per_minute": 120,
+        "unit_number": 7,
+        "position": {"x": -40.5, "y": -20.5},
+        "direction": 0,
+        "force": "player",
+        "surface": "nauvis",
+        "owner_player": 1,
+    }
+
+    def test_transfer_belts_an_input_chest_into_a_new_chest(self):
+        planner, sketch, capabilities = self.planner(
+            self.TRANSFER,
+            {
+                "steel-chest": 5,
+                "transport-belt": 200,
+                "inserter": 10,
+                "medium-electric-pole": 50,
+            },
+            inputs=[self.IRON_INPUT],
+        )
+        self.assertEqual(planner.supports(sketch, capabilities), (True, ()))
+
+        plan = planner.compile(sketch, capabilities)
+
+        builds = [a.payload for a in plan.actions if a.type == "build"]
+        tiles = {
+            (b["position"]["x"], b["position"]["y"]): b["entity"] for b in builds
+        }
+        belts = [b for b in builds if b["entity"] == "transport-belt"]
+        chests = [b for b in builds if b["entity"] == "steel-chest"]
+        inserters = [b for b in builds if b["entity"] == "inserter"]
+        self.assertGreaterEqual(len(belts), 10)
+        self.assertEqual((len(chests), len(inserters)), (1, 2))
+        chest = (chests[0]["position"]["x"], chests[0]["position"]["y"])
+        self.assertLess(abs(chest[0] + 7.5) + abs(chest[1] + 17.5), 12)
+        # Each inserter points at what it picks up and drops on the far side.
+        step = {0: (0, -1), 4: (1, 0), 8: (0, 1), 12: (-1, 0)}
+        ends = set()
+        for inserter in inserters:
+            x, y = inserter["position"]["x"], inserter["position"]["y"]
+            dx, dy = step[inserter["direction"]]
+            pickup, drop = (x + dx, y + dy), (x - dx, y - dy)
+            ends.add((tiles.get(pickup, "input"), tiles.get(drop, "input")))
+            self.assertTrue(inserter.get("requires_power"))
+        self.assertEqual(
+            ends,
+            {("input", "transport-belt"), ("transport-belt", "steel-chest")},
+        )
+        source = next(
+            i for i in inserters
+            if abs(i["position"]["x"] + 40.5) + abs(i["position"]["y"] + 20.5) == 1
+        )
+        self.assertIsNotNone(source)
+        # The belt is one unbroken run.
+        positions = [(b["position"]["x"], b["position"]["y"]) for b in belts]
+        for here, there in zip(positions, positions[1:], strict=False):
+            self.assertEqual(abs(here[0] - there[0]) + abs(here[1] - there[1]), 1)
+        self.assertEqual(plan.required_items["transport-belt"], len(belts))
+
+    def test_transfer_needs_a_registered_input_for_the_item(self):
+        from factorio_companion.contracts.errors import MissionStrategyRequired
+
+        planner, sketch, capabilities = self.planner(
+            self.TRANSFER,
+            {"steel-chest": 5, "transport-belt": 200, "inserter": 10},
+        )
+        with self.assertRaisesRegex(MissionStrategyRequired, "registered as an input"):
+            planner.compile(sketch, capabilities)
+
+    def test_transfer_names_the_belts_it_is_missing(self):
+        from factorio_companion.contracts.errors import MissionStrategyRequired
+
+        planner, sketch, capabilities = self.planner(
+            self.TRANSFER,
+            {"steel-chest": 5, "inserter": 10},
+            inputs=[self.IRON_INPUT],
+        )
+        with self.assertRaisesRegex(MissionStrategyRequired, "transport belts"):
+            planner.compile(sketch, capabilities)
+
+    def test_one_roboport_serves_output_chests_that_are_close_together(self):
+        planner, sketch, capabilities = self.mall_roboports(
+            {"roboport": 4, "logistic-robot": 50, "construction-robot": 10},
+            {"transport-belt": (30.5, 10.5), "inserter": (36.5, 10.5)},
+        )
+        self.assertEqual(planner.supports(sketch, capabilities), (True, ()))
+
+        plan = planner.compile(sketch, capabilities)
+
+        roboports = [
+            a
+            for a in plan.actions
+            if a.type == "build" and a.payload["entity"] == "roboport"
+        ]
+        self.assertEqual(len(roboports), 1)
+        position = roboports[0].payload["position"]
+        self.assertLess(abs(position["x"] - 30.5) + abs(position["y"] - 10.5), 20)
+        # Nothing stands on the run a later line takes the belts out along.
+        occupied = {
+            (preview["position"]["x"], preview["position"]["y"])
+            for preview in plan.entity_previews
+        }
+        self.assertFalse(occupied & {(31.5 + step, 10.5) for step in range(6)})
+        loads = {
+            a.payload["item"]: a for a in plan.actions if a.type == "load_ammo"
+        }
+        self.assertEqual(
+            {item: a.payload["count"] for item, a in loads.items()},
+            {"logistic-robot": 50, "construction-robot": 10},
+        )
+        self.assertEqual(loads["logistic-robot"].payload["entity"], "roboport")
+        self.assertEqual(loads["logistic-robot"].payload["position"], position)
+        self.assertEqual(loads["logistic-robot"].depends_on, (roboports[0].id,))
+        self.assertEqual(plan.required_items["logistic-robot"], 50)
+        self.assertIn("loaded with", plan.summary)
+
+    def test_distant_output_chests_each_get_a_roboport_and_share_the_robots(self):
+        planner, sketch, capabilities = self.mall_roboports(
+            {"roboport": 4, "logistic-robot": 50},
+            {"transport-belt": (-40.5, 30.5), "inserter": (40.5, 30.5)},
+        )
+
+        plan = planner.compile(sketch, capabilities)
+
+        self.assertEqual(plan.required_items["roboport"], 2)
+        loads = [a for a in plan.actions if a.type == "load_ammo"]
+        self.assertEqual([a.payload["count"] for a in loads], [25, 25])
+
+    def test_a_roboport_without_robots_in_the_depot_is_built_empty_and_says_so(self):
+        planner, sketch, capabilities = self.mall_roboports(
+            {"roboport": 1}, {"inserter": (30.5, 10.5)}
+        )
+
+        plan = planner.compile(sketch, capabilities)
+
+        self.assertFalse([a for a in plan.actions if a.type == "load_ammo"])
+        self.assertIn("no robots", plan.summary)
+
+    def test_an_output_anchor_needs_a_registered_output(self):
+        from factorio_companion.contracts.errors import MissionStrategyRequired
+
+        # The belt line registered its chest; the inserter line never did.
+        planner, sketch, capabilities = self.mall_roboports(
+            {"roboport": 1}, {"transport-belt": (30.5, 10.5)}
+        )
+        planner.stage = replace(
+            planner.stage,
+            verification={
+                **planner.stage.verification,
+                "operations": [
+                    {
+                        "op": "place",
+                        "id": "mall-roboport-1",
+                        "entity": "roboport",
+                        "count": 1,
+                        "near": "output:inserter",
+                    }
+                ],
+            },
+        )
+        with self.assertRaisesRegex(MissionStrategyRequired, "inserter"):
+            planner.compile(sketch, capabilities)
 
     def test_unpowered_entities_need_no_poles(self):
         planner, sketch, capabilities = self.planner(

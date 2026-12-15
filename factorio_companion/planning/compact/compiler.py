@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import time
 from collections import defaultdict
+from dataclasses import replace
 from typing import Any
 
 from factorio_companion.compact_layout import (
@@ -44,6 +45,7 @@ from .block_geometry import (
 )
 from .candidate import compose_candidate
 from .contracts import (
+    enclosed_output_buffer,
     find_source_port,
     material_input_port,
     pack_block,
@@ -183,6 +185,11 @@ class CompactSolidProductionCompiler:
                         max(1, int(goal.constraints.get("minimum_output_buffers", 1)))
                         if is_final
                         else 1
+                    ),
+                    output_buffer=(
+                        str(goal.constraints.get("output_buffer_entity", ""))
+                        if is_final
+                        else ""
                     ),
                 )
             )
@@ -401,7 +408,13 @@ class CompactSolidProductionCompiler:
         minimum_output_buffers: int,
         *,
         block_id: str = "",
+        output_buffer: str = "",
     ) -> PreparedBlock:
+        if output_buffer:
+            logistics = replace(
+                logistics,
+                chest_name=self._output_buffer(catalog, logistics, output_buffer),
+            )
         ingredients = tuple(
             value for value in node.recipe.ingredients if value.type == "item"
         )
@@ -578,6 +591,30 @@ class CompactSolidProductionCompiler:
             routes,
         )
 
+    @staticmethod
+    def _output_buffer(
+        catalog: PrototypeCatalog,
+        logistics: SolidLogistics,
+        requested: str,
+    ) -> str:
+        """The chest a block's product is left in.
+
+        A caller may ask for another one-tile chest, such as a passive
+        provider chest for a robot mall. Anything else keeps the usual chest.
+        """
+
+        usual = catalog.entities.get(logistics.chest_name)
+        spec = catalog.entities.get(requested) if requested else None
+        if (
+            spec is None
+            or not spec.available
+            or spec.type not in {"container", "logistic-container"}
+            or (spec.width, spec.height)
+            != ((usual.width, usual.height) if usual is not None else (1, 1))
+        ):
+            return logistics.chest_name
+        return spec.name
+
     def _compose_candidate(
         self,
         goal: GoalSpec,
@@ -601,7 +638,7 @@ class CompactSolidProductionCompiler:
         fluid_allocations: tuple[FluidAllocation, ...],
         compiler_version: str,
     ) -> PlanRevision:
-        return compose_candidate(
+        plan = compose_candidate(
             self.registry,
             goal,
             snapshot,
@@ -624,3 +661,29 @@ class CompactSolidProductionCompiler:
             fluid_allocations,
             compiler_version,
         )
+        if goal.constraints.get("require_output_egress"):
+            # A route may pass right beside the finished product's buffer.
+            # That layout builds, but nothing can ever take the product out,
+            # so the next candidate is tried instead.
+            final_actions = {
+                action_id
+                for block in plan.production_blocks
+                if block.recipe == goal.target_item
+                for action_id in block.action_ids
+            }
+            buffers = {
+                action.id
+                for action in plan.actions
+                if action.id in final_actions
+                and action.type == "build"
+                and action.payload.get("template_role") == "output-buffer"
+            }
+            enclosed = enclosed_output_buffer(
+                plan.actions, buffers, catalog, site_blocked
+            )
+            if enclosed is not None:
+                raise CompactLayoutError(
+                    f"the {goal.target_item} output buffer endpoint at "
+                    f"{enclosed.x:g},{enclosed.y:g} has no clear extraction run"
+                )
+        return plan
