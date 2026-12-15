@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
@@ -70,6 +71,24 @@ MISSION_EVENT_TYPES = {
     "rail_delivery",
     "task_completed",
 }
+
+
+_PLANNED_ENTITY = re.compile(r"\b[a-z]+-build-\d+-([a-z0-9][a-z0-9-]*)")
+
+
+def readable_blocker(blocker: str) -> str:
+    """A blocker in the player's words: no internal action ids, no full stop."""
+
+    def named(match: re.Match[str]) -> str:
+        return f"a planned {match.group(1).replace('-', ' ')}"
+
+    text = _PLANNED_ENTITY.sub(named, blocker.strip())
+    text = text.replace("worker could not path to", "I could not walk to")
+    text = text.replace(
+        "after exhausting physical approaches: no physical path found",
+        "because nothing I can walk on leads there",
+    )
+    return text.rstrip(". ")
 
 
 def depot_shortages(
@@ -460,6 +479,8 @@ class MissionCoordinator:
         mission = MissionState.from_dict(raw)
         if mission.status == MissionStatus.PAUSED_STRATEGY:
             mission = self._resolve_strategy(mission, reconsider=reconsider)
+        if mission.status == MissionStatus.BLOCKED and mission.blocker:
+            self._say_blocked(mission)
         self._remember(
             mission,
             mission.blocker or f"Mission status is {mission.status.value}.",
@@ -689,6 +710,26 @@ class MissionCoordinator:
         )
         self._say_depot_shortage(mission, stage, plan)
         return self._canonical_mission(mission.spec.id)
+
+    def _say_blocked(self, mission: MissionState) -> None:
+        """Tell the player once that a mission has stopped and why.
+
+        A blocked mission builds nothing more until someone acts, and the
+        player is the only one who can: saying nothing reads as still working.
+        """
+
+        title = mission.spec.title or mission.spec.id
+        reason = readable_blocker(mission.blocker)
+        self._say(
+            (
+                f"{title} is stuck and has stopped building: {reason}. What "
+                "is already built stays in place. Check "
+                f"/fc mission status {mission.spec.id} for the details."
+            ),
+            mission.spec.owner_player,
+            f"mission:{mission.spec.id}:blocked:"
+            f"{mission.current_stage_id}:{mission.blocker}"[:240],
+        )
 
     def _say_depot_shortage(
         self,
