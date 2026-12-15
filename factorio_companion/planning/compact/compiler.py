@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import math
 import time
-from dataclasses import replace
 from collections import defaultdict
+from dataclasses import replace
 from typing import Any
 
 from factorio_companion.compact_layout import (

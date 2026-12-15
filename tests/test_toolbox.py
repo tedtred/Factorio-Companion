@@ -721,7 +721,7 @@ class ComposedOperationsPlannerTests(unittest.TestCase):
         self.assertIsNotNone(source)
         # The belt is one unbroken run.
         positions = [(b["position"]["x"], b["position"]["y"]) for b in belts]
-        for here, there in zip(positions, positions[1:]):
+        for here, there in zip(positions, positions[1:], strict=False):
             self.assertEqual(abs(here[0] - there[0]) + abs(here[1] - there[1]), 1)
         self.assertEqual(plan.required_items["transport-belt"], len(belts))
 

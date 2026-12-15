@@ -30,7 +30,7 @@ from factorio_companion.contracts.models.topology import (
     StrategyCandidate,
 )
 from factorio_companion.domain.enums import RiskLevel
-from factorio_companion.domain.gameplay import GoalSpec, RiskAssessment
+from factorio_companion.domain.gameplay import GoalSpec, InputEndpoint, RiskAssessment
 from factorio_companion.domain.mission import MissionStage, MissionState
 from factorio_companion.domain.planning import (
     PlanAction,
@@ -45,7 +45,6 @@ from factorio_companion.geometry.routing import (
     maximum_route_tiles,
 )
 from factorio_companion.models import Direction, Position, WorldSnapshot
-from factorio_companion.domain.gameplay import InputEndpoint
 from factorio_companion.planning.catalog import EntitySpec, PrototypeCatalog
 from factorio_companion.planning.compact.contracts import (
     reserved_endpoint_egress_tiles,
