@@ -1,0 +1,102 @@
+# The general toolbox
+
+The toolbox is how the companion handles requests that no hand-written planner
+was built for. It has one rule: **the model, or the offline interpreter, says
+what and near what. Deterministic code picks every tile.** Nothing in the
+toolbox accepts a coordinate, a direction or a command from a model.
+
+## Every request ends honestly
+
+A request now ends in one of five ways. None of them is an exception or
+silence.
+
+| Ending | When |
+| --- | --- |
+| Typed work | A planner can do it. The player still approves the plan first. |
+| Answer | The request was a question. Facts come from the live catalog. |
+| One question | The request is ambiguous ("set up some science"). |
+| Refusal | The companion cannot do it, and says exactly what is missing: an ability, a research or a material. |
+| Planner refusal | Typed work was drafted but a planner rejected it. The planner's reason is passed on in plain words. |
+
+`SupervisionResult.outcome` carries the ending (`reply`, `question`,
+`refusal`, `proposal`) and `missing_capability` names what a refusal lacks.
+The task benchmark scores these directly.
+
+## Catalog tools
+
+`factorio_companion/toolbox/catalog_index.py` indexes the live prototype
+catalog and technology tree of the running game, so it covers whatever mods
+are loaded. Names are resolved from prototype ids plus a small nickname list
+("red science", "red belt", "gear"), never from a fixed item table.
+
+The model gets five read-only tools from `toolbox/tools.py`:
+`search_catalog`, `what_makes`, `what_uses`, `what_unlocks` and
+`describe_prototype`. The system prompt tells it to use them instead of
+answering recipes from memory.
+
+## The offline interpreter
+
+`toolbox/interpreter.py` (`CatalogReasoner`) is the reasoner when no model is
+configured, and the fallback when a model call fails. It handles only
+phrasings it can parse exactly:
+
+- "Build 60 red science per minute" becomes a production mission, after
+  checking the item exists, has a recipe, and the recipe is unlocked.
+- "Put up a radar" or "place 40 solar panels" becomes composed operations.
+- Recipe, usage, research and power questions are answered from the catalog.
+- Remove, upgrade and repair orders are passed to the site-work planner.
+- Rocket, rail and campaign requests are passed to the mission reasoner.
+- Everything else gets one clarifying question or a named refusal.
+
+Recipes with fluid ingredients are refused offline, because piped layouts
+need a model-drafted topology today.
+
+## Composed operations
+
+A composed plan is a chain of at most 12 typed steps
+(`toolbox/operations.py`). The only step kind so far is `place`:
+
+```json
+{"op": "place", "id": "solar", "entity": "solar-panel", "count": 40,
+ "near": "depot", "arrangement": "grid"}
+```
+
+`near` is `depot`, `player`, `power`, or the id of an earlier step. Any
+geometry key is rejected. The model drafts a chain with the
+`compose_operations` decision tool; the interpreter drafts single-step chains.
+
+`capabilities/composed_operations.py` compiles a chain into an ordinary
+approval-gated plan:
+
+1. `toolbox/placer.py` finds the nearest free block inside the approved zone,
+   clear of buildings, water and ore, with walking room around it.
+2. Entities that draw electricity get one-tile pole lanes. The pole is chosen
+   by prototype type from what the depot holds (widest supply area wins), so
+   modded poles work.
+3. Poles are chained back to the existing network with the bounded wire
+   router.
+4. The depot is checked for every item. A shortage is reported by item and
+   count.
+
+Only prototype types that work once placed and powered are allowed on their
+own (radar, lamp, solar panel, accumulator, roboport, beacon, chest, wall,
+gate, turret, pole). A lone assembler or furnace is refused, because it needs
+belts or pipes that only a production planner lays.
+
+## Runtime fixes found by the benchmark
+
+Two defects kept the real service from finishing any build. Both are fixed:
+
+- `RconExecutionAdapter.step_package` raised "bridge response is missing
+  package" while an execution was still inspecting, reserving or verifying.
+- `CompanionRuntime` stepped only the first unfinished work package, so a
+  package waiting on an action in the other package never moved.
+
+## Not built yet
+
+- Step kinds beyond `place`: connect with belts, feed from a source, wall a
+  perimeter.
+- Offline layouts for piped recipes.
+- Ammunition supply, per-machine diagnosis, extending an existing line.
+- Model-backed scores. No model key was available, so the recorded benchmark
+  score is for the offline interpreter only.

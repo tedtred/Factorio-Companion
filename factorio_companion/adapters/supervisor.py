@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Protocol
 
+from factorio_companion.contracts.errors import MissionEngineError
 from factorio_companion.domain.mission import (
     Mission,
     MissionEnvelope,
@@ -20,6 +22,7 @@ from factorio_companion.ports.supervisor import (
     SupervisionResult,
 )
 from factorio_companion.reasoners import Reasoner, ReasonerDecision
+from factorio_companion.toolbox.operations import OperationError
 
 
 class MissionOrderStager(Protocol):
@@ -91,7 +94,7 @@ class ReasonerSupervisorAdapter:
             forces={order.force: {}},
             surfaces=[order.surface],
         )
-        decision = self._reasoner.decide(event, snapshot, [])
+        decision = _as_mission_decision(self._reasoner.decide(event, snapshot, []))
         reply = decision.reply.strip() or "I need a little more detail for that goal."
         if decision.intent == "site_work":
             if self._site_work_stager is None:
@@ -106,8 +109,17 @@ class ReasonerSupervisorAdapter:
                     target=decision.site_target,
                     radius=decision.site_radius,
                     upgrade_to=decision.site_upgrade_to,
-                )
+                ),
+                outcome="proposal",
             )
+        if decision.intent in {"refuse", "refusal"}:
+            return SupervisionResult(
+                reply,
+                outcome="refusal",
+                missing_capability=decision.missing_capability or "unspecified",
+            )
+        if decision.intent == "ask_clarifying_question":
+            return SupervisionResult(reply, outcome="question")
         if decision.intent not in {
             "create_goal",
             "create_mission",
@@ -117,8 +129,17 @@ class ReasonerSupervisorAdapter:
             return SupervisionResult(reply)
 
         if self._mission_stager is not None:
-            self._mission_stager.stage_from_decision(event, snapshot, decision)
-            return SupervisionResult(reply)
+            try:
+                self._mission_stager.stage_from_decision(event, snapshot, decision)
+            except (MissionEngineError, OperationError, LookupError, ValueError) as exc:
+                # Planning said no. The player gets the reason, not a crash and
+                # not the reasoner's promise of work that will never start.
+                return SupervisionResult(
+                    f"I can't plan that yet: {exc}.",
+                    outcome="refusal",
+                    missing_capability=str(exc),
+                )
+            return SupervisionResult(reply, outcome="proposal")
 
         mission_id = f"fc-mission-{order.order_id}"
         mission_kind = decision.mission_kind or decision.skill or "factory_campaign"
@@ -177,4 +198,22 @@ class ReasonerSupervisorAdapter:
                 ),
             ),
         )
-        return SupervisionResult(reply, mission)
+        return SupervisionResult(reply, mission, outcome="proposal")
+
+
+def _as_mission_decision(decision: ReasonerDecision) -> ReasonerDecision:
+    """Carry a goal's product and rate into the fields mission staging reads."""
+
+    if (
+        decision.intent == "create_goal"
+        and decision.target_item
+        and not decision.completion_target
+    ):
+        return replace(
+            decision,
+            mission_kind=decision.mission_kind or "production_campaign",
+            mission_objective=decision.mission_objective or decision.goal,
+            completion_target=decision.target_item,
+            completion_amount=decision.target_rate,
+        )
+    return decision

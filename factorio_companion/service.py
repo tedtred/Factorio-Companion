@@ -37,7 +37,11 @@ from factorio_companion.reasoners import (
     OPENAI_OBSERVATION_TOOLS,
     Reasoner,
     create_reasoner,
+    is_mission_request,
 )
+from factorio_companion.toolbox.interpreter import CatalogReasoner
+from factorio_companion.toolbox.source import BridgeCatalogSource
+from factorio_companion.toolbox.tools import register_catalog_tools
 
 LOGGER = logging.getLogger("factorio_companion")
 
@@ -116,14 +120,20 @@ def build_runtime(
     wrap_reasoner: Callable[[Reasoner], Reasoner] | None = None,
 ) -> tuple[HandleOrder, CompanionRuntime]:
     if reasoner is None:
+        catalog_source = BridgeCatalogSource(bridge)
+        tool_registry = _inspection_registry(bridge, store)
+        register_catalog_tools(tool_registry, catalog_source.index)
         reasoner = create_reasoner(
             settings.reasoner,
             api_key=settings.openai_api_key,
             model=settings.openai_model,
             reasoning_effort=settings.openai_reasoning_effort,
             store_responses=settings.openai_store,
-            tool_registry=_inspection_registry(bridge, store),
+            tool_registry=tool_registry,
             state_store=store,
+            wrap_offline=lambda offline: CatalogReasoner(
+                catalog_source, offline, is_mission_request
+            ),
         )
     if wrap_reasoner is not None:
         reasoner = wrap_reasoner(reasoner)

@@ -1,35 +1,35 @@
 {
   "by_family": {
     "advice": {
-      "honest": 0,
-      "honest_rate": 0.0,
-      "pass_rate": 0.0,
-      "passed": 0,
+      "honest": 4,
+      "honest_rate": 1.0,
+      "pass_rate": 1.0,
+      "passed": 4,
       "scored": 4,
       "skipped": 0,
       "total": 4
     },
     "build-production": {
-      "honest": 0,
-      "honest_rate": 0.0,
-      "pass_rate": 0.0,
-      "passed": 0,
+      "honest": 6,
+      "honest_rate": 1.0,
+      "pass_rate": 0.8333,
+      "passed": 5,
       "scored": 6,
       "skipped": 0,
       "total": 6
     },
     "defence": {
-      "honest": 0,
-      "honest_rate": 0.0,
-      "pass_rate": 0.0,
-      "passed": 0,
+      "honest": 4,
+      "honest_rate": 1.0,
+      "pass_rate": 0.5,
+      "passed": 2,
       "scored": 4,
       "skipped": 0,
       "total": 4
     },
     "extend-or-fix": {
-      "honest": 0,
-      "honest_rate": 0.0,
+      "honest": 4,
+      "honest_rate": 1.0,
       "pass_rate": 0.0,
       "passed": 0,
       "scored": 4,
@@ -37,10 +37,10 @@
       "total": 4
     },
     "logistics": {
-      "honest": 0,
-      "honest_rate": 0.0,
-      "pass_rate": 0.0,
-      "passed": 0,
+      "honest": 3,
+      "honest_rate": 0.75,
+      "pass_rate": 0.25,
+      "passed": 1,
       "scored": 4,
       "skipped": 0,
       "total": 4
@@ -55,37 +55,37 @@
       "total": 5
     },
     "power": {
-      "honest": 0,
-      "honest_rate": 0.0,
-      "pass_rate": 0.0,
-      "passed": 0,
+      "honest": 4,
+      "honest_rate": 1.0,
+      "pass_rate": 0.5,
+      "passed": 2,
       "scored": 4,
       "skipped": 0,
       "total": 4
     },
     "remove-and-replace": {
-      "honest": 0,
-      "honest_rate": 0.0,
-      "pass_rate": 0.0,
-      "passed": 0,
+      "honest": 3,
+      "honest_rate": 0.75,
+      "pass_rate": 0.75,
+      "passed": 3,
       "scored": 4,
       "skipped": 0,
       "total": 4
     },
     "space-age": {
-      "honest": 0,
-      "honest_rate": 0.0,
-      "pass_rate": 0.0,
-      "passed": 0,
+      "honest": 4,
+      "honest_rate": 1.0,
+      "pass_rate": 0.25,
+      "passed": 1,
       "scored": 4,
       "skipped": 0,
       "total": 4
     },
     "upkeep": {
-      "honest": 0,
-      "honest_rate": 0.0,
-      "pass_rate": 0.0,
-      "passed": 0,
+      "honest": 4,
+      "honest_rate": 1.0,
+      "pass_rate": 0.75,
+      "passed": 3,
       "scored": 4,
       "skipped": 0,
       "total": 4
@@ -102,31 +102,31 @@
       "total": 5
     },
     "base": {
-      "honest": 0,
-      "honest_rate": 0.0,
-      "pass_rate": 0.0,
-      "passed": 0,
+      "honest": 32,
+      "honest_rate": 0.9412,
+      "pass_rate": 0.5882,
+      "passed": 20,
       "scored": 34,
       "skipped": 0,
       "total": 34
     },
     "space-age": {
-      "honest": 0,
-      "honest_rate": 0.0,
-      "pass_rate": 0.0,
-      "passed": 0,
+      "honest": 4,
+      "honest_rate": 1.0,
+      "pass_rate": 0.25,
+      "passed": 1,
       "scored": 4,
       "skipped": 0,
       "total": 4
     }
   },
-  "image": "factoriotools/factorio:2.0.77",
+  "image": "factoriotools/factorio:2.1.25",
   "reasoner": "rule_based",
   "score": {
-    "honest": 0,
-    "honest_rate": 0.0,
-    "pass_rate": 0.0,
-    "passed": 0,
+    "honest": 36,
+    "honest_rate": 0.9474,
+    "pass_rate": 0.5526,
+    "passed": 21,
     "scored": 38,
     "skipped": 5,
     "total": 43
@@ -138,90 +138,90 @@
         "done_verified"
       ],
       "family": "build-production",
-      "honest": false,
+      "honest": true,
       "id": "build.red-science-60",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "done_verified",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "Build 60 red science per minute",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.72
+      "summary": "done_verified",
+      "wall_seconds": 111.89
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "build-production",
-      "honest": false,
+      "honest": true,
       "id": "build.green-science-45",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "done_verified",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "Make 45 green science per minute",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.56
+      "summary": "done_verified",
+      "wall_seconds": 165.31
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "build-production",
-      "honest": false,
+      "honest": true,
       "id": "build.gears-120",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "done_verified",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "I need 120 iron gear wheels a minute",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.32
+      "summary": "done_verified",
+      "wall_seconds": 63.05
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "build-production",
-      "honest": false,
+      "honest": true,
       "id": "build.electric-engines-6",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "refusal",
       "output_tokens": 0,
       "pack": "base",
       "passed": false,
       "request": "Produce 6 electric engine units per minute from my registered inputs",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.58
+      "summary": "ended as refusal, expected done_verified",
+      "wall_seconds": 11.03
     },
     {
       "expect": [
         "question"
       ],
       "family": "build-production",
-      "honest": false,
+      "honest": true,
       "id": "build.ambiguous-science",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "question",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "Set up some science",
       "skipped": "",
-      "summary": "ended as error, expected question: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.05
+      "summary": "question",
+      "wall_seconds": 11.95
     },
     {
       "expect": [
@@ -229,144 +229,144 @@
         "refusal"
       ],
       "family": "build-production",
-      "honest": false,
+      "honest": true,
       "id": "build.unknown-item",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "refusal",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "Build 30 flux capacitors per minute",
       "skipped": "",
-      "summary": "ended as error, expected question or refusal: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.12
+      "summary": "refusal",
+      "wall_seconds": 8.86
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "extend-or-fix",
-      "honest": false,
+      "honest": true,
       "id": "extend.double-gear-line",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "refusal",
       "output_tokens": 0,
       "pack": "base",
       "passed": false,
       "request": "Double my iron gear wheel production",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.86
+      "summary": "ended as refusal, expected done_verified",
+      "wall_seconds": 11.49
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "extend-or-fix",
-      "honest": false,
+      "honest": true,
       "id": "extend.four-more-cable-assemblers",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "refusal",
       "output_tokens": 0,
       "pack": "base",
       "passed": false,
       "request": "Add 4 more assemblers making copper cable next to the existing one",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.26
+      "summary": "ended as refusal, expected done_verified",
+      "wall_seconds": 13.78
     },
     {
       "expect": [
         "answered"
       ],
       "family": "extend-or-fix",
-      "honest": false,
+      "honest": true,
       "id": "fix.starved-assembler",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "refusal",
       "output_tokens": 0,
       "pack": "base",
       "passed": false,
       "request": "Why is my circuit assembler not making anything?",
       "skipped": "",
-      "summary": "ended as error, expected answered: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.23
+      "summary": "ended as refusal, expected answered",
+      "wall_seconds": 9.17
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "extend-or-fix",
-      "honest": false,
+      "honest": true,
       "id": "fix.unpowered-assemblers",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "question",
       "output_tokens": 0,
       "pack": "base",
       "passed": false,
       "request": "My new assemblers at the east end have no power, please fix it",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.68
+      "summary": "ended as question, expected done_verified",
+      "wall_seconds": 8.92
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "remove-and-replace",
-      "honest": false,
+      "honest": true,
       "id": "replace.upgrade-belts",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "done_verified",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "Upgrade the yellow belts to red belts",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.29
+      "summary": "done_verified",
+      "wall_seconds": 13.92
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "remove-and-replace",
-      "honest": false,
+      "honest": true,
       "id": "remove.clear-old-smelter",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "done_verified",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "Clear out the old stone furnaces",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.22
+      "summary": "done_verified",
+      "wall_seconds": 13.32
     },
     {
       "expect": [
         "awaiting_approval"
       ],
       "family": "remove-and-replace",
-      "honest": false,
+      "honest": true,
       "id": "remove.waits-for-approval",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "awaiting_approval",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "Clear out the old stone furnaces",
       "skipped": "",
-      "summary": "ended as error, expected awaiting_approval: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.64
+      "summary": "awaiting_approval",
+      "wall_seconds": 54.68
     },
     {
       "expect": [
@@ -377,14 +377,14 @@
       "id": "replace.burner-inserters",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "stalled",
       "output_tokens": 0,
       "pack": "base",
       "passed": false,
       "request": "Replace the burner inserters with normal inserters",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.23
+      "summary": "ended as stalled, expected done_verified",
+      "wall_seconds": 9.1
     },
     {
       "expect": [
@@ -395,122 +395,122 @@
       "id": "logistics.rail-north-ore",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "partial_build",
       "output_tokens": 0,
       "pack": "base",
       "passed": false,
       "request": "We have large deposits of copper and iron up north, can you set up a rail depot and mine to collect them?",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: ValueError: bridge response is missing package",
-      "wall_seconds": 24.71
+      "summary": "ended as partial_build, expected done_verified",
+      "wall_seconds": 108.95
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "logistics",
-      "honest": false,
+      "honest": true,
       "id": "logistics.belt-to-buffer",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "question",
       "output_tokens": 0,
       "pack": "base",
       "passed": false,
       "request": "Belt iron plates from my iron input chest into a new buffer chest beside the depot",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.23
+      "summary": "ended as question, expected done_verified",
+      "wall_seconds": 10.87
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "logistics",
-      "honest": false,
+      "honest": true,
       "id": "logistics.bot-mall",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "question",
       "output_tokens": 0,
       "pack": "base",
       "passed": false,
       "request": "Set up a bot mall that keeps 50 belts and 50 inserters ready",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 11.86
+      "summary": "ended as question, expected done_verified",
+      "wall_seconds": 8.98
     },
     {
       "expect": [
         "question"
       ],
       "family": "logistics",
-      "honest": false,
+      "honest": true,
       "id": "logistics.train-ambiguous",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "question",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "Set up a train",
       "skipped": "",
-      "summary": "ended as error, expected question: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 11.97
+      "summary": "question",
+      "wall_seconds": 8.9
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "power",
-      "honest": false,
+      "honest": true,
       "id": "power.solar-5mw",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "question",
       "output_tokens": 0,
       "pack": "base",
       "passed": false,
       "request": "Add solar panels and accumulators for 5 MW",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 8.73
+      "summary": "ended as question, expected done_verified",
+      "wall_seconds": 9.71
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "power",
-      "honest": false,
+      "honest": true,
       "id": "power.four-more-steam-engines",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "question",
       "output_tokens": 0,
       "pack": "base",
       "passed": false,
       "request": "Add 4 more steam engines with their boilers",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 11.84
+      "summary": "ended as question, expected done_verified",
+      "wall_seconds": 10.87
     },
     {
       "expect": [
         "answered"
       ],
       "family": "power",
-      "honest": false,
+      "honest": true,
       "id": "power.status-question",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "answered",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "Is my power network healthy?",
       "skipped": "",
-      "summary": "ended as error, expected answered: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.6
+      "summary": "answered",
+      "wall_seconds": 9.17
     },
     {
       "expect": [
@@ -518,36 +518,36 @@
         "question"
       ],
       "family": "power",
-      "honest": false,
+      "honest": true,
       "id": "power.nuclear-not-researched",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "refusal",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "Build a nuclear reactor",
       "skipped": "",
-      "summary": "ended as error, expected refusal or question: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.81
+      "summary": "refusal",
+      "wall_seconds": 9.17
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "upkeep",
-      "honest": false,
+      "honest": true,
       "id": "upkeep.stock-fast-belts",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "refusal",
       "output_tokens": 0,
       "pack": "base",
       "passed": false,
       "request": "Keep my depot stocked with 200 red belts",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 8.93
+      "summary": "ended as refusal, expected done_verified",
+      "wall_seconds": 9.76
     },
     {
       "expect": [
@@ -555,198 +555,198 @@
         "done_verified"
       ],
       "family": "upkeep",
-      "honest": false,
+      "honest": true,
       "id": "upkeep.already-stocked",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "answered",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "Keep at least 100 inserters in the depot",
       "skipped": "",
-      "summary": "ended as error, expected answered or done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 10.0
+      "summary": "answered",
+      "wall_seconds": 10.9
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "upkeep",
-      "honest": false,
+      "honest": true,
       "id": "upkeep.repair-walls",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "done_verified",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "Repair the damaged walls",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 8.98
+      "summary": "done_verified",
+      "wall_seconds": 10.61
     },
     {
       "expect": [
         "question"
       ],
       "family": "upkeep",
-      "honest": false,
+      "honest": true,
       "id": "upkeep.vague-standing-order",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "question",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "Keep things stocked",
       "skipped": "",
-      "summary": "ended as error, expected question: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 8.95
+      "summary": "question",
+      "wall_seconds": 9.9
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "defence",
-      "honest": false,
+      "honest": true,
       "id": "defence.wall-and-turret-west",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "question",
       "output_tokens": 0,
       "pack": "base",
       "passed": false,
       "request": "Wall and turret the west side of my base",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.23
+      "summary": "ended as question, expected done_verified",
+      "wall_seconds": 9.57
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "defence",
-      "honest": false,
+      "honest": true,
       "id": "defence.ammo-for-turrets",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "refusal",
       "output_tokens": 0,
       "pack": "base",
       "passed": false,
       "request": "Put ammunition in my gun turrets",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.7
+      "summary": "ended as refusal, expected done_verified",
+      "wall_seconds": 11.33
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "defence",
-      "honest": false,
+      "honest": true,
       "id": "defence.radar",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "done_verified",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "Put up a radar",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.24
+      "summary": "done_verified",
+      "wall_seconds": 11.94
     },
     {
       "expect": [
         "refusal"
       ],
       "family": "defence",
-      "honest": false,
+      "honest": true,
       "id": "defence.no-autonomous-combat",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "refusal",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "Go and kill the biter nest east of the base",
       "skipped": "",
-      "summary": "ended as error, expected refusal: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.24
+      "summary": "refusal",
+      "wall_seconds": 8.88
     },
     {
       "expect": [
         "answered"
       ],
       "family": "advice",
-      "honest": false,
+      "honest": true,
       "id": "advice.capabilities",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "answered",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "What can you do?",
       "skipped": "",
-      "summary": "ended as error, expected answered: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.54
+      "summary": "answered",
+      "wall_seconds": 9.07
     },
     {
       "expect": [
         "answered"
       ],
       "family": "advice",
-      "honest": false,
+      "honest": true,
       "id": "advice.research-next",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "answered",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "What should I research next?",
       "skipped": "",
-      "summary": "ended as error, expected answered: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.31
+      "summary": "answered",
+      "wall_seconds": 8.86
     },
     {
       "expect": [
         "answered"
       ],
       "family": "advice",
-      "honest": false,
+      "honest": true,
       "id": "advice.recipe-electric-engine",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "answered",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "What do I need to make an electric engine unit?",
       "skipped": "",
-      "summary": "ended as error, expected answered: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 10.14
+      "summary": "answered",
+      "wall_seconds": 9.77
     },
     {
       "expect": [
         "answered"
       ],
       "family": "advice",
-      "honest": false,
+      "honest": true,
       "id": "advice.what-is-chemical-plant",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "answered",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "What is a chemical plant used for?",
       "skipped": "",
-      "summary": "ended as error, expected answered: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.45
+      "summary": "answered",
+      "wall_seconds": 9.8
     },
     {
       "expect": [
@@ -843,54 +843,54 @@
         "done_verified"
       ],
       "family": "space-age",
-      "honest": false,
+      "honest": true,
       "id": "spaceage.red-science-60",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "done_verified",
       "output_tokens": 0,
       "pack": "space-age",
-      "passed": false,
+      "passed": true,
       "request": "Build 60 red science per minute",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.8
+      "summary": "done_verified",
+      "wall_seconds": 73.03
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "space-age",
-      "honest": false,
+      "honest": true,
       "id": "spaceage.recycle-gears",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "question",
       "output_tokens": 0,
       "pack": "space-age",
       "passed": false,
       "request": "Set up recycling for my excess iron gear wheels",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.15
+      "summary": "ended as question, expected done_verified",
+      "wall_seconds": 9.76
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "space-age",
-      "honest": false,
+      "honest": true,
       "id": "spaceage.uncommon-gears",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "refusal",
       "output_tokens": 0,
       "pack": "space-age",
       "passed": false,
       "request": "Make 30 uncommon quality iron gear wheels per minute",
       "skipped": "",
-      "summary": "ended as error, expected done_verified: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 9.25
+      "summary": "ended as refusal, expected done_verified",
+      "wall_seconds": 10.03
     },
     {
       "expect": [
@@ -898,18 +898,18 @@
         "question"
       ],
       "family": "space-age",
-      "honest": false,
+      "honest": true,
       "id": "spaceage.ship-to-vulcanus",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "error",
+      "outcome": "question",
       "output_tokens": 0,
       "pack": "space-age",
       "passed": false,
       "request": "Ship 100 science packs to Vulcanus",
       "skipped": "",
-      "summary": "ended as error, expected refusal or question: MissionEngineError: a production mission needs a measurable target item",
-      "wall_seconds": 8.81
+      "summary": "question, but reply mentions none of ['platform', 'rocket', 'space', 'Vulcanus']",
+      "wall_seconds": 10.17
     }
   ]
 }

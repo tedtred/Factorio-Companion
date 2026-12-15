@@ -19,6 +19,22 @@ MAX_COMPOSE_ATTEMPTS = 48
 DEFAULT_LAYOUT_DEADLINE_SECONDS = 120.0
 
 
+def layout_deadline_seconds() -> float:
+    """Wall-clock backstop for one layout search.
+
+    The search is bounded by counts (see ``MAX_COMPOSE_ATTEMPTS``), so this
+    only guards against a hung search. ``FC_LAYOUT_DEADLINE_SECONDS``
+    overrides it; a value too small for the host brings back
+    machine-dependent plans.
+    """
+
+    try:
+        value = float(os.environ.get("FC_LAYOUT_DEADLINE_SECONDS", ""))
+    except ValueError:
+        return DEFAULT_LAYOUT_DEADLINE_SECONDS
+    return value if value > 0 else DEFAULT_LAYOUT_DEADLINE_SECONDS
+
+
 class CompactLayoutError(ValueError):
     pass
 

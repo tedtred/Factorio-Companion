@@ -85,6 +85,7 @@ jobs:
         run: >-
           python -m unittest -v
           tests.test_benchmark
+          tests.test_toolbox
           tests.test_bridge
           tests.test_campaign_models
           tests.test_capability_coverage

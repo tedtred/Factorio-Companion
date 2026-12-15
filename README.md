@@ -90,6 +90,13 @@ release gate. See [docs/benchmark.md](docs/benchmark.md) and the recorded
 python scripts/run_benchmark.py --jobs 4
 ```
 
+## General Toolbox
+
+Requests that no hand-written planner covers still end honestly: typed work,
+an answer from the live catalog, one question, or a refusal that names what is
+missing. Models and the offline interpreter say what to build and near what;
+deterministic code picks every tile. See [docs/toolbox.md](docs/toolbox.md).
+
 ## Commands
 
 ```text

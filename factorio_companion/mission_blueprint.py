@@ -42,6 +42,7 @@ from .legacy_catalog import LegacyCatalog, LegacyCatalogError
 from .models import BridgeEvent, Position, WorldSnapshot
 from .planning.catalog import PrototypeCatalog
 from .reasoners import ReasonerDecision
+from .toolbox.operations import parse_operations
 
 RAIL_OUTPOST_TECHNOLOGIES = (
     "railway",
@@ -830,6 +831,23 @@ class MissionBlueprintCompiler:
         }
         if decision.mission_kind == "rocket_launch":
             source = ROCKET_MATERIAL_BUDGET
+        elif decision.mission_kind == "composed_operations":
+            # Only what the steps name, plus whichever electric poles exist in
+            # this game (found by prototype type, so modded poles count).
+            source = {
+                str(entity.get("item") or entity.get("name", "")): 400
+                for entity in catalog.get("entities", [])
+                if str(entity.get("type", "")) == "electric-pole"
+            }
+            items_by_entity = {
+                str(entity.get("name", "")): str(
+                    entity.get("item") or entity.get("name", "")
+                )
+                for entity in catalog.get("entities", [])
+            }
+            for operation in parse_operations(list(decision.operations)):
+                item = items_by_entity.get(operation.entity, operation.entity)
+                source[item] = source.get(item, 0) + operation.count
         elif decision.mission_kind == "rail_outpost":
             source = {
                 **ROCKET_MATERIAL_BUDGET,
@@ -897,6 +915,29 @@ class MissionBlueprintCompiler:
             )
         if decision.mission_kind == "rail_outpost":
             return self._rail_outpost_stages(mission_id, technologies)
+        if decision.mission_kind == "composed_operations":
+            operations = parse_operations(list(decision.operations))
+            listing = ", ".join(
+                f"{operation.count} x {operation.entity}" for operation in operations
+            )
+            stage = _construction_stage(
+                mission_id,
+                10,
+                "placement",
+                f"Place {listing}.",
+                "composed-operations",
+            )
+            return (
+                replace(
+                    stage,
+                    verification={
+                        **stage.verification,
+                        "operations": [
+                            operation.to_dict() for operation in operations
+                        ],
+                    },
+                ),
+            )
         target = _normalize_target_item(
             decision.completion_target or decision.mission_objective
         )

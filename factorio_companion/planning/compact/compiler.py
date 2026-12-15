@@ -6,12 +6,12 @@ from collections import defaultdict
 from typing import Any
 
 from factorio_companion.compact_layout import (
-    DEFAULT_LAYOUT_DEADLINE_SECONDS,
     MAX_COMPOSE_ATTEMPTS,
     CompactLayoutError,
     CompactLayoutSearch,
     PackedCandidate,
     PackFlow,
+    layout_deadline_seconds,
 )
 from factorio_companion.domain.gameplay import (
     FluidEndpoint,
@@ -236,7 +236,7 @@ class CompactSolidProductionCompiler:
             maximum_candidates=256,
             deadline_seconds=max(
                 0.1,
-                DEFAULT_LAYOUT_DEADLINE_SECONDS - (time.monotonic() - started),
+                layout_deadline_seconds() - (time.monotonic() - started),
             ),
         ).search(
             pack_blocks,
@@ -330,7 +330,7 @@ class CompactSolidProductionCompiler:
             # Counted, not timed, so a slow host tries the same candidates.
             return (
                 attempts >= MAX_COMPOSE_ATTEMPTS
-                or time.monotonic() - started >= DEFAULT_LAYOUT_DEADLINE_SECONDS
+                or time.monotonic() - started >= layout_deadline_seconds()
             )
 
         for offset_x, offset_y in site.anchor_offsets:

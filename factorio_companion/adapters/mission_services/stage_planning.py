@@ -8,6 +8,9 @@ from typing import Any, Protocol
 from factorio_companion.capabilities.advanced_oil import (
     AdvancedOilComponentsCapabilityPlanner,
 )
+from factorio_companion.capabilities.composed_operations import (
+    ComposedOperationsCapabilityPlanner,
+)
 from factorio_companion.capabilities.fish import FishGatheringCapabilityPlanner
 from factorio_companion.capabilities.fluid_chemistry import (
     FluidChemistryCapabilityPlanner,
@@ -308,6 +311,7 @@ class CompileMissionStage:
         return PlannerRegistry(
             (
                 ObservationCapabilityPlanner(mission, stage, snapshot),
+                ComposedOperationsCapabilityPlanner(mission, stage, snapshot, catalog),
                 FishGatheringCapabilityPlanner(mission, stage, snapshot, catalog),
                 MiningCapabilityPlanner(mission, stage, snapshot, catalog),
                 UraniumProcessingCapabilityPlanner(

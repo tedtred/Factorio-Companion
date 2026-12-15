@@ -43,6 +43,23 @@ def logistic_flows() -> tuple[PackFlow, ...]:
     )
 
 
+class LayoutDeadlineTests(unittest.TestCase):
+    def test_budget_defaults_and_reads_the_environment(self):
+        from unittest import mock
+
+        from factorio_companion.compact_layout import layout_deadline_seconds
+
+        with mock.patch.dict("os.environ", {}, clear=False) as env:
+            env.pop("FC_LAYOUT_DEADLINE_SECONDS", None)
+            self.assertEqual(layout_deadline_seconds(), 120.0)
+            env["FC_LAYOUT_DEADLINE_SECONDS"] = "30"
+            self.assertEqual(layout_deadline_seconds(), 30.0)
+            env["FC_LAYOUT_DEADLINE_SECONDS"] = "nonsense"
+            self.assertEqual(layout_deadline_seconds(), 120.0)
+            env["FC_LAYOUT_DEADLINE_SECONDS"] = "-1"
+            self.assertEqual(layout_deadline_seconds(), 120.0)
+
+
 class CompactLayoutSearchTests(unittest.TestCase):
     def test_red_slice_fits_one_32_tile_cell(self):
         result = CompactLayoutSearch().search(

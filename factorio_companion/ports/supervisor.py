@@ -25,8 +25,16 @@ class PlayerOrder:
 
 @dataclass(frozen=True, slots=True)
 class SupervisionResult:
+    """How one order ended.
+
+    ``outcome`` is ``reply``, ``question``, ``refusal`` or ``proposal``. A
+    refusal names the ability, research or material that is missing.
+    """
+
     reply: str
     mission: Mission | None = None
+    outcome: str = "reply"
+    missing_capability: str = ""
 
     def __post_init__(self) -> None:
         if not self.reply.strip():
