@@ -762,6 +762,23 @@ def test_rail_outpost_selects_a_sufficient_remote_patch():
         "copper-ore": "copper-ore-remote",
         "iron-ore": "iron-ore-remote",
     }
+    # The remote patches run to the edge of the surveyed zone: part of each is
+    # unknown and a mine there would leave the zone, so the local ones win.
+    zone = {
+        "left_top_x": -256,
+        "left_top_y": -430,
+        "right_bottom_x": 256,
+        "right_bottom_y": 256,
+    }
+    selected = planner.resources.select_patches(
+        {"copper-ore": 900.0, "iron-ore": 900.0},
+        Position(0, 0),
+        zone,
+    )
+    assert {item: patch["id"] for item, patch in selected.items()} == {
+        "copper-ore": "copper-ore-local",
+        "iron-ore": "iron-ore-local",
+    }
 
 
 def test_rail_corridor_search_expands_beyond_preferred_offsets():

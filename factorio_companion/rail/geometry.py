@@ -348,7 +348,7 @@ class RailGeometryPlanner:
         zone: dict[str, Any],
     ) -> None:
         outside = [
-            Position.from_dict(value.get("position"))
+            value
             for value in previews
             if not position_in_zone(
                 Position.from_dict(value.get("position")),
@@ -356,8 +356,9 @@ class RailGeometryPlanner:
             )
         ]
         if outside:
-            first = outside[0]
+            first = Position.from_dict(outside[0].get("position"))
+            name = str(outside[0].get("name", "") or "entity")
             raise RailPlanningError(
                 "compiled rail geometry leaves the approved zone at "
-                f"{first.x:g},{first.y:g}"
+                f"{first.x:g},{first.y:g} ({name}, {len(outside)} in all)"
             )
