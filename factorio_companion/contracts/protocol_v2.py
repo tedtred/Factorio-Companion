@@ -14,6 +14,7 @@ from factorio_companion.domain.actions import (
     GatherResource,
     HandCraft,
     LaunchRocket,
+    LoadAmmo,
     MaterialAmount,
     MineEntity,
     MoveTo,
@@ -123,6 +124,10 @@ ACTION_CODECS: Mapping[str, ActionContract] = {
     ActionKind.REPAIR_ENTITY: ActionContract(
         ActionKind.REPAIR_ENTITY,
         ("entity", "position", "unit_number", "item", "count"),
+    ),
+    ActionKind.LOAD_AMMO: ActionContract(
+        ActionKind.LOAD_AMMO,
+        ("entity", "position", "item", "count"),
     ),
     ActionKind.STOW_MATERIALS: ActionContract(
         ActionKind.STOW_MATERIALS,
@@ -291,6 +296,14 @@ def _encode_payload(action: Action) -> dict[str, Any]:
             "item": action.item,
             "count": action.count,
         }
+    if isinstance(action, LoadAmmo):
+        return {
+            "entity": action.entity,
+            "position": _point_dict(action.position),
+            "unit_number": action.unit_number,
+            "item": action.item,
+            "count": action.count,
+        }
     if isinstance(action, StowMaterials):
         return {"position": _point_dict(action.position)}
     raise ActionCodecError(f"unsupported action object: {type(action).__name__}")
@@ -451,6 +464,14 @@ _DECODERS: Mapping[ActionKind, Decoder] = {
         unit_number=int(p["unit_number"]),
         item=str(p["item"]),
         count=int(p["count"]),
+    ),
+    ActionKind.LOAD_AMMO: lambda p, c: LoadAmmo(
+        **c,
+        entity=str(p["entity"]),
+        position=_point(p["position"]),
+        item=str(p["item"]),
+        count=int(p["count"]),
+        unit_number=int(p.get("unit_number") or 0),
     ),
     ActionKind.STOW_MATERIALS: lambda p, c: StowMaterials(
         **c,

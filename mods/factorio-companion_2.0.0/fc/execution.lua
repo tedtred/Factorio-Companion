@@ -802,11 +802,12 @@ function bridge_work_package_step(payload)
         worker,
         worker_origin(task, surface),
         allow_belt_approach,
-        (
+        -- A worker stops up to a tile short of its waypoint. Stowing aims
+        -- well inside its reach so that stop still counts as arrived.
+        action_type == "stow_materials" and required_reach - 2 or (
           action_type == "survey_sector" or
           action_type == "mine_entity" or
           action_type == "transfer_inventory" or
-          action_type == "stow_materials" or
           action_type == "gather_resource" or
           action_type == "move_to"
         ) and required_reach or nil

@@ -123,9 +123,42 @@ def _electric_engine_inputs() -> list[dict[str, Any]]:
     return steps
 
 
+def _plastic_inputs() -> list[dict[str, Any]]:
+    return [
+        _research(
+            "steam-power",
+            "fluid-handling",
+            "oil-gathering",
+            "oil-processing",
+            "plastics",
+        ),
+        {
+            "action": "create_input",
+            "surface": "nauvis",
+            "force": "player",
+            "position": {"x": -80.5, "y": 0.5},
+            "item": "coal",
+            "rate_per_minute": 120,
+            "count": 5000,
+            "endpoint_id": "bench-coal",
+        },
+        {
+            "action": "create_fluid_input",
+            "surface": "nauvis",
+            "force": "player",
+            "position": {"x": -80.5, "y": 24.5},
+            "fluid": "petroleum-gas",
+            "rate_per_minute": 1800,
+            "amount": 25000,
+            "endpoint_id": "bench-petroleum-gas",
+        },
+    ]
+
+
 PRESETS = {
     "rail-north-ore": _rail_north_ore,
     "electric-engine-inputs": _electric_engine_inputs,
+    "plastic-inputs": _plastic_inputs,
 }
 
 

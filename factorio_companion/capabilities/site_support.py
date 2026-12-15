@@ -792,6 +792,10 @@ def bind_explicit_power_connections(
                     + 1e-6
                 ):
                     continue
+                if _depends_on(enriched_by_id, parent_id, child_id):
+                    # Wiring the child to a pole that already waits for it
+                    # would make the build order circular.
+                    continue
                 options.append(
                     (
                         distance,
@@ -835,6 +839,28 @@ def bind_explicit_power_connections(
             catalog,
         ),
     )
+
+
+def _depends_on(
+    actions: dict[str, PlanAction],
+    action_id: str,
+    target_id: str,
+) -> bool:
+    """Whether ``action_id`` waits, directly or not, for ``target_id``."""
+
+    pending = [action_id]
+    seen: set[str] = set()
+    while pending:
+        current = pending.pop()
+        if current == target_id:
+            return True
+        if current in seen:
+            continue
+        seen.add(current)
+        action = actions.get(current)
+        if action is not None:
+            pending.extend(action.depends_on)
+    return False
 
 
 def dependency_ordered_packages(
@@ -912,9 +938,14 @@ def dependency_ordered_packages(
         for action_id in component:
             package_by_action[action_id] = owner
 
+    _untangle_package_pairs(action_list, action_ids_by_package, package_by_action)
+
     result = []
     for package in package_list:
         package_action_ids = action_ids_by_package[package.id]
+        if package.action_ids and not package_action_ids:
+            # Every action moved to the package that owns its pole chain.
+            continue
         package_ids = set(package_action_ids)
         emitted: set[str] = set()
         remaining = [
@@ -1033,6 +1064,60 @@ def dependency_ordered_packages(
     for package_id in sorted(package_dependencies):
         visit(package_id)
     return tuple(result)
+
+
+def _untangle_package_pairs(
+    action_list: tuple[PlanAction, ...],
+    action_ids_by_package: dict[str, list[str]],
+    package_by_action: dict[str, str],
+) -> None:
+    """Move the few actions that make two packages wait on each other.
+
+    Packages are cut by position, so a pair of linked actions (the two ends
+    of an underground belt or pipe) can land on both sides of the cut while
+    the rest of the dependencies run the other way. The side with fewer
+    crossing dependencies gives up the actions it is waited on for, along
+    with whatever they need from their own package.
+    """
+    action_by_id = {action.id: action for action in action_list}
+    for _ in range(len(action_ids_by_package) * 4 + 4):
+        crossings: dict[tuple[str, str], set[str]] = {}
+        for action in action_list:
+            owner = package_by_action.get(action.id)
+            if owner is None:
+                continue
+            for dependency in action.depends_on:
+                dependency_owner = package_by_action.get(dependency)
+                if dependency_owner is not None and dependency_owner != owner:
+                    crossings.setdefault((owner, dependency_owner), set()).add(
+                        dependency
+                    )
+        mutual = sorted(
+            (len(targets), pair)
+            for pair, targets in crossings.items()
+            if (pair[1], pair[0]) in crossings
+        )
+        if not mutual:
+            return
+        _, (owner, giver) = mutual[0]
+        moving: set[str] = set()
+        pending = sorted(crossings[(owner, giver)])
+        while pending:
+            action_id = pending.pop()
+            if action_id in moving or package_by_action.get(action_id) != giver:
+                continue
+            moving.add(action_id)
+            pending.extend(action_by_id[action_id].depends_on)
+        action_ids_by_package[giver] = [
+            action_id
+            for action_id in action_ids_by_package[giver]
+            if action_id not in moving
+        ]
+        action_ids_by_package[owner].extend(
+            action.id for action in action_list if action.id in moving
+        )
+        for action_id in moving:
+            package_by_action[action_id] = owner
 
 
 def distance_squared(left: Position, right: Position) -> float:

@@ -130,6 +130,8 @@ def build_runtime(
             model=settings.openai_model,
             reasoning_effort=settings.openai_reasoning_effort,
             store_responses=settings.openai_store,
+            anthropic_api_key=settings.anthropic_api_key,
+            anthropic_model=settings.anthropic_model,
             tool_registry=tool_registry,
             state_store=store,
             wrap_offline=lambda offline: CatalogReasoner(

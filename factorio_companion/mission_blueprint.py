@@ -33,6 +33,7 @@ from .capabilities.rocket_campaign_phases import (
 from .capabilities.rocket_campaign_phases import (
     rocket_campaign_stages,
 )
+from .capability_coverage import GENERIC_PRODUCTION_CAPABILITY
 from .contracts.errors import MissionEngineError
 from .factory_architecture import (
     ArchitecturePlanningError,
@@ -42,7 +43,24 @@ from .legacy_catalog import LegacyCatalog, LegacyCatalogError
 from .models import BridgeEvent, Position, WorldSnapshot
 from .planning.catalog import PrototypeCatalog
 from .reasoners import ReasonerDecision
-from .toolbox.operations import parse_operations
+from .toolbox.operations import (
+    AMMO_PER_TURRET,
+    CRAFTING_MACHINE_TYPES,
+    MAX_FORTIFY_TURRETS,
+    AddMachinesOperation,
+    ConnectPowerOperation,
+    FortifyOperation,
+    PlaceOperation,
+    parse_operations,
+)
+from .toolbox.steam import (
+    BOILER_TYPE,
+    ENGINE_TYPE,
+    MAX_PIPE_RUN,
+    PUMP_TYPE,
+    STEAM_TYPES,
+    steam_counts,
+)
 
 RAIL_OUTPOST_TECHNOLOGIES = (
     "railway",
@@ -178,7 +196,13 @@ class MissionBlueprintCompiler:
             allow_military=False,
             allow_cross_surface=False,
         )
-        stages = self._stages(decision, mission_id, technologies)
+        stages = self._stages(
+            decision,
+            mission_id,
+            technologies,
+            catalog=catalog,
+            snapshot=snapshot,
+        )
         return MissionState(
             spec=spec,
             envelope=envelope,
@@ -845,9 +869,55 @@ class MissionBlueprintCompiler:
                 )
                 for entity in catalog.get("entities", [])
             }
-            for operation in parse_operations(list(decision.operations)):
+            types_by_entity = {
+                str(entity.get("name", "")): str(entity.get("type", ""))
+                for entity in catalog.get("entities", [])
+            }
+            steam: dict[str, int] = {}
+            operations = parse_operations(list(decision.operations))
+            for operation in operations:
+                if isinstance(operation, ConnectPowerOperation):
+                    continue  # poles only, and those are budgeted above
+                if isinstance(operation, AddMachinesOperation) and not operation.entity:
+                    # The machine is whichever one already runs the recipe,
+                    # which only the planner sees. Allow the count of any.
+                    for entity in catalog.get("entities", []):
+                        if str(entity.get("type", "")) in CRAFTING_MACHINE_TYPES:
+                            item = items_by_entity[str(entity.get("name", ""))]
+                            source[item] = source.get(item, 0) + operation.count
+                    continue
+                if isinstance(operation, FortifyOperation):
+                    for entity, count in operation.material_budget().items():
+                        item = items_by_entity.get(entity, entity)
+                        source[item] = source.get(item, 0) + count
+                    continue
                 item = items_by_entity.get(operation.entity, operation.entity)
                 source[item] = source.get(item, 0) + operation.count
+                kind = types_by_entity.get(operation.entity, "")
+                if kind in STEAM_TYPES:
+                    steam[kind] = steam.get(kind, 0) + operation.count
+            if steam:
+                # A steam block is one machine: the planner adds whichever of
+                # boilers, engines, pump and water pipe the steps left out.
+                engines, boilers = steam_counts(steam)
+                allowance = {
+                    ENGINE_TYPE: engines,
+                    BOILER_TYPE: boilers,
+                    PUMP_TYPE: 1,
+                    "pipe": MAX_PIPE_RUN,
+                }
+                for entity in catalog.get("entities", []):
+                    count = allowance.get(str(entity.get("type", "")), 0)
+                    item = str(entity.get("item") or entity.get("name", ""))
+                    if count and item:
+                        source[item] = max(source.get(item, 0), count)
+            if any(isinstance(value, FortifyOperation) for value in operations):
+                # Turrets are loaded with whichever ammunition this game has.
+                for item in catalog.get("items", []):
+                    if item.get("ammo_category") and item.get("name"):
+                        source[str(item["name"])] = (
+                            MAX_FORTIFY_TURRETS * AMMO_PER_TURRET
+                        )
         elif decision.mission_kind == "rail_outpost":
             source = {
                 **ROCKET_MATERIAL_BUDGET,
@@ -901,6 +971,8 @@ class MissionBlueprintCompiler:
             return ["rocket-silo"]
         if decision.mission_kind == "rail_outpost":
             return [name for name in RAIL_OUTPOST_TECHNOLOGIES if name in known]
+        if decision.mission_kind == "technology_progression":
+            return [resolve_technology_target(decision.completion_target, technologies)]
         normalized = decision.completion_target.replace(" ", "-")
         return [normalized] if normalized in known else []
 
@@ -909,15 +981,16 @@ class MissionBlueprintCompiler:
         decision: ReasonerDecision,
         mission_id: str,
         technologies: Iterable[TechnologySpec],
+        *,
+        catalog: dict[str, Any] | None = None,
+        snapshot: WorldSnapshot | None = None,
     ) -> tuple[MissionStage, ...]:
         if decision.mission_kind == "rocket_launch":
             return self._rocket_stages(mission_id, technologies)
         if decision.mission_kind == "technology_progression":
-            target = decision.completion_target.replace(" ", "-")
-            if not target:
-                raise MissionEngineError(
-                    "a technology-progression mission needs a completion target"
-                )
+            target = resolve_technology_target(
+                decision.completion_target, technologies
+            )
             return (
                 MissionStage(
                     id="stage-010-research",
@@ -932,14 +1005,14 @@ class MissionBlueprintCompiler:
             return self._rail_outpost_stages(mission_id, technologies)
         if decision.mission_kind == "composed_operations":
             operations = parse_operations(list(decision.operations))
-            listing = ", ".join(
-                f"{operation.count} x {operation.entity}" for operation in operations
-            )
+            listing = ", ".join(operation.describe() for operation in operations)
             stage = _construction_stage(
                 mission_id,
                 10,
                 "placement",
-                f"Place {listing}.",
+                f"Build {listing}."
+                if any(not isinstance(value, PlaceOperation) for value in operations)
+                else f"Place {listing}.",
                 "composed-operations",
             )
             return (
@@ -969,7 +1042,7 @@ class MissionBlueprintCompiler:
                 10,
                 "production",
                 f"Produce {target} at {rate:g} per minute.",
-                "solid-assembly",
+                self._production_domain(target, catalog, snapshot),
                 target_item=target,
                 target_rate=rate,
             ),
@@ -1042,6 +1115,44 @@ class MissionBlueprintCompiler:
         return MissionBlueprintCompiler._chain_stages(stages)
 
     @staticmethod
+    def _production_domain(
+        target: str,
+        catalog: dict[str, Any] | None,
+        snapshot: WorldSnapshot | None,
+    ) -> str:
+        """Pick the planner family for one production target.
+
+        A recipe tree made only of items goes to the solid assembly planner.
+        As soon as any recipe on the way down takes a fluid, the mixed
+        item-and-fluid planner takes the whole tree, because only it pipes a
+        registered fluid supply into the machines. Items the player already
+        registered as inputs are not expanded further.
+        """
+        if not catalog or not catalog.get("recipes"):
+            return "solid-assembly"
+        prototypes = PrototypeCatalog.from_dict(catalog)
+        registered = {
+            str(endpoint.get("item", ""))
+            for endpoint in (snapshot.input_endpoints if snapshot else ())
+            if endpoint.get("item")
+        } - {target}
+        pending = [target]
+        seen: set[str] = set()
+        while pending:
+            item = pending.pop()
+            if item in seen or item in registered:
+                continue
+            seen.add(item)
+            recipe = prototypes.recipe_for_product(item)
+            if recipe is None:
+                continue
+            for ingredient in recipe.ingredients:
+                if ingredient.type == "fluid":
+                    return GENERIC_PRODUCTION_CAPABILITY
+                pending.append(ingredient.name)
+        return "solid-assembly"
+
+    @staticmethod
     def _rail_outpost_stages(
         mission_id: str,
         technologies: Iterable[TechnologySpec],
@@ -1107,6 +1218,67 @@ class MissionBlueprintCompiler:
     ) -> tuple[MissionStage, ...]:
         return rocket_campaign_stages(mission_id, technologies)
 
+
+
+def resolve_technology_target(
+    value: str,
+    technologies: Iterable[TechnologySpec],
+) -> str:
+    """The live technology a research target means, or a refusal.
+
+    A model often names the thing it wants (``nuclear-reactor``) rather than
+    the technology that unlocks it (``nuclear-power``). The technology list
+    read from the game is the only authority: a name it lacks is mapped through
+    recipe unlocks when exactly one technology fits, and refused otherwise.
+    """
+
+    target = value.strip().lower().replace(" ", "-").replace("_", "-")
+    if not target:
+        raise MissionEngineError(
+            "a technology-progression mission needs a completion target"
+        )
+    known = tuple(technologies)
+    if not known:
+        return target
+    if any(technology.name == target for technology in known):
+        return _queueable_research(target, known)
+    unlocking = sorted(
+        technology.name
+        for technology in known
+        if technology.enabled
+        and any(
+            str(effect.get("type", "")) == "unlock-recipe"
+            and str(effect.get("recipe", "")) == target
+            for effect in technology.effects
+        )
+    )
+    if len(unlocking) == 1:
+        return _queueable_research(unlocking[0], known)
+    if unlocking:
+        raise MissionEngineError(
+            f"{target} is not a technology; it is unlocked by any of "
+            f"{', '.join(unlocking)}, so name the research to aim for"
+        )
+    raise MissionEngineError(
+        f"there is no technology named {target} to research in this game"
+    )
+
+
+def _queueable_research(target: str, technologies: tuple[TechnologySpec, ...]) -> str:
+    """Refuse a research target now if its path can never be queued.
+
+    A prerequisite that is disabled, or that only unlocks through a world
+    trigger, would otherwise leave an approved mission paused with nothing
+    the player can do about it.
+    """
+
+    from .mission_planner import ResearchPlanError, TechnologyGraph
+
+    try:
+        TechnologyGraph(technologies).make_research_plan("draft", (target,), "")
+    except ResearchPlanError as exc:
+        raise MissionEngineError(f"research toward {target} cannot start: {exc}") from exc
+    return target
 
 
 def _normalize_target_item(value: str) -> str:

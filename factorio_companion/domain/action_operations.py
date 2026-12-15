@@ -15,6 +15,7 @@ from .actions import (
     GatherResource,
     HandCraft,
     LaunchRocket,
+    LoadAmmo,
     MaterialAmount,
     MineEntity,
     MoveTo,
@@ -211,6 +212,15 @@ def operation_from_payload(
             unit_number=_integer(payload.get("unit_number")),
             item=str(payload.get("item", "")),
             count=_integer(payload.get("count")),
+        )
+    if kind == ActionKind.LOAD_AMMO:
+        return LoadAmmo(
+            **common,
+            entity=str(payload.get("entity", "")),
+            position=position,
+            item=str(payload.get("item", "")),
+            count=_integer(payload.get("count")),
+            unit_number=_integer(payload.get("unit_number")),
         )
     if kind == ActionKind.STOW_MATERIALS:
         return StowMaterials(**common, position=position)

@@ -71,6 +71,7 @@ from .contracts import (
 from .fluid_geometry import (
     fluid_port_clearance,
     pipe_actions_to_ir,
+    pipe_route_chains,
     validate_fluid_material_flows,
 )
 from .power import (
@@ -1274,17 +1275,22 @@ def _assemble_candidate_plan(workspace: CandidateWorkspace) -> PlanRevision:
         planner_version=compiler_version,
         expected_metrics=expected_metrics,
     )
+    plan_action_by_id = {action.id: action for action in plan.actions}
     fluid_flow_contracts = [
         {
-            "id": flow.id,
+            "id": flow.id if index == 0 else f"{flow.id}:branch-{index + 1}",
             "fluid": flow.item,
             "source_fluid_endpoint_id": (flow.source_fluid_endpoint_id),
             "target_block_id": flow.target_block_id,
             "target_port_id": flow.ingredient_port_id,
-            "action_ids": list(flow.action_ids),
+            "action_ids": list(chain),
         }
         for flow in plan.material_flows
         if flow.material_kind == "fluid"
+        for index, chain in enumerate(
+            pipe_route_chains(tuple(flow.action_ids), plan_action_by_id)
+            or (tuple(flow.action_ids),)
+        )
     ]
     if fluid_flow_contracts and plan.verification is not None:
         verification = replace(

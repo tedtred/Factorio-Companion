@@ -1,8 +1,10 @@
 local _ENV = require("fc.runtime_environment")
 
 -- Worker verbs for a factory that already exists: remove, upgrade in place,
--- repair, and return recovered materials to the depot. Every target is bound
--- to the exact entity (unit number, name, and position) the player approved.
+-- repair, load ammunition, and return recovered materials to the depot. Every
+-- target is bound to the exact entity (unit number, name, and position) the
+-- player approved. Ammunition may also go to a turret the same approved plan
+-- builds, which has no unit number yet and is bound by name and position.
 
 local PROTECTED_TYPES = {
   ["character"] = true,
@@ -18,8 +20,77 @@ local SITE_WORK_ACTIONS = {
   deconstruct_entity = true,
   upgrade_entity = true,
   repair_entity = true,
+  load_ammo = true,
   stow_materials = true
 }
+
+-- The ammunition category of an ammo item, or nil for any other item.
+mission_api.item_ammo_category = function(prototype)
+  local ok, category = pcall(function()
+    return prototype.ammo_category
+  end)
+  if not ok or category == nil then
+    return nil
+  end
+  if type(category) == "string" then
+    return category
+  end
+  local ok_name, name = pcall(function()
+    return category.name
+  end)
+  return ok_name and name or nil
+end
+
+-- The ammunition categories a turret prototype fires, as sorted names.
+mission_api.entity_ammo_categories = function(prototype)
+  local names = {}
+  local seen = {}
+  local ok, attack = pcall(function()
+    return prototype.attack_parameters
+  end)
+  if not ok or attack == nil then
+    return names
+  end
+  local function add(value)
+    local name = value
+    if type(value) ~= "string" then
+      local ok_name, resolved = pcall(function()
+        return value.name
+      end)
+      name = ok_name and resolved or nil
+    end
+    if type(name) == "string" and name ~= "" and not seen[name] then
+      seen[name] = true
+      table.insert(names, name)
+    end
+  end
+  local ok_list, categories = pcall(function()
+    return attack.ammo_categories
+  end)
+  if ok_list and type(categories) == "table" then
+    for _, value in pairs(categories) do
+      add(value)
+    end
+  end
+  local ok_single, single = pcall(function()
+    return attack.ammo_category
+  end)
+  if ok_single and single ~= nil then
+    add(single)
+  end
+  table.sort(names)
+  return names
+end
+
+mission_api.turret_ammo_inventory = function(entity)
+  local ok, inventory = pcall(function()
+    return entity.get_inventory(defines.inventory.turret_ammo)
+  end)
+  if ok and inventory ~= nil and inventory.valid then
+    return inventory
+  end
+  return nil
+end
 
 mission_api.is_site_work_action = function(action_type)
   return SITE_WORK_ACTIONS[tostring(action_type or "")] == true
@@ -359,6 +430,71 @@ mission_api.worker_repair_entity = function(worker, surface, force, action)
   return true, "repaired " .. entity.name
 end
 
+-- A turret this plan builds has no unit number when the plan is approved, so
+-- it is found by its approved name at its approved position.
+local function ammo_target(surface, force, action)
+  if (tonumber(action.unit_number) or 0) > 0 then
+    return approved_target(surface, force, action)
+  end
+  local position = table_to_position(action.position)
+  local entity_name = trim(action.entity)
+  if position == nil or entity_name == "" or
+    prototypes.entity[entity_name] == nil then
+    return nil, "loading ammunition requires an approved turret and position"
+  end
+  local entity = surface.find_entity(entity_name, position)
+  if entity == nil or not entity.valid then
+    return nil, nil
+  end
+  if entity.force.name ~= force.name then
+    return nil, "approved turret belongs to another force"
+  end
+  return entity, nil
+end
+
+mission_api.worker_load_ammo = function(worker, surface, force, action)
+  local entity, target_error = ammo_target(surface, force, action)
+  if target_error ~= nil then
+    return false, target_error
+  end
+  if entity == nil then
+    return false, "approved turret no longer exists"
+  end
+  if entity.name ~= trim(action.entity) then
+    return false, "a different entity now occupies the approved identity"
+  end
+  local ammo = mission_api.turret_ammo_inventory(entity)
+  if ammo == nil then
+    return false, entity.name .. " has no ammunition inventory"
+  end
+  local item_name = trim(action.item)
+  if prototypes.item[item_name] == nil then
+    return false, "ammunition item " .. item_name .. " does not exist"
+  end
+  local wanted = math.max(1, math.floor(tonumber(action.count) or 1))
+  if not worker_in_reach(worker, entity) then
+    return false, "worker is outside loading reach", true
+  end
+  local inventory = worker.get_main_inventory()
+  if inventory == nil or not inventory.valid or
+    inventory.get_item_count(item_name) < 1 then
+    return false, "worker is missing " .. item_name
+  end
+  local offered = math.min(wanted, inventory.get_item_count(item_name))
+  local ok_insert, inserted = pcall(function()
+    return ammo.insert({name = item_name, count = offered})
+  end)
+  if not ok_insert or (tonumber(inserted) or 0) < 1 then
+    if not ammo.is_empty() then
+      return true, entity.name .. " is full of other ammunition"
+    end
+    return false, entity.name .. " does not accept " .. item_name
+  end
+  inventory.remove({name = item_name, count = inserted})
+  return true, "loaded " .. tostring(inserted) .. " " .. item_name ..
+    " into " .. entity.name
+end
+
 mission_api.worker_stow_materials = function(worker, surface, force, action)
   local inventory = worker.get_main_inventory()
   if inventory == nil or not inventory.valid then
@@ -431,6 +567,8 @@ mission_api.execute_site_work_action = function(
     return mission_api.worker_upgrade_entity(worker, surface, force, action)
   elseif action_type == "repair_entity" then
     return mission_api.worker_repair_entity(worker, surface, force, action)
+  elseif action_type == "load_ammo" then
+    return mission_api.worker_load_ammo(worker, surface, force, action)
   end
   return mission_api.worker_stow_materials(worker, surface, force, action)
 end
@@ -442,13 +580,36 @@ mission_api.site_work_action_items = function(action_type, payload, items)
     if item_name ~= "" then
       items[item_name] = (items[item_name] or 0) + 1
     end
-  elseif action_type == "repair_entity" then
+  elseif action_type == "repair_entity" or action_type == "load_ammo" then
     local item_name = trim(payload.item)
     if item_name ~= "" then
       items[item_name] = (items[item_name] or 0) +
         math.max(1, math.floor(tonumber(payload.count) or 1))
     end
   end
+end
+
+-- Ammunition steps of any plan: every approved turret must hold some.
+mission_api.verify_loaded_ammo = function(plan, surface, force)
+  local loaded = 0
+  for _, action in ipairs(plan.actions or {}) do
+    if tostring(action.type or "") == "load_ammo" then
+      local payload = plan_action_payload(action)
+      local entity = ammo_target(surface, force, payload)
+      if entity == nil or not entity.valid then
+        return nil, tostring(payload.entity) ..
+          " was destroyed before it could be loaded"
+      end
+      local ammo = mission_api.turret_ammo_inventory(entity)
+      if ammo == nil or ammo.is_empty() then
+        return nil, tostring(payload.entity) .. " at " ..
+          string.format("%.1f,%.1f", entity.position.x, entity.position.y) ..
+          " has no ammunition"
+      end
+      loaded = loaded + 1
+    end
+  end
+  return loaded, nil
 end
 
 mission_api.verify_site_work = function(plan, surface, force)
@@ -495,15 +656,20 @@ mission_api.verify_site_work = function(plan, surface, force)
       repaired = repaired + 1
     end
   end
+  local loaded, ammo_error = mission_api.verify_loaded_ammo(plan, surface, force)
+  if loaded == nil then
+    return "blocked", ammo_error
+  end
   return "complete", "verified " .. tostring(removed) .. " removals, " ..
-    tostring(upgraded) .. " upgrades, and " .. tostring(repaired) ..
-    " repairs"
+    tostring(upgraded) .. " upgrades, " .. tostring(repaired) ..
+    " repairs, and " .. tostring(loaded) .. " loaded turrets"
 end
 
 local PREVIEW_COLORS = {
   deconstruct_entity = {r = 0.95, g = 0.2, b = 0.2, a = 0.85},
   upgrade_entity = {r = 0.95, g = 0.8, b = 0.2, a = 0.85},
-  repair_entity = {r = 0.3, g = 0.9, b = 0.4, a = 0.85}
+  repair_entity = {r = 0.3, g = 0.9, b = 0.4, a = 0.85},
+  load_ammo = {r = 0.3, g = 0.6, b = 0.95, a = 0.85}
 }
 
 mission_api.render_site_work_preview = function(plan, player, surface, objects)
@@ -564,6 +730,9 @@ mission_api.site_work_summary_text = function(plan)
   end
   if (counts.repair_entity or 0) > 0 then
     table.insert(parts, tostring(counts.repair_entity) .. " repairs")
+  end
+  if (counts.load_ammo or 0) > 0 then
+    table.insert(parts, tostring(counts.load_ammo) .. " turrets to load")
   end
   return table.concat(parts, ", ")
 end

@@ -1,8 +1,8 @@
-"""Compile remove, upgrade, and repair requests against an existing factory.
+"""Compile remove, upgrade, repair, and ammunition requests for an existing factory.
 
 The planner never invents a target: every action is bound to an entity the mod
-reported (unit number, name, and position), and every upgrade target and
-repair tool comes from live prototypes. Removal plans are high risk and are
+reported (unit number, name, and position), and every upgrade target, repair
+tool, and ammunition item comes from live prototypes. Removal plans are high risk and are
 only ever staged for the player's own explicit approval.
 """
 
@@ -39,7 +39,10 @@ DEFAULT_RADIUS = {
     SiteOperation.REMOVE: 8.0,
     SiteOperation.UPGRADE: 32.0,
     SiteOperation.REPAIR: 64.0,
+    SiteOperation.LOAD_AMMO: 256.0,
 }
+# What a player drops into an empty turret by hand.
+AMMO_PER_TURRET = 10
 # A worker carries eighty stacks; return to the depot well before that.
 STOW_AFTER_STACKS = 40
 ASSUMED_STACK_SIZE = 50
@@ -78,6 +81,17 @@ _EVERYTHING = frozenset({"", "all", "everything", "anything", "entities", "it", 
 
 class SiteWorkRefusal(ValueError):
     """A precise, player-readable reason the request cannot be planned."""
+
+
+@dataclass(frozen=True, slots=True)
+class AmmoLoad:
+    """The ammunition item and how many of it to add to one turret."""
+
+    item: str
+    count: int
+
+
+Selection = tuple[FactoryEntity, "UpgradeStep | AmmoLoad | None"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,6 +236,11 @@ class SiteWorkPlanner:
         )
         limited = len(selected) > MAX_SITE_ACTIONS
         selected = selected[:MAX_SITE_ACTIONS]
+        if request.operation == SiteOperation.LOAD_AMMO:
+            selected, unloaded = assign_ammo(selected, scan)
+            skipped = [*skipped, *unloaded]
+            if not selected:
+                raise SiteWorkRefusal(_no_ammo_message(scan, unloaded))
         tool = (
             select_repair_tool(scan)
             if request.operation == SiteOperation.REPAIR
@@ -243,8 +262,11 @@ class SiteWorkPlanner:
             SiteOperation.REMOVE: "Remove",
             SiteOperation.UPGRADE: "Upgrade",
             SiteOperation.REPAIR: "Repair",
+            SiteOperation.LOAD_AMMO: "Load",
         }[request.operation]
         noun = "entity" if len(selected) == 1 else "entities"
+        if request.operation == SiteOperation.LOAD_AMMO:
+            noun = "turret" if len(selected) == 1 else "turrets"
         title = (
             f"{verb} {len(selected)} {noun} near "
             f"{request.center.x:.0f}, {request.center.y:.0f}"
@@ -253,6 +275,14 @@ class SiteWorkPlanner:
             f"{count} {name}" for name, count in sorted(counts.items())
         )
         summary = f"{verb} {breakdown} within {request.effective_radius:.0f} tiles."
+        if request.operation == SiteOperation.LOAD_AMMO:
+            ammunition = ", ".join(
+                f"{count} {name}" for name, count in sorted(required.items())
+            )
+            summary = (
+                f"Load {breakdown} within {request.effective_radius:.0f} tiles "
+                f"with {ammunition}."
+            )
         if limited:
             summary += (
                 f" Limited to the nearest {MAX_SITE_ACTIONS}; ask again for the rest."
@@ -313,8 +343,8 @@ class SiteWorkPlanner:
         self,
         request: SiteWorkRequest,
         scan: FactoryScan,
-    ) -> tuple[list[tuple[FactoryEntity, UpgradeStep | None]], list[str]]:
-        selected: list[tuple[FactoryEntity, UpgradeStep | None]] = []
+    ) -> tuple[list[Selection], list[str]]:
+        selected: list[Selection] = []
         skipped: Counter[str] = Counter()
         radius = request.effective_radius
         upgraded_names = frozenset(
@@ -345,6 +375,13 @@ class SiteWorkPlanner:
                     skipped[f"{entity.name} (no matching upgrade)"] += 1
                 else:
                     selected.append((entity, step))
+            elif request.operation == SiteOperation.LOAD_AMMO:
+                if entity.type != "ammo-turret":
+                    continue
+                if entity.ammo_count >= AMMO_PER_TURRET:
+                    skipped[f"{entity.name} (already loaded)"] += 1
+                else:
+                    selected.append((entity, None))
             elif entity.missing_health > 0.5:
                 selected.append((entity, None))
         return selected, [f"{count} x {name}" for name, count in sorted(skipped.items())]
@@ -352,7 +389,7 @@ class SiteWorkPlanner:
     def _packages(
         self,
         request: SiteWorkRequest,
-        selected: list[tuple[FactoryEntity, UpgradeStep | None]],
+        selected: list[Selection],
         depot: SupplyDepot,
         tool: tuple[str, float],
     ) -> list[list[PlanAction]]:
@@ -382,7 +419,7 @@ class SiteWorkPlanner:
         self,
         request: SiteWorkRequest,
         entity: FactoryEntity,
-        step: UpgradeStep | None,
+        step: UpgradeStep | AmmoLoad | None,
         tool: tuple[str, float],
     ) -> PlanAction:
         payload: dict[str, object] = {
@@ -397,8 +434,18 @@ class SiteWorkPlanner:
             action_type = "deconstruct_entity"
             description = f"Remove {entity.name} at {where}."
             risk = RiskLevel.HIGH
+        elif request.operation == SiteOperation.LOAD_AMMO:
+            if not isinstance(step, AmmoLoad):
+                raise ValueError("ammunition action requires an ammunition item")
+            action_type = "load_ammo"
+            payload["item"] = step.item
+            payload["count"] = step.count
+            description = (
+                f"Load {step.count} {step.item} into {entity.name} at {where}."
+            )
+            risk = RiskLevel.LOW
         elif request.operation == SiteOperation.UPGRADE:
-            if step is None:
+            if not isinstance(step, UpgradeStep):
                 raise ValueError("upgrade action requires a target step")
             action_type = "upgrade_entity"
             payload["target"] = step.name
@@ -475,7 +522,7 @@ class SiteWorkPlanner:
 
     @staticmethod
     def _anchor(
-        selected: list[tuple[FactoryEntity, UpgradeStep | None]],
+        selected: list[Selection],
     ) -> Point:
         return Point(
             round(sum(entity.position.x for entity, _ in selected) / len(selected), 1),
@@ -498,6 +545,11 @@ class SiteWorkPlanner:
                 RiskLevel.LOW,
                 (f"Replaces {count} entities in place with their upgrade.",),
             )
+        if operation == SiteOperation.LOAD_AMMO:
+            return RiskAssessment(
+                RiskLevel.LOW,
+                (f"Loads {count} turrets with ammunition from the depot.",),
+            )
         return RiskAssessment(RiskLevel.LOW, (f"Repairs {count} damaged entities.",))
 
     @staticmethod
@@ -512,13 +564,24 @@ class SiteWorkPlanner:
                 "Every approved entity is replaced in place by its upgrade.",
                 "Replaced items are returned to the depot.",
             )
+        if operation == SiteOperation.LOAD_AMMO:
+            return (
+                "Every approved turret holds ammunition.",
+                "Ammunition that was not needed is returned to the depot.",
+            )
         return ("Every approved entity is back at full health.",)
 
     @staticmethod
     def _nothing_message(request: SiteWorkRequest, skipped: list[str]) -> str:
         what = request.target or "anything"
         radius = f"{request.effective_radius:.0f}"
-        if request.operation == SiteOperation.REPAIR:
+        if request.operation == SiteOperation.LOAD_AMMO:
+            what = request.target or "turret"
+            message = (
+                f"I found no {what} that takes ammunition and needs any within "
+                f"{radius} tiles."
+            )
+        elif request.operation == SiteOperation.REPAIR:
             message = f"Nothing matching {what} is damaged within {radius} tiles."
         elif request.operation == SiteOperation.UPGRADE:
             message = (
@@ -545,9 +608,78 @@ def select_repair_tool(scan: FactoryScan) -> tuple[str, float]:
     return tools[0].name, tools[0].durability
 
 
+def assign_ammo(
+    selected: list[Selection],
+    scan: FactoryScan,
+) -> tuple[list[Selection], list[str]]:
+    """Choose an ammunition item and a count for every turret.
+
+    A turret that already holds some ammunition is topped up with the same
+    item. An empty turret gets the fitting item the depots hold most of. When
+    the depots hold less than a full load for everyone, it is shared evenly.
+    """
+
+    stock = {item.name: item.stock for item in scan.ammo_items if item.stock > 0}
+    category = {item.name: item.category for item in scan.ammo_items}
+    chosen: dict[str, list[FactoryEntity]] = {}
+    skipped: Counter[str] = Counter()
+    for entity, _ in selected:
+        if entity.ammo_name:
+            fitting = [entity.ammo_name] if entity.ammo_name in stock else []
+        else:
+            fitting = [
+                name for name in stock if category[name] in entity.ammo_categories
+            ]
+        if not fitting:
+            if entity.ammo_count == 0:
+                skipped[f"{entity.name} (no ammunition for it in the depot)"] += 1
+            continue
+        item = min(fitting, key=lambda name: (-stock[name], name))
+        chosen.setdefault(item, []).append(entity)
+    loads: dict[int, AmmoLoad] = {}
+    for item, turrets in chosen.items():
+        wanted = sum(AMMO_PER_TURRET - turret.ammo_count for turret in turrets)
+        share = AMMO_PER_TURRET
+        if stock[item] < wanted:
+            share = stock[item] // len(turrets)
+        left = stock[item]
+        for turret in turrets:
+            target = AMMO_PER_TURRET if share >= AMMO_PER_TURRET else (
+                turret.ammo_count + max(1, share)
+            )
+            target = min(AMMO_PER_TURRET, target)
+            needed = target - turret.ammo_count
+            if needed <= 0 or needed > left:
+                if turret.ammo_count == 0:
+                    skipped[f"{turret.name} (the depot ran out of {item})"] += 1
+                continue
+            left -= needed
+            loads[turret.unit_number] = AmmoLoad(item, needed)
+    assigned: list[Selection] = [
+        (entity, loads[entity.unit_number])
+        for entity, _ in selected
+        if entity.unit_number in loads
+    ]
+    return assigned, [f"{count} x {name}" for name, count in sorted(skipped.items())]
+
+
+def _no_ammo_message(scan: FactoryScan, unloaded: list[str]) -> str:
+    if not unloaded:
+        return "Every turret here already holds ammunition."
+    names = sorted(item.name for item in scan.ammo_items)
+    message = (
+        "The supply depot holds no ammunition these turrets can fire. Add some "
+        "to a supply chest and ask again."
+    )
+    if names:
+        shown = ", ".join(names[:6])
+        message += f" This game's ammunition includes {shown}."
+    return message
+
+
 def _split_for_workers(
-    selected: list[tuple[FactoryEntity, UpgradeStep | None]],
-) -> list[list[tuple[FactoryEntity, UpgradeStep | None]]]:
+    selected: list[Selection],
+) -> list[list[Selection]]:
     if len(selected) < 24:
         return [selected]
     xs = [entity.position.x for entity, _ in selected]
@@ -566,11 +698,11 @@ def _split_for_workers(
 
 
 def _nearest_neighbor(
-    group: list[tuple[FactoryEntity, UpgradeStep | None]],
+    group: list[Selection],
     start: Point,
-) -> list[tuple[FactoryEntity, UpgradeStep | None]]:
+) -> list[Selection]:
     remaining = sorted(group, key=lambda value: value[0].unit_number)
-    ordered: list[tuple[FactoryEntity, UpgradeStep | None]] = []
+    ordered: list[Selection] = []
     current = start
     while remaining:
         index = min(
