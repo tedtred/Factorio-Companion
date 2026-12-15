@@ -271,11 +271,18 @@ the placement on all four seeds:
   pump sits just outside one edge with its outlet facing the district;
 - the fresh-world runner surveys the next ring when no such district exists.
 
-Local results on `2.1.25` after these changes, one run each to the `plates`
-phase: the core seed `424242` still passes and `2020077` now passes. Seeds `1`
-and `8675309` get through power, supply and mining and then fail in the plates
-stage, where the ore and coal belts to the smelting block cannot be routed
-inside the belt budget (the district now sits beside the water, further from
-the ore). Seed `42` is reported in the pull request. The nightly matrix stays
-partly red until the plates stage can place its smelting block closer to the
-ore or route longer feeds.
+Local results on `2.1.25` after these changes, run to the `plates` phase: only
+the core seed `424242` passes reliably. On every nightly seed the steam and
+depot block now places and powers up, and each then stops at a later step:
+
+- `2020077` passed once and timed out once. `42` timed out. In both, a worker
+  walking to the depot transfer terminal beside the new shoreline power block
+  oscillates on the spot for many minutes, and the supply-stock package runs
+  into the 900 second plan timeout.
+- `1` and `8675309` get through power, supply and mining and then fail in the
+  plates stage, where the ore and coal belts to the smelting block cannot be
+  routed inside the belt budget (the district now sits beside the water,
+  further from the ore).
+
+The nightly matrix stays red until worker pathing around the shoreline power
+block and the plates-stage smelting placement are fixed.
