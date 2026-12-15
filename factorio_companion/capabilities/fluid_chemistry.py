@@ -25,6 +25,7 @@ from factorio_companion.capabilities.site_support import (
     select_chest_name,
     select_pole_name,
 )
+from factorio_companion.capability_coverage import GENERIC_PRODUCTION_CAPABILITY
 from factorio_companion.contracts.errors import MissionStrategyRequired
 from factorio_companion.contracts.models.topology import (
     PlanSketch,
@@ -42,6 +43,9 @@ from factorio_companion.domain.technology import (
 )
 from factorio_companion.models import WorldSnapshot
 from factorio_companion.planning.catalog import PrototypeCatalog
+
+# Stage domains of a plain "make N of this per minute" order.
+PRODUCTION_DOMAINS = frozenset({"generic-production", GENERIC_PRODUCTION_CAPABILITY})
 
 
 def shared_fluid_supply(draws: Iterable[tuple[float, float]]) -> float:
@@ -91,8 +95,13 @@ class FluidChemistryCapabilityPlanner:
     ) -> tuple[bool, tuple[str, ...]]:
         domain = str(sketch.strategy_preferences.get("domain", ""))
         reasons: list[str] = []
-        if domain != "fluids-chemistry":
-            reasons.append(f"domain {domain or 'unspecified'} is not fluid chemistry")
+        adopted = domain in PRODUCTION_DOMAINS
+        if domain != "fluids-chemistry" and not (
+            adopted and self._makes_gas_for_order()
+        ):
+            return False, (
+                f"domain {domain or 'unspecified'} is not fluid chemistry",
+            )
         if sketch.surfaces != ("nauvis",):
             reasons.append("the current fluid compiler supports Nauvis only")
         required_recipes = {
@@ -111,11 +120,12 @@ class FluidChemistryCapabilityPlanner:
                 or recipe_name not in capabilities.recipes
             ):
                 reasons.append(f"recipe {recipe_name} is not currently unlocked")
+        needs_water = self._needs_water()
         for entity in (
             "pumpjack",
             "oil-refinery",
             "chemical-plant",
-            "offshore-pump",
+            *(("offshore-pump",) if needs_water else ()),
             "pipe",
             "transport-belt",
         ):
@@ -132,7 +142,7 @@ class FluidChemistryCapabilityPlanner:
         context = self.snapshot.site_context or {}
         if not context.get("power_poles"):
             reasons.append("fluid stage has no existing power anchor")
-        if not context.get("offshore_pump_placements"):
+        if needs_water and not context.get("offshore_pump_placements"):
             reasons.append("bounded survey has no validated offshore-pump placement")
         try:
             sizing = self._sizing()
@@ -145,20 +155,62 @@ class FluidChemistryCapabilityPlanner:
         )
         if len(crude_samples) < sizing["pumpjack_count"]:
             reasons.append(
-                f"bounded survey has {len(crude_samples)} crude-oil wells; "
-                f"the conservative quote needs {sizing['pumpjack_count']}"
+                (
+                    "no petroleum gas supply is registered, and making it from "
+                    f"crude oil needs {sizing['pumpjack_count']} crude-oil wells "
+                    f"within reach where the survey found {len(crude_samples)}"
+                )
+                if adopted
+                else (
+                    f"bounded survey has {len(crude_samples)} crude-oil wells; "
+                    f"the conservative quote needs {sizing['pumpjack_count']}"
+                )
             )
-        available_coal = sum(
-            endpoint.available_rate
-            for endpoint in self.infrastructure.endpoints("coal")
-        )
-        if available_coal + 1e-6 < sizing["item_inputs"].get("coal", 0):
-            reasons.append(
-                f"registered coal provides {available_coal:g}/min; "
-                f"fluid chemistry requires "
-                f"{sizing['item_inputs'].get('coal', 0):g}/min"
+        for item, required in sorted(sizing["item_inputs"].items()):
+            available = sum(
+                endpoint.available_rate
+                for endpoint in self.infrastructure.endpoints(item)
             )
+            if available + 1e-6 < required:
+                reasons.append(
+                    f"registered {item} provides {available:g}/min; "
+                    f"fluid chemistry requires {required:g}/min"
+                )
         return not reasons, tuple(dict.fromkeys(reasons))
+
+    def _makes_gas_for_order(self) -> bool:
+        """Whether a plain production order is this planner's to take.
+
+        That is so when the product comes straight out of a chemical plant
+        fed with petroleum gas and the player registered no gas supply. With
+        a registered supply the mixed item-and-fluid planner pipes it in, and
+        any deeper recipe tree is that planner's too.
+        """
+
+        target = str(self.stage.verification.get("target_item", ""))
+        recipe = self._recipe_for_output(target) if target else None
+        if recipe is None or self.stage.verification.get("output_rates"):
+            return False
+        fluids = {
+            ingredient.name
+            for ingredient in recipe.ingredients
+            if ingredient.type == "fluid"
+        }
+        if "petroleum-gas" not in fluids or fluids - {"petroleum-gas", "water"}:
+            return False
+        return not any(
+            str(value.get("fluid", "")) == "petroleum-gas"
+            for value in self.snapshot.fluid_endpoints
+        )
+
+    def _needs_water(self) -> bool:
+        return any(
+            ingredient.name == "water" and ingredient.type == "fluid"
+            for item in self._output_rates()
+            for recipe in (self._recipe_for_output(item),)
+            if recipe is not None
+            for ingredient in recipe.ingredients
+        )
 
     def quote(
         self,
@@ -350,6 +402,10 @@ class FluidChemistryCapabilityPlanner:
                 for item, rate in configured.items()
                 if float(rate) > 0
             }
+        target = str(self.stage.verification.get("target_item", ""))
+        if str(self.stage.verification.get("domain", "")) in PRODUCTION_DOMAINS:
+            rate = float(self.stage.verification.get("target_rate_per_minute", 0))
+            return {target: rate} if target and rate > 0 else {}
         return {"plastic-bar": 180.0, "sulfur": 30.0}
 
     def _recipe_for_output(self, item: str):

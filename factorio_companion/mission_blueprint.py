@@ -27,6 +27,7 @@ from factorio_companion.domain.technology import (
 )
 
 from .capabilities.legacy_campaign_stages import build_legacy_campaign_stages
+from .capabilities.research import technology_progression_stages
 from .capabilities.rocket_campaign_phases import (
     construction_stage as _construction_stage,
 )
@@ -1013,19 +1014,9 @@ class MissionBlueprintCompiler:
         if decision.mission_kind == "rocket_launch":
             return self._rocket_stages(mission_id, technologies)
         if decision.mission_kind == "technology_progression":
-            target = resolve_technology_target(
-                decision.completion_target, technologies
-            )
-            return (
-                MissionStage(
-                    id="stage-010-research",
-                    mission_id=mission_id,
-                    sequence=10,
-                    kind="research",
-                    objective=f"Research the legal prerequisites for {target}.",
-                    required_capabilities=(target,),
-                ),
-            )
+            known = tuple(technologies)
+            target = resolve_technology_target(decision.completion_target, known)
+            return technology_progression_stages(mission_id, target, known)
         if decision.mission_kind == "rail_outpost":
             return self._rail_outpost_stages(mission_id, technologies)
         if decision.mission_kind == "composed_operations":
@@ -1307,15 +1298,16 @@ def resolve_technology_target(
 def _queueable_research(target: str, technologies: tuple[TechnologySpec, ...]) -> str:
     """Refuse a research target now if its path can never be queued.
 
-    A prerequisite that is disabled, or that only unlocks through a world
-    trigger, would otherwise leave an approved mission paused with nothing
-    the player can do about it.
+    A prerequisite that is disabled, or a world trigger no planner can
+    satisfy, would otherwise leave an approved mission paused with nothing
+    the player can do about it. A trigger the companion can satisfy itself
+    becomes a stage of its own instead.
     """
 
-    from .mission_planner import ResearchPlanError, TechnologyGraph
+    from .mission_planner import ResearchPlanError
 
     try:
-        TechnologyGraph(technologies).make_research_plan("draft", (target,), "")
+        technology_progression_stages("draft", target, technologies)
     except ResearchPlanError as exc:
         raise MissionEngineError(f"research toward {target} cannot start: {exc}") from exc
     return target

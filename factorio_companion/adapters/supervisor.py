@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Protocol
 
+from factorio_companion.adapters.site_work import SiteWorkDeclined
 from factorio_companion.contracts.errors import MissionEngineError
 from factorio_companion.domain.mission import (
     Mission,
@@ -102,16 +103,21 @@ class ReasonerSupervisorAdapter:
                     "Removing, upgrading, and repairing existing entities is not "
                     "enabled in this service."
                 )
-            return SupervisionResult(
-                self._site_work_stager.stage(
-                    order,
-                    operation=decision.site_operation,
-                    target=decision.site_target,
-                    radius=decision.site_radius,
-                    upgrade_to=decision.site_upgrade_to,
-                ),
-                outcome="proposal",
+            staged = self._site_work_stager.stage(
+                order,
+                operation=decision.site_operation,
+                target=decision.site_target,
+                radius=decision.site_radius,
+                upgrade_to=decision.site_upgrade_to,
             )
+            if isinstance(staged, SiteWorkDeclined):
+                # Nothing was staged, so this is not a plan awaiting review.
+                return SupervisionResult(
+                    str(staged),
+                    outcome="refusal",
+                    missing_capability="no site work to plan",
+                )
+            return SupervisionResult(staged, outcome="proposal")
         if decision.intent in {"refuse", "refusal"}:
             return SupervisionResult(
                 reply,
