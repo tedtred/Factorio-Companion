@@ -204,6 +204,42 @@ def choose_upgrade(
     return None
 
 
+_GENERIC_UPGRADES = frozenset(
+    {"", "next", "next-tier", "better", "best", "max", "maximum", "highest", "top"}
+)
+
+
+def choose_replacement(
+    candidates: tuple[UpgradeStep, ...],
+    replace_with: str,
+) -> UpgradeStep | None:
+    """A named same-size entity to swap in where the game lists no upgrade.
+
+    Only an entity the player named is chosen: "better" has no meaning without
+    an upgrade chain. "Normal inserter" means the entity called inserter.
+    """
+
+    usable = tuple(step for step in candidates if step.name and step.item)
+    term = normalize_term(replace_with)
+    if not usable or term in _GENERIC_UPGRADES:
+        return None
+    tokens = [
+        token
+        for token in term.split("-")
+        if token and token not in _LOWEST_TIER_WORDS and token not in {"one", "tier"}
+    ]
+    if not tokens:
+        return None
+    for wanted in (term, "-".join(tokens)):
+        for step in usable:
+            if step.name == wanted:
+                return step
+    matching = [
+        step for step in usable if all(token in step.name for token in tokens)
+    ]
+    return min(matching, key=lambda step: (len(step.name), step.name), default=None)
+
+
 class SiteWorkPlanner:
     """Deterministic compiler for site work on entities that already exist."""
 
@@ -370,8 +406,15 @@ class SiteWorkPlanner:
                     selected.append((entity, None))
             elif request.operation == SiteOperation.UPGRADE:
                 chain = scan.upgrade_chains.get(entity.name, ())
-                step = choose_upgrade(chain, request.upgrade_to)
-                if step is None:
+                step = choose_upgrade(chain, request.upgrade_to) or choose_replacement(
+                    scan.replacements.get(entity.name, ()), request.upgrade_to
+                )
+                if step is None and not chain:
+                    # Nothing upgrades this entity and it was not asked to
+                    # become anything it can be swapped for.
+                    if normalize_term(request.target) not in _EVERYTHING:
+                        skipped[f"{entity.name} (no matching upgrade)"] += 1
+                elif step is None:
                     skipped[f"{entity.name} (no matching upgrade)"] += 1
                 else:
                     selected.append((entity, step))

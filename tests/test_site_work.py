@@ -6,7 +6,7 @@ from typing import Any
 from factorio_companion.adapters.mission_services.planning_snapshot import (
     select_discovered_sources,
 )
-from factorio_companion.adapters.site_work import SiteWorkStager
+from factorio_companion.adapters.site_work import SiteWorkDeclined, SiteWorkStager
 from factorio_companion.bridge import FactorioBridge
 from factorio_companion.contracts import decode_action, encode_action
 from factorio_companion.domain.actions import Point
@@ -30,12 +30,13 @@ from factorio_companion.planning.site_work import (
     SiteWorkPlanner,
     SiteWorkRefusal,
     SiteWorkRequest,
+    choose_replacement,
     choose_upgrade,
     matches_target,
     normalize_term,
 )
 from factorio_companion.ports.supervisor import PlayerOrder
-from factorio_companion.reasoners import RuleBasedReasoner
+from factorio_companion.reasoners import ReasonerDecision, RuleBasedReasoner
 
 ROOT = Path(__file__).resolve().parents[1]
 MOD = ROOT / "mods" / "factorio-companion_2.0.0"
@@ -43,6 +44,11 @@ MOD = ROOT / "mods" / "factorio-companion_2.0.0"
 BELT_CHAIN = (
     UpgradeStep("fast-transport-belt", "fast-transport-belt"),
     UpgradeStep("express-transport-belt", "express-transport-belt"),
+)
+INSERTER_SWAPS = (
+    UpgradeStep("fast-inserter", "fast-inserter"),
+    UpgradeStep("inserter", "inserter"),
+    UpgradeStep("long-handed-inserter", "long-handed-inserter"),
 )
 DEPOT = SupplyDepot(40, "steel-chest", Point(0.5, 0.5))
 
@@ -77,6 +83,7 @@ def scan(
                 ("fast-transport-belt", BELT_CHAIN[1:]),
             ]
         ),
+        replacements=FrozenMap([("burner-inserter", INSERTER_SWAPS)]),
         repair_tools=(RepairTool("repair-pack", 300.0),) if tools else (),
     )
 
@@ -211,6 +218,19 @@ class TargetMatchingTests(unittest.TestCase):
         self.assertIsNone(choose_upgrade((UpgradeStep("x", ""),), ""))
 
 
+    def test_a_named_replacement_stands_in_where_no_upgrade_exists(self):
+        self.assertEqual(choose_replacement(INSERTER_SWAPS, "inserter").name, "inserter")
+        self.assertEqual(
+            choose_replacement(INSERTER_SWAPS, "normal inserters").name, "inserter"
+        )
+        self.assertEqual(
+            choose_replacement(INSERTER_SWAPS, "fast inserters").name, "fast-inserter"
+        )
+        self.assertIsNone(choose_replacement(INSERTER_SWAPS, ""))
+        self.assertIsNone(choose_replacement(INSERTER_SWAPS, "best"))
+        self.assertIsNone(choose_replacement(INSERTER_SWAPS, "stack inserter"))
+
+
 class SiteWorkPlannerTests(unittest.TestCase):
     def setUp(self):
         self.planner = SiteWorkPlanner()
@@ -257,6 +277,44 @@ class SiteWorkPlannerTests(unittest.TestCase):
             plan.work_packages[0].required_items,
             {"fast-transport-belt": 2},
         )
+
+    def test_burner_inserters_are_swapped_for_the_inserter_that_was_named(self):
+        burners = (
+            entity(1, "burner-inserter", "inserter", 1.5),
+            entity(2, "burner-inserter", "inserter", 3.5),
+        )
+        request = SiteWorkRequest(
+            SiteOperation.UPGRADE,
+            "7",
+            1,
+            "player",
+            "nauvis",
+            Point(0, 0),
+            target="burner inserters",
+            upgrade_to="normal inserters",
+        )
+        outcome = SiteWorkPlanner().compile(request, scan(*burners), (DEPOT,))
+        upgrades = [a for a in outcome.plan.actions if a.type == "upgrade_entity"]
+        self.assertEqual(
+            [(a.payload["unit_number"], a.payload["target"]) for a in upgrades],
+            [(1, "inserter"), (2, "inserter")],
+        )
+        self.assertEqual(outcome.plan.required_items, {"inserter": 2})
+        # With no named target there is nothing to swap them for.
+        with self.assertRaises(SiteWorkRefusal):
+            SiteWorkPlanner().compile(
+                SiteWorkRequest(
+                    SiteOperation.UPGRADE,
+                    "8",
+                    1,
+                    "player",
+                    "nauvis",
+                    Point(0, 0),
+                    target="burner inserters",
+                ),
+                scan(*burners),
+                (DEPOT,),
+            )
 
     def test_removal_is_high_risk_and_skips_protected_entities(self):
         outcome = self.planner.compile(
@@ -525,6 +583,57 @@ class SiteWorkStagerTests(unittest.TestCase):
             stager.stage(self.order, operation="paint"),
         )
         self.assertEqual(bridge.staged, [])
+        self.assertIsInstance(
+            stager.stage(self.order, operation="repair"), SiteWorkDeclined
+        )
+
+    def test_a_staged_plan_is_not_a_declined_reply(self):
+        bridge = FakeSiteBridge((entity(1, "stone-wall", "wall", 1.5),))
+        reply = SiteWorkStager(bridge).stage(
+            self.order, operation="remove", target="walls"
+        )
+        self.assertNotIsInstance(reply, SiteWorkDeclined)
+
+
+class SiteWorkSupervisionTests(unittest.TestCase):
+    def interpret(self, entities):
+        from factorio_companion.adapters.supervisor import ReasonerSupervisorAdapter
+        from factorio_companion.domain.world import WorldObservation
+
+        order = PlayerOrder(
+            "Replace the burner inserters with normal inserters",
+            1,
+            "player",
+            "nauvis",
+            order_id=9,
+        )
+        class Model:
+            def decide(self, event, snapshot, active_executions=None):
+                return ReasonerDecision(
+                    "site_work",
+                    "I'll look.",
+                    "",
+                    "",
+                    1.0,
+                    site_operation="upgrade",
+                    site_target="burner inserters",
+                    site_upgrade_to="normal inserters",
+                )
+
+        return ReasonerSupervisorAdapter(
+            Model(),
+            site_work_stager=SiteWorkStager(FakeSiteBridge(entities)),
+        ).interpret(order, WorldObservation(1, "player", "nauvis"))
+
+    def test_a_staged_swap_is_a_proposal(self):
+        result = self.interpret((entity(1, "burner-inserter", "inserter", 1.5),))
+        self.assertEqual(result.outcome, "proposal")
+        self.assertIn("Needs 1 inserter in the depot.", result.reply)
+
+    def test_nothing_to_swap_ends_as_a_refusal_not_a_promise(self):
+        result = self.interpret(())
+        self.assertEqual(result.outcome, "refusal")
+        self.assertIn("I found nothing matching", result.reply)
 
 
 class ScriptedRcon:

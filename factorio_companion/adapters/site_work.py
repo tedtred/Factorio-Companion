@@ -48,6 +48,10 @@ class SiteWorkBridge(Protocol):
     def stage_plan(self, plan: PlanRevision) -> dict[str, Any]: ...
 
 
+class SiteWorkDeclined(str):
+    """A reply that says why nothing was staged, not a plan to review."""
+
+
 class SiteWorkStager:
     """Turns one site-work order into a plan awaiting the player's approval.
 
@@ -76,7 +80,7 @@ class SiteWorkStager:
         try:
             site_operation = SiteOperation(operation.strip().lower())
         except ValueError:
-            return (
+            return SiteWorkDeclined(
                 "I can remove, upgrade, repair, or load ammunition into what is "
                 "already built. Which of those do you want?"
             )
@@ -110,7 +114,7 @@ class SiteWorkStager:
             ).supply_depots
             outcome = self._planner.compile(request, scan, depots)
         except SiteWorkRefusal as exc:
-            return str(exc)
+            return SiteWorkDeclined(str(exc))
         response = self._bridge.stage_plan(outcome.plan)
         plan = outcome.plan
         staged_id = str(dict(response.get("plan") or {}).get("id") or plan.plan_id)

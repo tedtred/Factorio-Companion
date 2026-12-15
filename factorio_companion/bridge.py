@@ -349,6 +349,7 @@ class FactorioBridge:
 
         entities: list[dict[str, Any]] = []
         chains: dict[str, Any] = {}
+        replacements: dict[str, Any] = {}
         header: dict[str, Any] = {}
         cursor: int | None = None
         while True:
@@ -369,12 +370,13 @@ class FactorioBridge:
             header = header or response
             entities.extend(dict(item) for item in response.get("entities", []))
             chains.update(dict(response.get("upgrade_chains") or {}))
+            replacements.update(dict(response.get("replacements") or {}))
             next_cursor = response.get("next_cursor")
             if next_cursor in {None, ""} or len(entities) >= max_entities:
                 break
             cursor = int(next_cursor)
         return FactoryScan.from_wire(
-            {**header, "upgrade_chains": chains},
+            {**header, "upgrade_chains": chains, "replacements": replacements},
             entities[:max_entities],
         )
 
