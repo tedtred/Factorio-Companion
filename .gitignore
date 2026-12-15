@@ -29,3 +29,8 @@ artifacts/
 
 # Packaged mods
 *.zip
+
+# Local model API key
+API key.txt
+*.key
+

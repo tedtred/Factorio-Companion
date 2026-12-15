@@ -132,8 +132,7 @@ the server image. A pack with `"bundled": false` needs its mod archives in
 enabled. When the archives are missing, the pack's tasks are reported as
 skipped and are left out of the score.
 
-The `aai` pack is the AAI suite: AAI Industry plus the Factorio Library at the
-least, and any of AAI Containers, Loaders, Signals, Signal Transmission,
+The `aai` pack is the AAI suite: AAI Industry at the least, and any of AAI Containers, Loaders, Signals, Signal Transmission,
 Programmable Structures, Programmable Vehicles, the AAI Vehicles, Zones,
 Informatron, Merging Chests and Shield Projector that are in the folder. Its
 item names in `v0.json` were written without the mods at hand and must be
