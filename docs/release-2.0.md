@@ -271,19 +271,24 @@ the placement on all four seeds:
   pump sits just outside one edge with its outlet facing the district;
 - the fresh-world runner surveys the next ring when no such district exists.
 
-Local results on `2.1.25` after these changes, run to the `plates` phase: only
-the core seed `424242` passes reliably. On every nightly seed the steam and
-depot block now places and powers up, and each then stops at a later step:
+Local results on `2.1.25` after these changes, run to the `plates` phase: the
+core seed `424242` and nightly seed `2020077` pass. On every nightly seed the
+steam and depot block now places and powers up; three stop at a later step:
 
 - `2020077` now passes. Its worker used to stand on the boiler fuel belt to
   reach the depot chest and was carried out of reach before each transfer;
   approach tiles beside a belt are now a last resort.
-- `42` gets past that step and then stops in mining resupply, where the
-  worker cannot path to a target about 250 tiles from the site.
+- `42` used to stop in mining resupply, because wood was gathered from trees
+  in north-to-south order across the whole survey, 250 tiles apart. Trees
+  nearest the site are used now. It then stops in the plates stage: the best
+  smelting layout needs `404` belts against `359` left in the approved
+  bootstrap allowance.
 - `1` and `8675309` get through power, supply and mining and then fail in the
-  plates stage, where the ore and coal belts to the smelting block cannot be
-  routed inside the belt budget (the district now sits beside the water,
-  further from the ore).
+  plates stage with "no crossing-free merge route": an ore or coal belt cannot
+  merge into the smelter feed.
 
-The nightly matrix stays partly red until the long resupply walk on seed `42`
-and the plates-stage smelting placement are fixed.
+The nightly matrix stays partly red until the smelting stage handles
+spread-out ore: a belt allowance that scales with the surveyed distances, and
+a merge route for the feeds. Raising the fixed allowance alone was tried and
+is not enough; it breaks six bootstrap budget tests and seed `42` then stalls
+on boiler fuel delivery.
