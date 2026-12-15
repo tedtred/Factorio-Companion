@@ -102,7 +102,8 @@ class ChemicalLayout:
 class ChemistrySources:
     pumpjack_positions: tuple[Position, ...]
     pumpjack_actions: tuple[str, ...]
-    offshore_position: Position
+    # None when no output recipe takes water, so no pump is built.
+    offshore_position: Position | None
     offshore_action: str
     fluid_requests: tuple[FluidRouteRequest, ...]
     reserved_manifold_tiles: frozenset[tuple[int, int]]
@@ -545,17 +546,21 @@ def emit_chemistry_sources(
     chemistry: ChemicalLayout,
 ) -> ChemistrySources:
     pumpjacks = emit_crude_pumpjacks(ctx)
-    water = emit_offshore_water_source(ctx, chemistry)
+    water = (
+        emit_offshore_water_source(ctx, chemistry)
+        if _chemical_fluid_values(chemistry.input_ports, "water")
+        else None
+    )
     requests = [
         *_crude_route_requests(ctx, refinery, pumpjacks),
         *_petroleum_route_requests(ctx, refinery, chemistry),
-        *_water_route_requests(ctx, chemistry, water),
+        *(_water_route_requests(ctx, chemistry, water) if water else ()),
     ]
     return ChemistrySources(
         pumpjacks.positions,
         pumpjacks.actions,
-        water.position,
-        water.action,
+        water.position if water else None,
+        water.action if water else "",
         tuple(requests),
         frozenset(reserved_fluid_manifold_tiles(requests)),
     )
@@ -745,10 +750,13 @@ def _petroleum_route_requests(
                 refinery.output_ports[index],
                 refinery.output_directions[index],
             ),
+            # Join at the first tile off the hub port. A consumer route may
+            # dive underground from the end of the hub's clearance, and that
+            # tile can then no longer take a pipe from the side.
             target_clearance=ctx.infrastructure.port_clearance(
                 hub,
                 refinery.output_directions[0],
-            ),
+            )[:1],
         )
         for index in range(1, len(refinery.output_ports))
     ]
@@ -937,7 +945,11 @@ def route_chemistry_networks(
         {
             "crude-oil": 500.0,
             "petroleum-gas": 500.0,
-            "water": 500.0,
+            **(
+                {"water": 500.0}
+                if sources.offshore_position is not None
+                else {}
+            ),
         },
         ctx.mission,
         ctx.stage,
@@ -981,7 +993,11 @@ def chemistry_power_targets(
             for position in positions
         ),
         *((position, 1.0) for position in sources.pumpjack_positions),
-        (sources.offshore_position, 0.5),
+        *(
+            ((sources.offshore_position, 0.5),)
+            if sources.offshore_position is not None
+            else ()
+        ),
         *((position, 0.0) for position in inserters),
     ):
         tile = position_tile(position)
@@ -1009,21 +1025,26 @@ def compile_chemistry_pipes(
     capabilities: CapabilitySnapshot,
 ) -> dict[str, tuple[str, ...]]:
     water_source = next(
-        request.source for request in requests if request.fluid == "water"
+        (request.source for request in requests if request.fluid == "water"),
+        None,
     )
-    water_escape = {
-        (
-            position_tile(water_source)[0] + offset_x,
-            position_tile(water_source)[1] + offset_y,
-        )
-        for offset_x, offset_y in (
-            (0, 0),
-            (1, 0),
-            (-1, 0),
-            (0, 1),
-            (0, -1),
-        )
-    }
+    water_escape = (
+        {
+            (
+                position_tile(water_source)[0] + offset_x,
+                position_tile(water_source)[1] + offset_y,
+            )
+            for offset_x, offset_y in (
+                (0, 0),
+                (1, 0),
+                (-1, 0),
+                (0, 1),
+                (0, -1),
+            )
+        }
+        if water_source is not None
+        else set()
+    )
     candidates = []
     errors: list[str] = []
     fluids = tuple(sorted({request.fluid for request in requests}))
@@ -1187,7 +1208,7 @@ def assemble_chemistry_plan(
         ctx.sizing["refinery_count"] * refinery.machine.energy_usage_kw
         + sum(ctx.sizing["machine_counts"].values()) * chemistry.machine.energy_usage_kw
         + ctx.sizing["pumpjack_count"] * 90
-        + 30
+        + (30 if sources.offshore_position is not None else 0)
     )
     quote = {
         "materials": dict(ctx.workspace.required),
@@ -1210,6 +1231,9 @@ def assemble_chemistry_plan(
         summary=(
             "Deterministic basic-oil and chemical production with dedicated "
             "crude, petroleum, and water networks."
+            if sources.offshore_position is not None
+            else "Pumpjacks, basic oil refineries and chemical plants on "
+            "dedicated crude and petroleum pipe networks."
         ),
         actions=tuple(ctx.workspace.actions),
         entity_previews=tuple(ctx.workspace.previews),
@@ -1217,7 +1241,7 @@ def assemble_chemistry_plan(
         acceptance_criteria=(
             "Every fluid route remains dedicated to one approved fluid.",
             "Basic-oil refineries and chemical plants use live unlocked recipes.",
-            "Plastic and sulfur buffers remain registered for later stages.",
+            "Every output buffer remains registered for later stages.",
             "Measured output reaches at least 90 percent of the approved rates.",
         ),
         risk=RiskAssessment(RiskLevel.LOW),

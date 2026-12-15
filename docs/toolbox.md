@@ -49,12 +49,32 @@ phrasings it can parse exactly:
 - Remove, upgrade, repair and turret ammunition orders are passed to the
   site-work planner.
 - Rocket, rail and campaign requests are passed to the mission reasoner.
+- "Research oil processing" becomes a research mission when the words name
+  one technology. See "Research past a world trigger" below.
 - "Keep 200 red belts stocked" and mall requests become stock orders.
 - Everything else gets one clarifying question or a named refusal.
 
 A recipe that takes a fluid is planned like any other. The mission is checked
 before it is staged, so a missing registered fluid supply or a machine no
 layout covers yet comes back as a named refusal.
+
+When the recipe takes petroleum gas and no gas supply is registered, the
+fluid chemistry planner (capabilities/fluid_chemistry.py) takes the order
+and builds the whole chain from a crude oil patch in reach: pumpjacks, basic
+oil refineries and the chemical plants. Solid ingredients such as coal still
+come from a registered input. With no crude in reach the refusal says how many
+wells it needs.
+
+## Research past a world trigger
+
+Some technologies cost no science. Oil processing unlocks when a pumpjack
+pumps crude oil, and nothing behind it can be queued until it has.
+	echnology_progression_stages in capabilities/research.py splits a
+research path at each such technology: the science before it is one research
+stage, the trigger is a construction stage that builds a powered pumpjack on
+a surveyed well, and the science after it is queued once the trigger fires.
+A trigger no planner can satisfy, such as crafting 50 iron plates for steam
+power, is refused up front by name.
 
 ## Composed operations
 
