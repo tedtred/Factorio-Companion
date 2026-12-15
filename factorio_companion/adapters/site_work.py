@@ -82,8 +82,8 @@ class SiteWorkStager:
             site_operation = SiteOperation(operation.strip().lower())
         except ValueError:
             return SiteWorkDeclined(
-                "I can remove, upgrade, repair, load ammunition into, or refuel "
-                "what is already built. Which of those do you want?"
+                "I can remove, upgrade, repair, or load ammunition into what is "
+                "already built, and refuel vehicles. Which of those do you want?"
             )
         request = SiteWorkRequest(
             operation=site_operation,
