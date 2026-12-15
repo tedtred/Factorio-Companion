@@ -154,7 +154,7 @@ function announce_plan(plan)
       "Companion drafted " .. plan.id .. ": " ..
         tostring(plan.title or "Site work") .. " (" ..
         mission_api.site_work_summary_text(plan) ..
-        "; red marks removals, yellow upgrades, green repairs). Use /fc approve " ..
+        "; red marks removals, yellow upgrades, green repairs, blue ammunition). Use /fc approve " ..
         plan.id .. " after reviewing it."
     )
     return

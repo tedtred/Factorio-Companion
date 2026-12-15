@@ -32,7 +32,10 @@ def choose_skill(text: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class SiteOrder:
-    """A request to change what is already built: remove, upgrade, or repair."""
+    """A request to change what is already built.
+
+    The operation is remove, upgrade, repair, or load_ammo.
+    """
 
     operation: str
     target: str = ""
@@ -59,6 +62,12 @@ _REMOVE = re.compile(
 )
 _UPGRADE = re.compile(r"\bupgrade\b")
 _REPAIR = re.compile(r"\b(repair|heal|patch up|fix up)\b")
+_AMMO = re.compile(r"\b(ammo|ammunition|magazines?|rounds|bullets|shells)\b")
+_AMMO_VERB = re.compile(
+    r"\b(put|load|reload|fill|refill|supply|resupply|stock|restock|give|add|"
+    r"feed|arm|rearm|top up)\b"
+)
+_TURRET = re.compile(r"\b((?:[a-z]+ )?turrets?|guns?)\b")
 _RADIUS = re.compile(
     r"(?:within|radius(?: of)?|around|in a)\s+(\d+(?:\.\d+)?)|"
     r"(\d+(?:\.\d+)?)\s*(?:tiles?|squares?)"
@@ -119,6 +128,27 @@ def parse_site_order(text: str) -> SiteOrder | None:
     lowered = " ".join(text.lower().split())
     if not lowered or lowered.endswith("?") or lowered.startswith(_QUESTION_PREFIXES):
         return None
+    turret = _TURRET.search(lowered)
+    if (
+        turret is not None
+        and _AMMO.search(lowered) is not None
+        and _AMMO_VERB.search(lowered) is not None
+    ):
+        radius_match = _RADIUS.search(lowered)
+        radius = (
+            float(radius_match.group(1) or radius_match.group(2))
+            if radius_match
+            else 0.0
+        )
+        words = [
+            word
+            for word in turret.group(1).split()
+            if word not in _FILLER and word not in {"in", "into", "to", "with"}
+        ]
+        target = " ".join(words)
+        if target in {"gun", "guns"}:
+            target = "turret"
+        return SiteOrder("load_ammo", target, radius)
     match = _UPGRADE.search(lowered)
     operation = "upgrade"
     if match is None:

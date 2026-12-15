@@ -38,8 +38,13 @@ SELF_CONTAINED_TYPES = frozenset(
 
 ANCHORS = ("depot", "player", "power")
 ARRANGEMENTS = ("grid", "row", "column")
+SIDES = ("north", "east", "south", "west")
 MAX_COUNT = 400
 MAX_OPERATIONS = 12
+# The most a single defensive line may use, whatever the depot holds.
+MAX_FORTIFY_WALLS = 400
+MAX_FORTIFY_TURRETS = 40
+AMMO_PER_TURRET = 10
 
 
 class OperationError(ValueError):
@@ -66,8 +71,56 @@ class PlaceOperation:
             "arrangement": self.arrangement,
         }
 
+    def describe(self) -> str:
+        return f"{self.count} x {self.entity}"
 
-Operation = PlaceOperation
+    def entities(self) -> tuple[str, ...]:
+        return (self.entity,)
+
+    def material_budget(self) -> dict[str, int]:
+        return {self.entity: self.count}
+
+
+@dataclass(frozen=True)
+class FortifyOperation:
+    """Run a defensive line along one side of the base.
+
+    The step names the side and what to build the line from. The planner
+    measures the base, sizes the line to that and to what the depot holds,
+    and loads the turrets with ammunition the depot has for them.
+    """
+
+    id: str
+    side: str
+    wall: str = ""
+    turret: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "op": "fortify",
+            "id": self.id,
+            "side": self.side,
+            "wall": self.wall,
+            "turret": self.turret,
+        }
+
+    def describe(self) -> str:
+        parts = [name for name in (self.wall, self.turret) if name]
+        return f"a {' and '.join(parts)} line on the {self.side} side"
+
+    def entities(self) -> tuple[str, ...]:
+        return tuple(name for name in (self.wall, self.turret) if name)
+
+    def material_budget(self) -> dict[str, int]:
+        budget: dict[str, int] = {}
+        if self.wall:
+            budget[self.wall] = MAX_FORTIFY_WALLS
+        if self.turret:
+            budget[self.turret] = MAX_FORTIFY_TURRETS
+        return budget
+
+
+Operation = PlaceOperation | FortifyOperation
 
 
 def parse_operations(raw: Any) -> tuple[Operation, ...]:
@@ -88,15 +141,29 @@ def parse_operations(raw: Any) -> tuple[Operation, ...]:
         except ValueError as exc:
             raise OperationError(str(exc)) from exc
         kind = str(data.get("op", ""))
-        if kind != "place":
+        if kind not in {"place", "fortify"}:
             raise OperationError(
                 f"operation {index + 1} has unknown kind {kind!r}; "
-                "the supported kind is place"
+                "the supported kinds are place and fortify"
             )
         identifier = str(data.get("id") or f"step-{index + 1}")
         if identifier in seen:
             raise OperationError(f"duplicate operation id {identifier}")
         seen.add(identifier)
+        if kind == "fortify":
+            side = str(data.get("side", "")).strip().lower()
+            if side not in SIDES:
+                raise OperationError(
+                    f"operation {identifier} side must be one of {', '.join(SIDES)}"
+                )
+            wall = str(data.get("wall") or "")
+            turret = str(data.get("turret") or "")
+            if not wall and not turret:
+                raise OperationError(
+                    f"operation {identifier} names neither a wall nor a turret"
+                )
+            operations.append(FortifyOperation(identifier, side, wall, turret))
+            continue
         entity = str(data.get("entity", ""))
         if not entity:
             raise OperationError(f"operation {identifier} names no entity")
@@ -128,10 +195,14 @@ COMPOSE_OPERATIONS_TOOL: dict[str, Any] = {
     "type": "function",
     "name": "compose_operations",
     "description": (
-        "Draft an approval-gated plan as a chain of typed placement steps when no "
-        "production planner fits the request. Name entities exactly as "
-        "search_catalog returns them. Never give coordinates or directions: "
-        "deterministic code picks every tile, wires power and validates the plan."
+        "Draft an approval-gated plan as a chain of typed steps when no "
+        "production planner fits the request. A place step puts a count of one "
+        "entity near an anchor. A fortify step runs a defensive line of walls, "
+        "ammunition turrets or both along one side of the base; deterministic "
+        "code measures the base, sizes the line to the depot's stock and loads "
+        "the turrets. Name entities exactly as search_catalog returns them. "
+        "Never give coordinates or directions: deterministic code picks every "
+        "tile, wires power and validates the plan."
     ),
     "parameters": {
         "type": "object",
@@ -142,25 +213,60 @@ COMPOSE_OPERATIONS_TOOL: dict[str, Any] = {
             "operations": {
                 "type": "array",
                 "items": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "properties": {
-                        "op": {"type": "string", "enum": ["place"]},
-                        "id": {"type": "string"},
-                        "entity": {"type": "string"},
-                        "count": {"type": "integer"},
-                        "near": {
-                            "type": "string",
-                            "description": (
-                                "depot, player, power, or the id of an earlier step"
-                            ),
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "op": {"type": "string", "enum": ["place"]},
+                                "id": {"type": "string"},
+                                "entity": {"type": "string"},
+                                "count": {"type": "integer"},
+                                "near": {
+                                    "type": "string",
+                                    "description": (
+                                        "depot, player, power, or the id of an "
+                                        "earlier step"
+                                    ),
+                                },
+                                "arrangement": {
+                                    "type": "string",
+                                    "enum": list(ARRANGEMENTS),
+                                },
+                            },
+                            "required": [
+                                "op",
+                                "id",
+                                "entity",
+                                "count",
+                                "near",
+                                "arrangement",
+                            ],
                         },
-                        "arrangement": {
-                            "type": "string",
-                            "enum": list(ARRANGEMENTS),
+                        {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "op": {"type": "string", "enum": ["fortify"]},
+                                "id": {"type": "string"},
+                                "side": {"type": "string", "enum": list(SIDES)},
+                                "wall": {
+                                    "type": "string",
+                                    "description": (
+                                        "Wall entity name; empty for no wall."
+                                    ),
+                                },
+                                "turret": {
+                                    "type": "string",
+                                    "description": (
+                                        "Ammunition turret entity name; empty "
+                                        "for no turrets."
+                                    ),
+                                },
+                            },
+                            "required": ["op", "id", "side", "wall", "turret"],
                         },
-                    },
-                    "required": ["op", "id", "entity", "count", "near", "arrangement"],
+                    ],
                 },
             },
         },

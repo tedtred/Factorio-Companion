@@ -42,7 +42,12 @@ from .legacy_catalog import LegacyCatalog, LegacyCatalogError
 from .models import BridgeEvent, Position, WorldSnapshot
 from .planning.catalog import PrototypeCatalog
 from .reasoners import ReasonerDecision
-from .toolbox.operations import parse_operations
+from .toolbox.operations import (
+    AMMO_PER_TURRET,
+    MAX_FORTIFY_TURRETS,
+    FortifyOperation,
+    parse_operations,
+)
 
 RAIL_OUTPOST_TECHNOLOGIES = (
     "railway",
@@ -845,9 +850,18 @@ class MissionBlueprintCompiler:
                 )
                 for entity in catalog.get("entities", [])
             }
-            for operation in parse_operations(list(decision.operations)):
-                item = items_by_entity.get(operation.entity, operation.entity)
-                source[item] = source.get(item, 0) + operation.count
+            operations = parse_operations(list(decision.operations))
+            for operation in operations:
+                for entity, count in operation.material_budget().items():
+                    item = items_by_entity.get(entity, entity)
+                    source[item] = source.get(item, 0) + count
+            if any(isinstance(value, FortifyOperation) for value in operations):
+                # Turrets are loaded with whichever ammunition this game has.
+                for item in catalog.get("items", []):
+                    if item.get("ammo_category") and item.get("name"):
+                        source[str(item["name"])] = (
+                            MAX_FORTIFY_TURRETS * AMMO_PER_TURRET
+                        )
         elif decision.mission_kind == "rail_outpost":
             source = {
                 **ROCKET_MATERIAL_BUDGET,
@@ -917,9 +931,7 @@ class MissionBlueprintCompiler:
             return self._rail_outpost_stages(mission_id, technologies)
         if decision.mission_kind == "composed_operations":
             operations = parse_operations(list(decision.operations))
-            listing = ", ".join(
-                f"{operation.count} x {operation.entity}" for operation in operations
-            )
+            listing = ", ".join(operation.describe() for operation in operations)
             stage = _construction_stage(
                 mission_id,
                 10,

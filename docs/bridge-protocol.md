@@ -91,17 +91,20 @@ Paginated responses include `next_cursor`. Omit it or set it to null when comple
   and tank contents, roboports, occupied chunks, damaged and upgradeable
   counts, and the surface's supply depots.
 - `factory_entities` pages through existing entities by ascending unit number
-  (`cursor`, `next_cursor`) with `mode` `all`, `damaged`, or `upgradeable`. It
-  also returns each entity's upgrade chain and the repair tools, both read
-  from prototypes.
+  (`cursor`, `next_cursor`) with `mode` `all`, `damaged`, `upgradeable`, or `turrets`. It
+  also returns each entity's upgrade chain, the repair tools, and the
+  ammunition items with their category and depot stock, all read from
+  prototypes. Ammo turrets report their ammo categories and loaded count.
 - `discover_sources` lists unregistered chests and tanks dominated by one
   material, with an estimated rate and its basis.
 - `adopt_sources` is a mutation that registers discovered sources as ordinary
   input contracts. Entities are resolved by name and position because
   `get_entity_by_unit_number` does not resolve chests in Factorio 2.1.
 
-Plans may carry four site-work action types: `deconstruct_entity`,
-`upgrade_entity`, `repair_entity`, and `stow_materials`. Each one names the
+Plans may carry five site-work action types: `deconstruct_entity`,
+`upgrade_entity`, `repair_entity`, `load_ammo`, and `stow_materials`.
+`load_ammo` carries an item and the count to add; a turret built earlier in
+the same plan is named by position with unit number 0. Each one names the
 entity, position, and unit number that the player approved; the worker refuses
 any other target, protected vehicle types, and the companion's own entities.
 A plan that removes entities is rejected when it carries a `mission_id`.

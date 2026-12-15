@@ -64,6 +64,13 @@ _STOCK = re.compile(
     r"(?:\s+(?:in|at)\s+(?:my\s+|the\s+)?depot|\s+in stock|\s+stocked)?\s*[.!]?$"
 )
 
+_SIDE = re.compile(r"\b(north|south|east|west)(?:ern)?\b")
+_WALL_WORD = re.compile(r"\bwall(?:s|ed|ing)?\b")
+_TURRET_WORD = re.compile(r"\b(?:turret(?:s|ed)?|guns?)\b")
+_DEFEND_WORD = re.compile(
+    r"\b(?:fortify|fortif(?:y|ied|ication)s?|defend|defen[cs]es?|protect|secure)\b"
+)
+
 _GREETINGS = frozenset({"hello", "hi", "hey", "help", "status"})
 _COMBAT = ("kill", "attack", "destroy the", "fight", "hunt", "clear the nest")
 _SITE_WORK = {
@@ -133,6 +140,38 @@ def _amount(value: float) -> str:
     return f"{value:g}"
 
 
+def _fortify_side(text: str) -> str | None:
+    """The compass side of a 'wall and turret the west side' order, if it is one."""
+
+    side = _SIDE.search(text)
+    if side is None or text.endswith("?") or re.search(r"\d", text):
+        return None
+    if parse_site_order(text) is not None or _RATE.search(text) is not None:
+        return None
+    if any(word in text for word in _COMBAT):
+        return None
+    if not (
+        _WALL_WORD.search(text) or _TURRET_WORD.search(text) or _DEFEND_WORD.search(text)
+    ):
+        return None
+    return side.group(1)
+
+
+def _stocked_entity(
+    index: CatalogIndex, supply: dict[str, int], types: tuple[str, ...]
+) -> str:
+    """The entity of one of these prototype types the depot holds most of."""
+
+    stocked = [
+        (supply.get(spec.item or spec.name, 0), spec.name)
+        for spec in index.catalog.entities.values()
+        if spec.type in types and supply.get(spec.item or spec.name, 0) > 0
+    ]
+    if not stocked:
+        return ""
+    return min(stocked, key=lambda value: (-value[0], value[1]))[1]
+
+
 class CatalogReasoner:
     def __init__(
         self,
@@ -166,8 +205,10 @@ class CatalogReasoner:
             return _reply("I'm here. " + CAPABILITIES_REPLY)
         if re.search(r"what can you do|what do you do|how do you work", text):
             return _reply(CAPABILITIES_REPLY)
+        side = _fortify_side(text)
         if (
-            self._mission_reasoner is not None
+            side is None
+            and self._mission_reasoner is not None
             and self._is_mission_request is not None
             and self._is_mission_request(text)
         ):
@@ -210,8 +251,11 @@ class CatalogReasoner:
                     site_target=display_name(old.name),
                     site_upgrade_to=display_name(new.name),
                 )
+        if side is not None:
+            return self._fortify(raw, text, side, index, force)
         if self._mission_reasoner is not None and parse_site_order(text) is not None:
-            # Remove, upgrade and repair orders have their own typed planner.
+            # Remove, upgrade, repair and ammunition orders have their own
+            # typed planner.
             return self._mission_reasoner.decide(
                 event, snapshot, active_executions or []
             )
@@ -544,6 +588,55 @@ class CatalogReasoner:
                     "entity": entity.name,
                     "count": count,
                     "near": anchor,
+                },
+            ),
+        )
+
+    def _fortify(
+        self, raw: str, text: str, side: str, index: CatalogIndex, force: str
+    ) -> ReasonerDecision:
+        """A wall line, a turret line, or both along one side of the base."""
+
+        defend = _DEFEND_WORD.search(text) is not None
+        want_wall = defend or _WALL_WORD.search(text) is not None
+        want_turret = defend or _TURRET_WORD.search(text) is not None
+        supply = self._source.supply(force)
+        wall = _stocked_entity(index, supply, ("wall",)) if want_wall else ""
+        turret = _stocked_entity(index, supply, ("ammo-turret",)) if want_turret else ""
+        missing = []
+        if want_wall and not wall:
+            missing.append("walls")
+        if want_turret and not turret:
+            missing.append("gun turrets")
+        if missing:
+            return _refuse(
+                f"I can't build that line yet: the depot holds no "
+                f"{' or '.join(missing)}. Add some to a supply chest and ask again.",
+                f"missing material: {' and '.join(missing)}",
+            )
+        parts = [display_name(name) for name in (wall, turret) if name]
+        line = " and ".join(parts)
+        return ReasonerDecision(
+            intent="create_mission",
+            reply=(
+                f"I'll run a {line} line along the {side} side of your base, "
+                "sized to the base and to what the depot holds"
+                + (", and load the turrets with ammunition" if turret else "")
+                + ". You will get the plan to approve first."
+            ),
+            skill="",
+            title=f"Defend the {side} side",
+            confidence=0.9,
+            mission_kind="composed_operations",
+            mission_objective=raw,
+            allow_research=False,
+            operations=(
+                {
+                    "op": "fortify",
+                    "id": f"{side}-line",
+                    "side": side,
+                    "wall": wall,
+                    "turret": turret,
                 },
             ),
         )

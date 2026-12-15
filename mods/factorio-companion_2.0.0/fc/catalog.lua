@@ -380,6 +380,7 @@ function bridge_catalog(payload)
           0
         )) or 0) / 1000,
         fuel_categories = item_fuel_categories(prototype),
+        ammo_category = mission_api.item_ammo_category(prototype),
         burnt_result = prototype_name_of(
           mission_api.safe_property(prototype, "burnt_result", nil)
         ),
@@ -484,6 +485,8 @@ function bridge_catalog(payload)
          hidden = mission_api.safe_property(prototype, "hidden", false),
          fluid_capacity = mission_api.safe_property(prototype, "fluid_capacity", nil),
          fluidboxes = serialize_fluidboxes(prototype),
+         ammo_categories = prototype.type == "ammo-turret" and
+           mission_api.entity_ammo_categories(prototype) or nil,
          collision_box = {
           left_top = position_to_table(collision_box.left_top or collision_box[1]),
           right_bottom = position_to_table(collision_box.right_bottom or collision_box[2])

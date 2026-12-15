@@ -44,7 +44,10 @@ phrasings it can parse exactly:
   checking the item exists, has a recipe, and the recipe is unlocked.
 - "Put up a radar" or "place 40 solar panels" becomes composed operations.
 - Recipe, usage, research and power questions are answered from the catalog.
-- Remove, upgrade and repair orders are passed to the site-work planner.
+- "Wall and turret the west side" becomes a `fortify` operation, when the
+  depot holds walls or turrets.
+- Remove, upgrade, repair and turret ammunition orders are passed to the
+  site-work planner.
 - Rocket, rail and campaign requests are passed to the mission reasoner.
 - Everything else gets one clarifying question or a named refusal.
 
@@ -54,12 +57,21 @@ need a model-drafted topology today.
 ## Composed operations
 
 A composed plan is a chain of at most 12 typed steps
-(`toolbox/operations.py`). The only step kind so far is `place`:
+(`toolbox/operations.py`). There are two step kinds, `place` and `fortify`:
 
 ```json
 {"op": "place", "id": "solar", "entity": "solar-panel", "count": 40,
  "near": "depot", "arrangement": "grid"}
 ```
+
+```json
+{"op": "fortify", "id": "west-line", "side": "west",
+ "wall": "stone-wall", "turret": "gun-turret"}
+```
+
+`fortify` draws a wall line just outside the named edge of the base, with
+turrets behind it every ten tiles, each loaded with ten rounds from the depot.
+The line is sized to the stock on hand and leaves gaps over blocked tiles.
 
 `near` is `depot`, `player`, `power`, or the id of an earlier step. Any
 geometry key is rejected. The model drafts a chain with the
@@ -94,9 +106,10 @@ Two defects kept the real service from finishing any build. Both are fixed:
 
 ## Not built yet
 
-- Step kinds beyond `place`: connect with belts, feed from a source, wall a
-  perimeter.
+- Step kinds beyond `place` and `fortify`: connect with belts, feed from a
+  source, wall a whole perimeter.
 - Offline layouts for piped recipes.
-- Ammunition supply, per-machine diagnosis, extending an existing line.
+- Automatic ammunition resupply, per-machine diagnosis, extending an existing
+  line.
 - Model-backed scores. No model key was available, so the recorded benchmark
   score is for the offline interpreter only.

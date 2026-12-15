@@ -68,6 +68,7 @@
     "gather_resource": ["surface", "resource", "position", "amount"],
     "hand_craft": ["recipe", "count"],
     "launch_rocket": ["silo_position"],
+    "load_ammo": ["entity", "position", "item", "count"],
     "mine_entity": ["surface", "entity", "position", "amount"],
     "move_to": ["position"],
     "register_fluid": ["endpoint_id", "fluid", "rate_per_minute", "entity_unit_number", "fluidbox_index"],

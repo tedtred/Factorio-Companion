@@ -20,6 +20,7 @@ class SiteOperation(StrEnum):
     REMOVE = "remove"
     UPGRADE = "upgrade"
     REPAIR = "repair"
+    LOAD_AMMO = "load_ammo"
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +35,9 @@ class FactoryEntity:
     companion_role: str = ""
     minable: bool = True
     item_count: int = 0
+    ammo_count: int = 0
+    ammo_name: str = ""
+    ammo_categories: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.unit_number <= 0:
@@ -62,6 +66,11 @@ class FactoryEntity:
             companion_role=str(data.get("companion_role") or ""),
             minable=bool(data.get("minable", True)),
             item_count=_integer(data.get("item_count")),
+            ammo_count=_integer(data.get("ammo_count")),
+            ammo_name=str(data.get("ammo_name") or ""),
+            ammo_categories=tuple(
+                str(value) for value in _sequence(data.get("ammo_categories"))
+            ),
         )
 
 
@@ -75,6 +84,15 @@ class UpgradeStep:
 class RepairTool:
     name: str
     durability: float
+
+
+@dataclass(frozen=True, slots=True)
+class AmmoItem:
+    """An ammunition item, its category, and how many the depots hold."""
+
+    name: str
+    category: str
+    stock: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +122,7 @@ class FactoryScan:
     entities: tuple[FactoryEntity, ...] = ()
     upgrade_chains: FrozenMap[str, tuple[UpgradeStep, ...]] = FrozenMap()
     repair_tools: tuple[RepairTool, ...] = ()
+    ammo_items: tuple[AmmoItem, ...] = ()
 
     @classmethod
     def from_wire(
@@ -145,6 +164,15 @@ class FactoryScan:
                 )
                 for tool in _sequence(data.get("repair_tools"))
                 if str(_mapping(tool).get("name", ""))
+            ),
+            ammo_items=tuple(
+                AmmoItem(
+                    str(_mapping(item).get("name", "")),
+                    str(_mapping(item).get("category", "")),
+                    _integer(_mapping(item).get("stock")),
+                )
+                for item in _sequence(data.get("ammo_items"))
+                if str(_mapping(item).get("name", ""))
             ),
         )
 

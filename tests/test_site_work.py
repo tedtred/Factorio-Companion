@@ -12,6 +12,7 @@ from factorio_companion.contracts import decode_action, encode_action
 from factorio_companion.domain.actions import Point
 from factorio_companion.domain.enums import RiskLevel
 from factorio_companion.domain.factory_model import (
+    AmmoItem,
     FactoryEntity,
     FactoryModel,
     FactoryScan,
@@ -57,8 +58,13 @@ def entity(
     return FactoryEntity(unit_number, name, kind, Point(x, y), **extra)
 
 
-def scan(*entities: FactoryEntity, tools: bool = True) -> FactoryScan:
+def scan(
+    *entities: FactoryEntity,
+    tools: bool = True,
+    ammo: tuple[AmmoItem, ...] = (),
+) -> FactoryScan:
     return FactoryScan(
+        ammo_items=ammo,
         surface="nauvis",
         force="player",
         center=Point(0, 0),
@@ -72,6 +78,24 @@ def scan(*entities: FactoryEntity, tools: bool = True) -> FactoryScan:
             ]
         ),
         repair_tools=(RepairTool("repair-pack", 300.0),) if tools else (),
+    )
+
+
+MAGAZINES = (
+    AmmoItem("firearm-magazine", "bullet", 200),
+    AmmoItem("piercing-rounds-magazine", "bullet", 20),
+    AmmoItem("rocket", "rocket", 500),
+)
+
+
+def turret(unit_number: int, x: float, **extra: Any) -> FactoryEntity:
+    return entity(
+        unit_number,
+        "gun-turret",
+        "ammo-turret",
+        x,
+        ammo_categories=("bullet",),
+        **extra,
     )
 
 
@@ -103,6 +127,18 @@ class SiteOrderParsingTests(unittest.TestCase):
             SiteOrder("repair", "walls"),
         )
         self.assertEqual(parse_site_order("repair everything").operation, "repair")
+
+    def test_recognizes_ammunition_orders(self):
+        self.assertEqual(
+            parse_site_order("Put ammunition in my gun turrets"),
+            SiteOrder("load_ammo", "gun turrets"),
+        )
+        self.assertEqual(
+            parse_site_order("restock the turrets with magazines within 40 tiles"),
+            SiteOrder("load_ammo", "turrets", 40.0),
+        )
+        self.assertIsNone(parse_site_order("build an ammo factory"))
+        self.assertIsNone(parse_site_order("Wall and turret the west side"))
 
     def test_leaves_questions_and_other_planners_alone(self):
         for text in (
@@ -316,6 +352,72 @@ class SiteWorkPlannerTests(unittest.TestCase):
         identifiers = [action.id for action in first.plan.actions]
         self.assertEqual(len(identifiers), len(set(identifiers)))
 
+    def test_empty_turrets_get_the_ammunition_the_depot_holds_most_of(self):
+        outcome = self.planner.compile(
+            request(SiteOperation.LOAD_AMMO, target="gun turrets"),
+            scan(
+                turret(1, 60.5),
+                turret(2, 64.5, ammo_count=10, ammo_name="firearm-magazine"),
+                turret(3, 68.5, ammo_count=4, ammo_name="firearm-magazine"),
+                entity(4, "stone-wall", "wall", 70.5),
+                ammo=MAGAZINES,
+            ),
+            (DEPOT,),
+        )
+        plan = outcome.plan
+        loads = [a for a in plan.actions if a.type == "load_ammo"]
+        self.assertEqual(
+            [(a.payload["unit_number"], a.payload["item"], a.payload["count"])
+             for a in loads],
+            [(1, "firearm-magazine", 10), (3, "firearm-magazine", 6)],
+        )
+        self.assertEqual(plan.required_items, {"firearm-magazine": 16})
+        self.assertEqual(plan.actions[-1].type, "stow_materials")
+        self.assertEqual(plan.risk.level, RiskLevel.LOW)
+        self.assertIn("Load 2 gun-turret", plan.summary)
+        self.assertEqual(outcome.skipped, ("1 x gun-turret (already loaded)",))
+
+    def test_short_ammunition_is_shared_between_the_turrets(self):
+        outcome = self.planner.compile(
+            request(SiteOperation.LOAD_AMMO),
+            scan(
+                *(turret(index, index * 4 + 0.5) for index in range(1, 5)),
+                ammo=(AmmoItem("firearm-magazine", "bullet", 9),),
+            ),
+            (DEPOT,),
+        )
+        loads = [a for a in outcome.plan.actions if a.type == "load_ammo"]
+        self.assertEqual([a.payload["count"] for a in loads], [2, 2, 2, 2])
+
+    def test_ammunition_refusals_say_what_is_missing(self):
+        with self.assertRaisesRegex(SiteWorkRefusal, "holds no ammunition"):
+            self.planner.compile(
+                request(SiteOperation.LOAD_AMMO),
+                scan(
+                    turret(1, 1.5),
+                    ammo=(
+                        AmmoItem("firearm-magazine", "bullet", 0),
+                        AmmoItem("rocket", "rocket", 50),
+                    ),
+                ),
+                (DEPOT,),
+            )
+        with self.assertRaisesRegex(SiteWorkRefusal, "no turret that takes ammunition"):
+            self.planner.compile(
+                request(SiteOperation.LOAD_AMMO),
+                scan(entity(1, "stone-wall", "wall", 1.5), ammo=MAGAZINES),
+                (DEPOT,),
+            )
+        with self.assertRaisesRegex(SiteWorkRefusal, "needs any"):
+            self.planner.compile(
+                request(SiteOperation.LOAD_AMMO),
+                scan(
+                    turret(1, 1.5, ammo_count=10, ammo_name="firearm-magazine"),
+                    ammo=MAGAZINES,
+                ),
+                (DEPOT,),
+            )
+
     def test_nearest_depot_is_used(self):
         far = SupplyDepot(12, "wooden-chest", Point(200.5, 0.5))
         outcome = self.planner.compile(
@@ -335,6 +437,11 @@ class SiteActionCodecTests(unittest.TestCase):
             planner.compile(request(SiteOperation.REMOVE), scan(belt), (DEPOT,)),
             planner.compile(request(SiteOperation.UPGRADE), scan(belt), (DEPOT,)),
             planner.compile(request(SiteOperation.REPAIR), scan(damaged), (DEPOT,)),
+            planner.compile(
+                request(SiteOperation.LOAD_AMMO),
+                scan(turret(3, 3.5), ammo=MAGAZINES),
+                (DEPOT,),
+            ),
         )
         seen = set()
         for outcome in plans:
@@ -349,6 +456,7 @@ class SiteActionCodecTests(unittest.TestCase):
                 "deconstruct_entity",
                 "upgrade_entity",
                 "repair_entity",
+                "load_ammo",
                 "stow_materials",
             },
         )
@@ -413,7 +521,7 @@ class SiteWorkStagerTests(unittest.TestCase):
             stager.stage(self.order, operation="repair"),
         )
         self.assertIn(
-            "remove, upgrade, or repair",
+            "remove, upgrade, repair, or load ammunition",
             stager.stage(self.order, operation="paint"),
         )
         self.assertEqual(bridge.staged, [])
