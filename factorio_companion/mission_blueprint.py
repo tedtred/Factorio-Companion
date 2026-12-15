@@ -151,6 +151,8 @@ class MissionBlueprintCompiler:
         completion_metrics = {}
         if decision.completion_target and decision.completion_amount > 0:
             completion_metrics[decision.completion_target] = decision.completion_amount
+            for item, amount in decision.extra_targets:
+                completion_metrics[item] = completion_metrics.get(item, 0.0) + amount
         spec = MissionSpec(
             id=mission_id,
             objective=objective,
@@ -1052,7 +1054,7 @@ class MissionBlueprintCompiler:
                 "a production mission needs a measurable target item"
             )
         rate = max(1.0, decision.completion_amount or 60.0)
-        return (
+        stages = [
             _construction_stage(
                 mission_id,
                 10,
@@ -1061,8 +1063,32 @@ class MissionBlueprintCompiler:
                 self._production_domain(target, catalog, snapshot),
                 target_item=target,
                 target_rate=rate,
-            ),
-        )
+            )
+        ]
+        # More lines asked for in the same message. Each is a stage of its
+        # own, planned once the line before it stands, so they never compete
+        # for the same ground.
+        for number, (item, amount) in enumerate(decision.extra_targets, start=2):
+            extra = _normalize_target_item(item)
+            if not extra:
+                raise MissionEngineError(
+                    "a production mission needs a measurable target item"
+                )
+            extra_rate = max(1.0, float(amount) or 60.0)
+            stages.append(
+                _construction_stage(
+                    mission_id,
+                    number * 10,
+                    f"production-{extra}",
+                    f"Produce {extra} at {extra_rate:g} per minute.",
+                    self._production_domain(extra, catalog, snapshot),
+                    target_item=extra,
+                    target_rate=extra_rate,
+                )
+            )
+        if len(stages) == 1:
+            return (stages[0],)
+        return self._chain_stages(stages)
 
     @staticmethod
     def _stock_stages(

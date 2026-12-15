@@ -343,8 +343,9 @@ class FactorioBridge:
     ) -> FactoryScan:
         """List existing entities in a square.
 
-        ``mode`` is all, damaged, upgradeable, or turrets (ammunition turrets
-        with what they hold, plus the ammunition the depots stock).
+        ``mode`` is all, damaged, upgradeable, turrets (ammunition turrets
+        with what they hold, plus the ammunition the depots stock), or
+        vehicles (burner vehicles with their fuel, plus the depots' fuel).
         """
 
         entities: list[dict[str, Any]] = []

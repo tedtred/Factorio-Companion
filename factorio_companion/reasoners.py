@@ -160,8 +160,10 @@ OPENAI_DECISION_TOOLS = [
         "name": "site_work",
         "description": (
             "Change entities that already exist near the player: remove them, "
-            "upgrade them in place to a better tier, repair damage, or load "
-            "ammunition from the depot into turrets (load_ammo). The "
+            "upgrade them in place to a better tier, repair damage, load "
+            "ammunition from the depot into turrets (load_ammo), or put fuel "
+            "from the depot into vehicles such as cars, tanks, modded vehicles "
+            "and locomotives (refuel). The "
             "deterministic planner picks the exact entities and the player "
             "approves the marked preview. Removal always needs its own approval."
         ),
@@ -172,13 +174,13 @@ OPENAI_DECISION_TOOLS = [
                 "reply": {"type": "string"},
                 "operation": {
                     "type": "string",
-                    "enum": ["remove", "upgrade", "repair", "load_ammo"],
+                    "enum": ["remove", "upgrade", "repair", "load_ammo", "refuel"],
                 },
                 "target": {
                     "type": "string",
                     "description": (
                         "Entity name, prototype type, or plain word such as "
-                        "belts; empty for everything in range."
+                        "belts or haulers; empty for everything in range."
                     ),
                 },
                 "radius": {
@@ -225,7 +227,46 @@ OPENAI_DECISION_TOOLS = [
     COMPOSE_OPERATIONS_TOOL,
     KEEP_STOCKED_TOOL,
     REFUSE_TOOL,
+    {
+        "type": "function",
+        "name": "several_requests",
+        "description": (
+            "Split one message that holds several separate jobs when no single "
+            "decision tool call carries all of them: two site_work jobs, two "
+            "production lines, or a site_work job next to a build. Each entry "
+            "of requests is then handled in order exactly as if the player had "
+            "sent it alone, so write each one as a complete stand-alone request "
+            "in the player's words with every detail that job needs. Leave out "
+            "the parts you settle yourself: answers to questions, and parts you "
+            "refuse or need a clarifying question for, go in reply. Never use "
+            "this for a single job, or for steps one compose_operations chain "
+            "or one keep_stocked list covers."
+        ),
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "reply": {
+                    "type": "string",
+                    "description": (
+                        "What you say about the parts that are not in "
+                        "requests; empty when every part is a request."
+                    ),
+                },
+                "requests": {
+                    "type": "array",
+                    "description": "Two to four stand-alone requests.",
+                    "items": {"type": "string"},
+                },
+            },
+            "required": ["reply", "requests"],
+        },
+        "strict": True,
+    },
 ]
+
+# Parts of one message handled as requests of their own.
+MAX_REQUEST_PARTS = 4
 
 
 def _observation_tool(name: str, description: str) -> dict[str, Any]:
@@ -297,6 +338,11 @@ class ReasonerDecision:
     stock_targets: tuple[dict[str, Any], ...] = ()
     stock_mall: bool = False
     stock_robots: bool = False
+    # Stand-alone requests one message was split into (several_requests).
+    parts: tuple[str, ...] = ()
+    # More lines for one production mission, as (item, rate per minute),
+    # built one after another behind completion_target.
+    extra_targets: tuple[tuple[str, float], ...] = ()
 
     @classmethod
     def from_dict(cls, data: dict) -> ReasonerDecision:
@@ -340,6 +386,11 @@ class ReasonerDecision:
             ),
             stock_mall=bool(data.get("stock_mall", False)),
             stock_robots=bool(data.get("stock_robots", False)),
+            parts=tuple(
+                str(value).strip()
+                for value in data.get("parts") or ()
+                if str(value).strip()
+            ),
         )
 
 
@@ -530,13 +581,23 @@ class OpenAIReasoner:
                     "To keep a stock of an item ready in the depot, or to set up a mall, "
                     "call keep_stocked. It reads the depot stock itself, so do not refuse "
                     "or build a line by hand because of what the depot holds. "
+                    "When one message asks for several separate jobs that no single "
+                    "tool call covers, such as two site_work jobs, two production "
+                    "lines, or site work next to a build, call several_requests "
+                    "with each job as its own stand-alone request. Never do the "
+                    "first job and drop the rest, and never claim in a reply a job "
+                    "you passed to no tool. "
+                    "You never fight: refuse any order to attack, hunt or clear "
+                    "enemies, whether it is for you or for the player's vehicles "
+                    "and units, and name autonomous combat as the missing ability. "
                     "If the request is ambiguous, call ask_clarifying_question. "
                     "If no tool can carry it out, call refuse and name the missing ability, research "
                     "or material. Never promise work you have no tool for. "
                     "For outcomes requiring multiple technology or construction stages, "
                     "call create_mission instead of create_goal. "
                     "To remove, upgrade, or repair things that are already built, "
-                    "or to put ammunition in turrets, call site_work. "
+                    "to put ammunition in turrets, or to refuel vehicles, call "
+                    "site_work. It finds the entities and the depot stock itself. "
                     "The deterministic planner owns recipes, coordinates, routing, validation, risk, and mutations. "
                     "Never emit Lua, coordinates, console commands, or direct world mutations. "
                     "Plans require player approval and must preserve existing structures by default."
@@ -595,6 +656,23 @@ class OpenAIReasoner:
         }
 
         def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            # One read tool that fails must not end the turn: the model would
+            # be replaced by the offline fallback, which knows far less. It
+            # gets the error and can use another tool or say what it lacks.
+            try:
+                return run_tool(name, arguments)
+            except Exception as exc:
+                LOGGER.warning("Tool %s failed: %s", name, exc)
+                return {
+                    "ok": False,
+                    "error": f"{name} failed: {exc}"[:400],
+                    "note": (
+                        "This tool is unavailable for this request. Use the "
+                        "other tools, and do not guess what it would have said."
+                    ),
+                }
+
+        def run_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             normalized = dict(arguments)
             normalized.setdefault("player_index", player_index)
             normalized.setdefault("force", force)
@@ -874,6 +952,15 @@ def _decision_from_tool_call(name: str, arguments: str) -> dict:
             "skill": "",
             "title": "",
             "missing_capability": args.get("missing_capability", ""),
+            "confidence": 1,
+        }
+    if name == "several_requests":
+        return {
+            "intent": "several_requests",
+            "reply": args.get("reply", ""),
+            "skill": "",
+            "title": "",
+            "parts": args.get("requests", []),
             "confidence": 1,
         }
     if name == "keep_stocked":

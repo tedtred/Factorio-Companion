@@ -21,6 +21,7 @@ class SiteOperation(StrEnum):
     UPGRADE = "upgrade"
     REPAIR = "repair"
     LOAD_AMMO = "load_ammo"
+    LOAD_FUEL = "refuel"
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +39,10 @@ class FactoryEntity:
     ammo_count: int = 0
     ammo_name: str = ""
     ammo_categories: tuple[str, ...] = ()
+    # What a vehicle's burner holds and which fuel categories it burns.
+    fuel_count: int = 0
+    fuel_name: str = ""
+    fuel_categories: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.unit_number <= 0:
@@ -70,6 +75,11 @@ class FactoryEntity:
             ammo_name=str(data.get("ammo_name") or ""),
             ammo_categories=tuple(
                 str(value) for value in _sequence(data.get("ammo_categories"))
+            ),
+            fuel_count=_integer(data.get("fuel_count")),
+            fuel_name=str(data.get("fuel_name") or ""),
+            fuel_categories=tuple(
+                str(value) for value in _sequence(data.get("fuel_categories"))
             ),
         )
 
@@ -126,6 +136,8 @@ class FactoryScan:
     replacements: FrozenMap[str, tuple[UpgradeStep, ...]] = FrozenMap()
     repair_tools: tuple[RepairTool, ...] = ()
     ammo_items: tuple[AmmoItem, ...] = ()
+    # Fuel items with their fuel category and depot stock (vehicles mode).
+    fuel_items: tuple[AmmoItem, ...] = ()
 
     @classmethod
     def from_wire(
@@ -146,6 +158,17 @@ class FactoryScan:
                     ),
                 )
                 for name, steps in sorted(_mapping(data.get(key)).items())
+            )
+
+        def loadable(key: str) -> tuple[AmmoItem, ...]:
+            return tuple(
+                AmmoItem(
+                    str(_mapping(item).get("name", "")),
+                    str(_mapping(item).get("category", "")),
+                    _integer(_mapping(item).get("stock")),
+                )
+                for item in _sequence(data.get(key))
+                if str(_mapping(item).get("name", ""))
             )
 
         return cls(
@@ -170,15 +193,8 @@ class FactoryScan:
                 for tool in _sequence(data.get("repair_tools"))
                 if str(_mapping(tool).get("name", ""))
             ),
-            ammo_items=tuple(
-                AmmoItem(
-                    str(_mapping(item).get("name", "")),
-                    str(_mapping(item).get("category", "")),
-                    _integer(_mapping(item).get("stock")),
-                )
-                for item in _sequence(data.get("ammo_items"))
-                if str(_mapping(item).get("name", ""))
-            ),
+            ammo_items=loadable("ammo_items"),
+            fuel_items=loadable("fuel_items"),
         )
 
 
@@ -283,6 +299,17 @@ class FactoryModel:
     @classmethod
     def from_wire(cls, data: Mapping[str, object]) -> FactoryModel:
         belts = _mapping(data.get("belts"))
+        def loadable(key: str) -> tuple[AmmoItem, ...]:
+            return tuple(
+                AmmoItem(
+                    str(_mapping(item).get("name", "")),
+                    str(_mapping(item).get("category", "")),
+                    _integer(_mapping(item).get("stock")),
+                )
+                for item in _sequence(data.get(key))
+                if str(_mapping(item).get("name", ""))
+            )
+
         return cls(
             surface=str(data.get("surface", "nauvis")),
             force=str(data.get("force", "player")),

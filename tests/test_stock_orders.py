@@ -123,7 +123,8 @@ class StockOrderTests(unittest.TestCase):
         self.assertFalse(decision.allow_research)
 
     def test_the_rate_follows_the_stock_level_within_bounds(self):
-        self.assertEqual(stock_rate(5), 10.0)
+        self.assertEqual(stock_rate(5), 2.5)
+        self.assertEqual(stock_rate(40), 10.0)
         self.assertEqual(stock_rate(200), 20.0)
         self.assertEqual(stock_rate(5000), 30.0)
 

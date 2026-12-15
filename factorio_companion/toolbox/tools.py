@@ -84,12 +84,24 @@ def catalog_tool_handlers(
     def search(arguments: dict[str, Any], context: ToolContext) -> dict[str, Any]:
         index = index_for(arguments, context)
         query = str(arguments.get("query", ""))
-        return {
+        matches = index.search(query)
+        result: dict[str, Any] = {
             "ok": True,
             "query": query,
-            "matches": [match.to_dict() for match in index.search(query)],
+            "matches": [match.to_dict() for match in matches],
             "technologies": list(index.search_technologies(query)),
         }
+        if not matches or matches[0].score < 60:
+            # Internal names are often shorter than the name on screen.
+            result["similar_names"] = [
+                match.to_dict() for match in index.suggest(query)
+            ]
+            result["note"] = (
+                "No close match. Mods use short internal names, so check "
+                "similar_names with describe_prototype, or search again with "
+                "one distinctive word, before telling the player it does not exist."
+            )
+        return result
 
     def makes(arguments: dict[str, Any], context: ToolContext) -> dict[str, Any]:
         index = index_for(arguments, context)

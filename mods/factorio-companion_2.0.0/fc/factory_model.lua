@@ -202,6 +202,32 @@ local function health_of(entity)
   return health, maximum
 end
 
+-- The burner of a vehicle, or nil for anything that does not drive on fuel.
+local VEHICLE_TYPES = {
+  ["car"] = true,
+  ["spider-vehicle"] = true,
+  ["locomotive"] = true
+}
+
+local function vehicle_burner(entity)
+  if not VEHICLE_TYPES[entity.type] then
+    return nil
+  end
+  local ok, burner = pcall(function()
+    return entity.burner
+  end)
+  if not ok or burner == nil then
+    return nil
+  end
+  local ok_inventory, inventory = pcall(function()
+    return burner.inventory
+  end)
+  if not ok_inventory or inventory == nil or not inventory.valid then
+    return nil
+  end
+  return burner, inventory
+end
+
 local function entity_record(entity, companion_index)
   local record = {
     unit_number = entity.unit_number,
@@ -243,7 +269,58 @@ local function entity_record(entity, companion_index)
       end
     end
   end
+  local burner, fuel = vehicle_burner(entity)
+  if burner ~= nil then
+    local categories = {}
+    local ok_categories, accepted = pcall(function()
+      return burner.fuel_categories
+    end)
+    if ok_categories and type(accepted) == "table" then
+      for name, allowed in pairs(accepted) do
+        if allowed then
+          table.insert(categories, tostring(name))
+        end
+      end
+    end
+    table.sort(categories)
+    record.fuel_categories = categories
+    record.fuel_count = fuel.get_item_count()
+    for index = 1, #fuel do
+      local stack = fuel[index]
+      if stack.valid_for_read then
+        record.fuel_name = stack.name
+        break
+      end
+    end
+  end
   return record
+end
+
+-- Every fuel item in this game with its fuel category and how many the
+-- force's registered depots on this surface hold.
+local function fuel_items_in_depots(force, surface)
+  local stock = total_supply_items(force.name, surface.name)
+  local items = {}
+  for name, prototype in pairs(prototypes.item) do
+    local ok, category = pcall(function()
+      return prototype.fuel_category
+    end)
+    local ok_value, value = pcall(function()
+      return prototype.fuel_value
+    end)
+    if ok and type(category) == "string" and category ~= "" and
+      ok_value and (tonumber(value) or 0) > 0 then
+      table.insert(items, {
+        name = name,
+        category = category,
+        stock = tonumber(stock[name]) or 0
+      })
+    end
+  end
+  table.sort(items, function(left, right)
+    return left.name < right.name
+  end)
+  return items
 end
 
 -- Every ammunition item in this game with its category and how many the
@@ -275,7 +352,7 @@ mission_api.bridge_factory_entities = function(payload)
     mode = "all"
   end
   if mode ~= "all" and mode ~= "damaged" and mode ~= "upgradeable" and
-    mode ~= "turrets" then
+    mode ~= "turrets" and mode ~= "vehicles" then
     return {ok = false, error = "unsupported factory entity mode: " .. mode}
   end
   local filter = {area = area, force = force}
@@ -312,6 +389,8 @@ mission_api.bridge_factory_entities = function(payload)
         keep = keep or #replacements[entity.name] > 0
       elseif mode == "turrets" then
         keep = entity.type == "ammo-turret"
+      elseif mode == "vehicles" then
+        keep = vehicle_burner(entity) ~= nil
       end
       if keep then
         table.insert(selected, entity)
@@ -379,6 +458,8 @@ mission_api.bridge_factory_entities = function(payload)
     repair_tools = repair_tools,
     ammo_items = mode == "turrets" and
       ammo_items_in_depots(force, surface) or {},
+    fuel_items = mode == "vehicles" and
+      fuel_items_in_depots(force, surface) or {},
     surface = surface.name,
     force = force.name,
     center = position_to_table(center),

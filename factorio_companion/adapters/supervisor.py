@@ -22,7 +22,11 @@ from factorio_companion.ports.supervisor import (
     PlayerOrder,
     SupervisionResult,
 )
-from factorio_companion.reasoners import Reasoner, ReasonerDecision
+from factorio_companion.reasoners import (
+    MAX_REQUEST_PARTS,
+    Reasoner,
+    ReasonerDecision,
+)
 from factorio_companion.toolbox.operations import OperationError
 
 
@@ -69,6 +73,17 @@ class ReasonerSupervisorAdapter:
         order: PlayerOrder,
         observation: WorldObservation,
     ) -> SupervisionResult:
+        event, snapshot = self._event(order, observation)
+        decision = _as_mission_decision(self._reasoner.decide(event, snapshot, []))
+        if decision.intent == "several_requests":
+            return self._interpret_parts(order, observation, decision)
+        return self._carry_out(order, event, snapshot, decision)
+
+    @staticmethod
+    def _event(
+        order: PlayerOrder,
+        observation: WorldObservation,
+    ) -> tuple[BridgeEvent, WorldSnapshot]:
         event = BridgeEvent(
             id=order.order_id,
             type="user_order",
@@ -95,7 +110,100 @@ class ReasonerSupervisorAdapter:
             forces={order.force: {}},
             surfaces=[order.surface],
         )
-        decision = _as_mission_decision(self._reasoner.decide(event, snapshot, []))
+        return event, snapshot
+
+    def _interpret_parts(
+        self,
+        order: PlayerOrder,
+        observation: WorldObservation,
+        split: ReasonerDecision,
+    ) -> SupervisionResult:
+        """Handle each part of a split message as a request of its own.
+
+        Every part goes back through the reasoner and the same staging as a
+        message sent alone, under an id of its own. Production lines from
+        several parts become one mission that builds them one after another,
+        because two missions planned at once would pick the same ground.
+        """
+
+        texts = [text for text in split.parts if text.strip()]
+        if len(texts) < 2:
+            # Nothing to split: answer with what the reasoner said.
+            return SupervisionResult(
+                split.reply.strip() or "I need a little more detail for that goal.",
+                outcome="question" if not split.reply.strip() else "reply",
+            )
+        dropped = texts[MAX_REQUEST_PARTS:]
+        decided: list[tuple[PlayerOrder, BridgeEvent, WorldSnapshot, ReasonerDecision]] = []
+        for number, text in enumerate(texts[:MAX_REQUEST_PARTS], start=1):
+            part = replace(
+                order,
+                text=text,
+                order_id=_part_order_id(order.order_id, number),
+            )
+            event, snapshot = self._event(part, observation)
+            decision = _as_mission_decision(self._reasoner.decide(event, snapshot, []))
+            decided.append((part, event, snapshot, decision))
+        decided = _merge_production_lines(decided)
+        results: list[SupervisionResult] = []
+        mission_taken = False
+        for part, event, snapshot, decision in decided:
+            if decision.intent == "several_requests":
+                results.append(
+                    SupervisionResult(
+                        f"I could not break '{part.text}' down any further. "
+                        "Ask for it on its own.",
+                        outcome="question",
+                    )
+                )
+                continue
+            result = self._carry_out(part, event, snapshot, decision)
+            if result.mission is not None:
+                if mission_taken:
+                    result = SupervisionResult(
+                        f"I can start one mission per message here, so "
+                        f"'{part.text}' is not started. Ask for it again once "
+                        "the first is under way.",
+                        outcome="refusal",
+                        missing_capability="several missions in one message",
+                    )
+                mission_taken = mission_taken or result.mission is not None
+            results.append(result)
+        sentences = [split.reply.strip()] if split.reply.strip() else []
+        sentences.extend(result.reply.strip() for result in results)
+        if dropped:
+            sentences.append(
+                f"That message held more than {MAX_REQUEST_PARTS} jobs. I left "
+                "out: " + "; ".join(dropped) + ". Ask for those again."
+            )
+        outcomes = {result.outcome for result in results}
+        outcome = next(
+            (
+                value
+                for value in ("proposal", "question", "reply", "refusal")
+                if value in outcomes
+            ),
+            "reply",
+        )
+        missing = "; ".join(
+            result.missing_capability
+            for result in results
+            if result.missing_capability
+        )
+        return SupervisionResult(
+            " ".join(sentences),
+            next((r.mission for r in results if r.mission is not None), None),
+            outcome=outcome,
+            missing_capability=missing if outcome == "refusal" else "",
+        )
+
+    def _carry_out(
+        self,
+        order: PlayerOrder,
+        event: BridgeEvent,
+        snapshot: WorldSnapshot,
+        decision: ReasonerDecision,
+    ) -> SupervisionResult:
         reply = decision.reply.strip() or "I need a little more detail for that goal."
         if decision.intent == "site_work":
             if self._site_work_stager is None:
@@ -213,6 +321,109 @@ class ReasonerSupervisorAdapter:
             ),
         )
         return SupervisionResult(reply, mission, outcome="proposal")
+
+
+# Ids for the parts of a split message, far above any id the mod hands out.
+_PART_ID_BASE = 1_000_000_000
+_PRODUCTION_KINDS = frozenset({"", "production_campaign", "factory_campaign"})
+
+
+def _part_order_id(order_id: int, number: int) -> int:
+    return _PART_ID_BASE + order_id * (MAX_REQUEST_PARTS + 1) + number
+
+
+def _is_production_line(decision: ReasonerDecision) -> bool:
+    return (
+        decision.intent in {"create_goal", "create_mission"}
+        and decision.mission_kind in _PRODUCTION_KINDS
+        and bool(decision.completion_target)
+        and decision.completion_amount > 0
+        and not decision.operations
+        and not decision.stock_targets
+    )
+
+
+_Part = tuple[PlayerOrder, BridgeEvent, WorldSnapshot, ReasonerDecision]
+
+
+def _merge_production_lines(parts: list[_Part]) -> list[_Part]:
+    """Fold every production line after the first into the first one's mission."""
+
+    parts = _merge_stock_orders(parts)
+    lines = [index for index, part in enumerate(parts) if _is_production_line(part[3])]
+    if len(lines) < 2:
+        return parts
+    first = lines[0]
+    order, event, snapshot, decision = parts[first]
+    others = [parts[index][3] for index in lines[1:]]
+    targets = [(decision.completion_target, decision.completion_amount)]
+    targets.extend(
+        (other.completion_target, other.completion_amount) for other in others
+    )
+    listing = [f"{rate:g} {item.replace('-', ' ')} per minute" for item, rate in targets]
+    merged = replace(
+        decision,
+        intent="create_mission",
+        mission_kind="production_campaign",
+        title=(" and ".join(listing))[:64],
+        mission_objective="Produce " + ", ".join(listing) + ".",
+        reply=(
+            "I'll plan one mission with a line for "
+            + ", ".join(listing[:-1])
+            + " and "
+            + listing[-1]
+            + ", built one after another. You will get the plan to approve "
+            "before anything is built."
+        ),
+        extra_targets=tuple(targets[1:]),
+        allow_research=decision.allow_research
+        and all(other.allow_research for other in others),
+    )
+    kept = [
+        part for index, part in enumerate(parts) if index not in set(lines[1:])
+    ]
+    position = kept.index(parts[first])
+    kept[position] = (order, event, snapshot, merged)
+    return kept
+
+
+def _merge_stock_orders(parts: list[_Part]) -> list[_Part]:
+    """Fold plain stock orders from several parts into one stock mission."""
+
+    stock = [
+        index
+        for index, part in enumerate(parts)
+        if part[3].intent == "create_mission"
+        and part[3].mission_kind == "stock_campaign"
+        and part[3].stock_targets
+        and not part[3].operations
+        and not part[3].stock_mall
+    ]
+    if len(stock) < 2:
+        return parts
+    first = stock[0]
+    order, event, snapshot, decision = parts[first]
+    others = [parts[index][3] for index in stock[1:]]
+    seen = {str(target.get("item", "")) for target in decision.stock_targets}
+    targets = list(decision.stock_targets)
+    for other in others:
+        for target in other.stock_targets:
+            if str(target.get("item", "")) not in seen:
+                seen.add(str(target.get("item", "")))
+                targets.append(target)
+    merged = replace(
+        decision,
+        stock_targets=tuple(targets),
+        reply=" ".join(
+            value.reply.strip() for value in (decision, *others) if value.reply.strip()
+        ),
+    )
+    dropped = set(stock[1:])
+    return [
+        (order, event, snapshot, merged) if index == first else part
+        for index, part in enumerate(parts)
+        if index not in dropped
+    ]
 
 
 def _as_mission_decision(decision: ReasonerDecision) -> ReasonerDecision:

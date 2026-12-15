@@ -41,7 +41,14 @@ holds the plan until `/fc approve <plan-id>`.
 - Repairs use the best repair tool in the prototype set and need enough of
   them in the depot.
 
-A supply depot on the surface is required for all three.
+- Refuelling (`refuel my haulers`, `put coal in the cars`) tops up every
+  burner vehicle within 256 tiles to 20 fuel items: cars, tanks, spider
+  vehicles, locomotives and modded vehicles of those types. A vehicle that
+  already holds fuel gets more of the same item; an empty one gets the fuel
+  of a category it burns that the depot holds most of. A short depot is
+  shared evenly. A vehicle that drove off after approval is left alone.
+
+A supply depot on the surface is required for all of these.
 
 ## Known Limits
 

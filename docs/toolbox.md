@@ -29,6 +29,13 @@ catalog and technology tree of the running game, so it covers whatever mods
 are loaded. Names are resolved from prototype ids plus a small nickname list
 ("red science", "red belt", "gear"), never from a fixed item table.
 
+Mods often give a prototype a shorter id than the name on screen: AAI's Zone
+Scanner is `zone-scan`. When the words of a phrase match no id, their stems
+are compared ("scanner" meets "scan"). A stem match always scores below the
+same match on whole words, so an exact name wins. When `search_catalog` still
+finds nothing close, it returns `similar_names`, ids that share any word with
+the query, for the model to check before it says something does not exist.
+
 The model gets five read-only tools from `toolbox/tools.py`:
 `search_catalog`, `what_makes`, `what_uses`, `what_unlocks` and
 `describe_prototype`. The system prompt tells it to use them instead of
@@ -49,8 +56,9 @@ phrasings it can parse exactly:
 - "Belt iron plates from my iron input chest into a new buffer chest beside
   the depot" becomes a `transfer` operation, when a chest is registered as an
   input for that item and the depot holds a chest to build.
-- Remove, upgrade, repair and turret ammunition orders are passed to the
-  site-work planner.
+- Remove, upgrade, repair, turret ammunition and vehicle refuel orders are
+  passed to the site-work planner.
+- A message with several requests is split, see "Several jobs in one message".
 - Rocket, rail and campaign requests are passed to the mission reasoner.
 - "Research oil processing" becomes a research mission when the words name
   one technology. See "Research past a world trigger" below.
@@ -67,6 +75,38 @@ and builds the whole chain from a crude oil patch in reach: pumpjacks, basic
 oil refineries and the chemical plants. Solid ingredients such as coal still
 come from a registered input. With no crude in reach the refusal says how many
 wells it needs.
+
+## Several jobs in one message
+
+A decision carries one job. "Upgrade the belts and clear out the furnaces" is
+two, and the second used to be dropped while the first was reported as done.
+
+A reasoner now answers such a message with `several_requests`: the message cut
+into stand-alone requests (at most four; any beyond that are named in the
+reply). `ReasonerSupervisorAdapter` sends each one back through the reasoner
+and stages it exactly like a message sent alone, under an id of its own, so
+every part gets its own plan and its own approval. The reply is every part's
+reply in order. The ending is a proposal when any part staged work, a question
+when a part needs one, and a refusal only when every part was refused.
+
+Two things are folded together, because two missions planned at the same
+moment would pick the same ground:
+
+- Production lines from several parts become one mission with one stage per
+  line, built one after another (`extra_targets` on the decision).
+- Plain stock orders from several parts become one stock mission.
+
+The model gets the `several_requests` decision tool and writes the parts
+itself; what it can settle alone (an answer, a refusal of one part) goes in
+the tool's `reply`. The offline interpreter cuts at sentence ends, commas,
+"then", "also" and "and", tries the finest cut first, and only takes a cut
+when every piece is a request it recognizes by itself. "Wall and turret the
+west side" stays whole because "wall" alone is no request. A piece that starts
+with a count borrows the first piece's verb ("place 2 radars and 4 lamps").
+
+A read tool that raises no longer ends the model's turn. The model gets the
+error as the tool's result and carries on; before, the offline interpreter
+silently took over and answered with its "tell me a product and a rate" line.
 
 ## Research past a world trigger
 
@@ -145,7 +185,9 @@ decides the rest from live data:
 - Each item to build becomes one mission stage: a production line whose output
   chest is registered as depot supply. The rate comes from the level (a tenth
   of it per minute, between 10 and 30), and the stage is verified only once
-  the stock reaches the level.
+  the stock reaches the level. A level under 20 gets a smaller line, half the
+  level per minute and never under 1, so "keep 2 haulers" is a line for one
+  hauler a minute and not a factory for ten.
 - A robot mall builds its lines first. Each line ends in a passive provider
   chest when the depot holds one for every line, and in an ordinary chest
   otherwise. The last stage places a roboport beside the output chests, so

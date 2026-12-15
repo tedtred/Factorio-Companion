@@ -1,4 +1,4 @@
-"""Compile remove, upgrade, repair, and ammunition requests for an existing factory.
+"""Compile remove, upgrade, repair, ammunition, and refuel requests for an existing factory.
 
 The planner never invents a target: every action is bound to an entity the mod
 reported (unit number, name, and position), and every upgrade target, repair
@@ -11,11 +11,13 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from factorio_companion.domain.actions import Point
 from factorio_companion.domain.enums import RiskLevel
 from factorio_companion.domain.factory_model import (
+    AmmoItem,
     FactoryEntity,
     FactoryScan,
     SiteOperation,
@@ -40,9 +42,13 @@ DEFAULT_RADIUS = {
     SiteOperation.UPGRADE: 32.0,
     SiteOperation.REPAIR: 64.0,
     SiteOperation.LOAD_AMMO: 256.0,
+    SiteOperation.LOAD_FUEL: 256.0,
 }
 # What a player drops into an empty turret by hand.
 AMMO_PER_TURRET = 10
+# Fuel items a vehicle is topped up to. The game keeps what does not fit.
+FUEL_PER_VEHICLE = 20
+VEHICLE_TYPES = ("car", "spider-vehicle", "locomotive")
 # A worker carries eighty stacks; return to the depot well before that.
 STOW_AFTER_STACKS = 40
 ASSUMED_STACK_SIZE = 50
@@ -71,6 +77,10 @@ TYPE_ALIASES: dict[str, tuple[str, ...]] = {
     "chest": ("container", "logistic-container"),
     "pole": ("electric-pole",),
     "turret": ("ammo-turret", "electric-turret", "fluid-turret"),
+    "vehicle": VEHICLE_TYPES,
+    "car": ("car",),
+    "train": ("locomotive",),
+    "locomotive": ("locomotive",),
     "tank": ("storage-tank",),
     "smelter": ("furnace",),
 }
@@ -85,10 +95,12 @@ class SiteWorkRefusal(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class AmmoLoad:
-    """The ammunition item and how many of it to add to one turret."""
+    """The ammunition or fuel item and how many of it to add to one entity."""
 
     item: str
     count: int
+    # Which inventory takes it: "" for ammunition slots, "fuel" for a burner.
+    slot: str = ""
 
 
 Selection = tuple[FactoryEntity, "UpgradeStep | AmmoLoad | None"]
@@ -277,6 +289,11 @@ class SiteWorkPlanner:
             skipped = [*skipped, *unloaded]
             if not selected:
                 raise SiteWorkRefusal(_no_ammo_message(scan, unloaded))
+        if request.operation == SiteOperation.LOAD_FUEL:
+            selected, unloaded = assign_fuel(selected, scan)
+            skipped = [*skipped, *unloaded]
+            if not selected:
+                raise SiteWorkRefusal(_no_fuel_message(scan, unloaded))
         tool = (
             select_repair_tool(scan)
             if request.operation == SiteOperation.REPAIR
@@ -299,10 +316,13 @@ class SiteWorkPlanner:
             SiteOperation.UPGRADE: "Upgrade",
             SiteOperation.REPAIR: "Repair",
             SiteOperation.LOAD_AMMO: "Load",
+            SiteOperation.LOAD_FUEL: "Refuel",
         }[request.operation]
         noun = "entity" if len(selected) == 1 else "entities"
         if request.operation == SiteOperation.LOAD_AMMO:
             noun = "turret" if len(selected) == 1 else "turrets"
+        if request.operation == SiteOperation.LOAD_FUEL:
+            noun = "vehicle" if len(selected) == 1 else "vehicles"
         title = (
             f"{verb} {len(selected)} {noun} near "
             f"{request.center.x:.0f}, {request.center.y:.0f}"
@@ -318,6 +338,14 @@ class SiteWorkPlanner:
             summary = (
                 f"Load {breakdown} within {request.effective_radius:.0f} tiles "
                 f"with {ammunition}."
+            )
+        if request.operation == SiteOperation.LOAD_FUEL:
+            fuel = ", ".join(
+                f"{count} {name}" for name, count in sorted(required.items())
+            )
+            summary = (
+                f"Refuel {breakdown} within {request.effective_radius:.0f} tiles "
+                f"with {fuel}."
             )
         if limited:
             summary += (
@@ -392,7 +420,14 @@ class SiteWorkPlanner:
                 or abs(entity.position.y - request.center.y) > radius
             ):
                 continue
-            if not matches_target(entity, request.target, upgraded_names):
+            if not matches_target(entity, request.target, upgraded_names) and not (
+                # "Refuel the tanks" means the vehicle, not a storage tank.
+                request.operation == SiteOperation.LOAD_FUEL
+                and all(
+                    token in entity.name
+                    for token in normalize_term(request.target).split("-")
+                )
+            ):
                 continue
             if entity.companion_role:
                 skipped[f"the companion's own {entity.companion_role}"] += 1
@@ -423,6 +458,13 @@ class SiteWorkPlanner:
                     continue
                 if entity.ammo_count >= AMMO_PER_TURRET:
                     skipped[f"{entity.name} (already loaded)"] += 1
+                else:
+                    selected.append((entity, None))
+            elif request.operation == SiteOperation.LOAD_FUEL:
+                if not entity.fuel_categories:
+                    continue
+                if entity.fuel_count >= FUEL_PER_VEHICLE:
+                    skipped[f"{entity.name} (already fuelled)"] += 1
                 else:
                     selected.append((entity, None))
             elif entity.missing_health > 0.5:
@@ -477,12 +519,16 @@ class SiteWorkPlanner:
             action_type = "deconstruct_entity"
             description = f"Remove {entity.name} at {where}."
             risk = RiskLevel.HIGH
-        elif request.operation == SiteOperation.LOAD_AMMO:
+        elif request.operation in {SiteOperation.LOAD_AMMO, SiteOperation.LOAD_FUEL}:
             if not isinstance(step, AmmoLoad):
-                raise ValueError("ammunition action requires an ammunition item")
+                raise ValueError("a load action requires an item to load")
+            # Fuel rides the same worker verb as ammunition; the slot says
+            # which inventory of the entity takes it.
             action_type = "load_ammo"
             payload["item"] = step.item
             payload["count"] = step.count
+            if step.slot:
+                payload["slot"] = step.slot
             description = (
                 f"Load {step.count} {step.item} into {entity.name} at {where}."
             )
@@ -593,6 +639,11 @@ class SiteWorkPlanner:
                 RiskLevel.LOW,
                 (f"Loads {count} turrets with ammunition from the depot.",),
             )
+        if operation == SiteOperation.LOAD_FUEL:
+            return RiskAssessment(
+                RiskLevel.LOW,
+                (f"Refuels {count} vehicles from the depot.",),
+            )
         return RiskAssessment(RiskLevel.LOW, (f"Repairs {count} damaged entities.",))
 
     @staticmethod
@@ -612,6 +663,11 @@ class SiteWorkPlanner:
                 "Every approved turret holds ammunition.",
                 "Ammunition that was not needed is returned to the depot.",
             )
+        if operation == SiteOperation.LOAD_FUEL:
+            return (
+                "Every approved vehicle holds fuel.",
+                "Fuel that was not needed is returned to the depot.",
+            )
         return ("Every approved entity is back at full health.",)
 
     @staticmethod
@@ -622,6 +678,12 @@ class SiteWorkPlanner:
             what = request.target or "turret"
             message = (
                 f"I found no {what} that takes ammunition and needs any within "
+                f"{radius} tiles."
+            )
+        elif request.operation == SiteOperation.LOAD_FUEL:
+            what = request.target or "vehicle"
+            message = (
+                f"I found no {what} that burns fuel and needs any within "
                 f"{radius} tiles."
             )
         elif request.operation == SiteOperation.REPAIR:
@@ -662,48 +724,102 @@ def assign_ammo(
     the depots hold less than a full load for everyone, it is shared evenly.
     """
 
-    stock = {item.name: item.stock for item in scan.ammo_items if item.stock > 0}
-    category = {item.name: item.category for item in scan.ammo_items}
+    return _assign_loads(
+        selected,
+        scan.ammo_items,
+        AMMO_PER_TURRET,
+        held=lambda entity: (
+            entity.ammo_count,
+            entity.ammo_name,
+            entity.ammo_categories,
+        ),
+        slot="",
+        noun="ammunition",
+    )
+
+
+def assign_fuel(
+    selected: list[Selection],
+    scan: FactoryScan,
+) -> tuple[list[Selection], list[str]]:
+    """Choose a fuel item and a count for every vehicle, by the same rules."""
+
+    return _assign_loads(
+        selected,
+        scan.fuel_items,
+        FUEL_PER_VEHICLE,
+        held=lambda entity: (
+            entity.fuel_count,
+            entity.fuel_name,
+            entity.fuel_categories,
+        ),
+        slot="fuel",
+        noun="fuel",
+    )
+
+
+def _assign_loads(
+    selected: list[Selection],
+    items: tuple[AmmoItem, ...],
+    full: int,
+    *,
+    held: Callable[[FactoryEntity], tuple[int, str, tuple[str, ...]]],
+    slot: str,
+    noun: str,
+) -> tuple[list[Selection], list[str]]:
+    stock = {item.name: item.stock for item in items if item.stock > 0}
+    category = {item.name: item.category for item in items}
     chosen: dict[str, list[FactoryEntity]] = {}
     skipped: Counter[str] = Counter()
     for entity, _ in selected:
-        if entity.ammo_name:
-            fitting = [entity.ammo_name] if entity.ammo_name in stock else []
+        count, name, categories = held(entity)
+        if name:
+            fitting = [name] if name in stock else []
         else:
-            fitting = [
-                name for name in stock if category[name] in entity.ammo_categories
-            ]
+            fitting = [value for value in stock if category[value] in categories]
         if not fitting:
-            if entity.ammo_count == 0:
-                skipped[f"{entity.name} (no ammunition for it in the depot)"] += 1
+            if count == 0:
+                skipped[f"{entity.name} (no {noun} for it in the depot)"] += 1
             continue
-        item = min(fitting, key=lambda name: (-stock[name], name))
+        item = min(fitting, key=lambda value: (-stock[value], value))
         chosen.setdefault(item, []).append(entity)
     loads: dict[int, AmmoLoad] = {}
-    for item, turrets in chosen.items():
-        wanted = sum(AMMO_PER_TURRET - turret.ammo_count for turret in turrets)
-        share = AMMO_PER_TURRET
+    for item, entities in chosen.items():
+        wanted = sum(full - held(entity)[0] for entity in entities)
+        share = full
         if stock[item] < wanted:
-            share = stock[item] // len(turrets)
+            share = stock[item] // len(entities)
         left = stock[item]
-        for turret in turrets:
-            target = AMMO_PER_TURRET if share >= AMMO_PER_TURRET else (
-                turret.ammo_count + max(1, share)
-            )
-            target = min(AMMO_PER_TURRET, target)
-            needed = target - turret.ammo_count
+        for entity in entities:
+            have = held(entity)[0]
+            target = full if share >= full else have + max(1, share)
+            target = min(full, target)
+            needed = target - have
             if needed <= 0 or needed > left:
-                if turret.ammo_count == 0:
-                    skipped[f"{turret.name} (the depot ran out of {item})"] += 1
+                if have == 0:
+                    skipped[f"{entity.name} (the depot ran out of {item})"] += 1
                 continue
             left -= needed
-            loads[turret.unit_number] = AmmoLoad(item, needed)
+            loads[entity.unit_number] = AmmoLoad(item, needed, slot)
     assigned: list[Selection] = [
         (entity, loads[entity.unit_number])
         for entity, _ in selected
         if entity.unit_number in loads
     ]
     return assigned, [f"{count} x {name}" for name, count in sorted(skipped.items())]
+
+
+def _no_fuel_message(scan: FactoryScan, unloaded: list[str]) -> str:
+    if not unloaded:
+        return "Every vehicle here already holds fuel."
+    names = sorted(item.name for item in scan.fuel_items)
+    message = (
+        "The supply depot holds no fuel these vehicles can burn. Add some to a "
+        "supply chest and ask again."
+    )
+    if names:
+        message += f" This game's fuels include {', '.join(names[:6])}."
+    return message
 
 
 def _no_ammo_message(scan: FactoryScan, unloaded: list[str]) -> str:

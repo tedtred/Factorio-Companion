@@ -66,9 +66,7 @@ class RailResourcePlanner:
         candidates = self.patch_candidates()
         selected: dict[str, dict[str, Any]] = {}
         for item in self.supported_items:
-            required = math.ceil(
-                rates[item] * self.mining_capacity_headroom / self.rate_per_drill(item)
-            )
+            required = self.minimum_drills(item, rates[item])
             available = list(candidates.get(item, ()))
             if not available:
                 raise RailPlanningError(f"bounded survey is missing {item}")
@@ -196,10 +194,21 @@ class RailResourcePlanner:
             selected.append(candidate)
             if len(selected) >= required:
                 return selected
+        # The headroom is a margin, not part of the order. A patch that lost
+        # a few spots to a tree, a pond or a rail still meets the rate with
+        # the drills that do fit.
+        minimum = self.minimum_drills(service.item, service.target_rate)
+        if len(selected) >= minimum:
+            return selected
         raise RailPlanningError(
-            f"surveyed {service.item} patch cannot fit {required} "
-            "non-overlapping electric mining drills"
+            f"surveyed {service.item} patch cannot fit {minimum} "
+            f"non-overlapping electric mining drills (room for {len(selected)})"
         )
+
+    def minimum_drills(self, item: str, rate: float) -> int:
+        """Drills that mine ``rate`` per minute with no margin at all."""
+
+        return max(1, math.ceil(rate / self.rate_per_drill(item) - 1e-9))
 
     def rate_per_drill(self, item: str) -> float:
         drill = self.catalog.entities.get("electric-mining-drill")
