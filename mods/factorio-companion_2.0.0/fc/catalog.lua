@@ -677,6 +677,7 @@ mission_api.serialize_research_trigger = function(technology)
     "item",
     "count",
     "entity",
+    "entities",
     "craft_item",
     "capture_spawner",
     "send_item_to_orbit"
@@ -685,6 +686,20 @@ mission_api.serialize_research_trigger = function(technology)
     if value ~= nil then
       if type(value) == "string" or type(value) == "number" or type(value) == "boolean" then
         result[key] = value
+      elseif key == "entities" then
+        -- Factorio 2.1 lists the entities a mine-entity trigger accepts.
+        local names = {}
+        for _, entry in ipairs(value) do
+          local name = type(entry) == "string" and entry or
+            mission_api.safe_property(entry, "name", nil)
+          if name ~= nil then
+            table.insert(names, tostring(name))
+          end
+        end
+        if #names > 0 then
+          result.entities = names
+          result.entity = result.entity or names[1]
+        end
       else
         local name = mission_api.safe_property(value, "name", nil)
         if name ~= nil then

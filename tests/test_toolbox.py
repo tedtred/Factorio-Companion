@@ -913,10 +913,35 @@ class TechnologyTargetTests(unittest.TestCase):
                 "science_ingredients": {"automation-science-pack": 1},
                 "unit_count": 800,
             },
-            {"name": "oil-processing", "research_trigger": {"type": "mine-entity"}},
+            {
+                "name": "oil-gathering",
+                "science_ingredients": {"automation-science-pack": 1},
+                "unit_count": 100,
+            },
+            {
+                "name": "oil-processing",
+                "prerequisites": ["oil-gathering"],
+                "research_trigger": {"type": "mine-entity", "entity": "crude-oil"},
+            },
             {"name": "plastics", "prerequisites": ["oil-processing"]},
+            {
+                "name": "steam-power",
+                "research_trigger": {
+                    "type": "craft-item",
+                    "item": "iron-plate",
+                    "count": 50,
+                },
+            },
+            {"name": "engine", "prerequisites": ["steam-power"]},
         )
     )
+
+    def stages(self, target):
+        from factorio_companion.capabilities.research import (
+            technology_progression_stages,
+        )
+
+        return technology_progression_stages("m", target, self.TECHNOLOGIES)
 
     def resolve(self, target):
         from factorio_companion.mission_blueprint import resolve_technology_target
@@ -934,9 +959,89 @@ class TechnologyTargetTests(unittest.TestCase):
         with self.assertRaisesRegex(MissionEngineError, "no technology named warp"):
             self.resolve("warp")
 
-    def test_research_behind_a_world_trigger_is_refused_up_front(self):
-        with self.assertRaisesRegex(MissionEngineError, "oil-processing requires"):
-            self.resolve("plastics")
+    def test_a_trigger_nothing_can_satisfy_is_refused_up_front(self):
+        with self.assertRaisesRegex(
+            MissionEngineError, "steam-power unlocks by crafting 50 iron plate"
+        ):
+            self.resolve("engine")
+
+    def test_research_behind_the_crude_oil_trigger_is_accepted(self):
+        self.assertEqual(self.resolve("plastics"), "plastics")
+
+    def test_research_without_a_trigger_stays_one_stage(self):
+        (stage,) = self.stages("nuclear-power")
+        self.assertEqual((stage.id, stage.kind), ("stage-010-research", "research"))
+        self.assertEqual(stage.required_capabilities, ("nuclear-power",))
+
+    def test_a_trigger_splits_the_path_into_research_build_research(self):
+        before, trigger, after = self.stages("plastics")
+        self.assertEqual(before.kind, "research")
+        self.assertEqual(before.required_capabilities, ("oil-gathering",))
+        self.assertEqual(trigger.kind, "construction")
+        self.assertEqual(
+            trigger.verification,
+            {
+                "domain": "research-trigger",
+                "technology": "oil-processing",
+                "trigger": {"type": "mine-entity", "entity": "crude-oil"},
+            },
+        )
+        self.assertEqual(after.kind, "research")
+        self.assertEqual(after.required_capabilities, ("plastics",))
+        self.assertEqual(trigger.dependencies, (before.id,))
+        self.assertEqual(after.dependencies, (trigger.id,))
+
+    def test_the_factorio_21_entity_list_is_read_like_the_single_entity(self):
+        from factorio_companion.capabilities.research import (
+            describe_research_trigger,
+            research_trigger_is_buildable,
+        )
+
+        listed = {"type": "mine-entity", "entities": ["crude-oil"]}
+        self.assertTrue(research_trigger_is_buildable(listed))
+        self.assertEqual(describe_research_trigger(listed), "mining crude oil")
+        self.assertFalse(
+            research_trigger_is_buildable(
+                {"type": "mine-entity", "entities": ["uranium-ore"]}
+            )
+        )
+
+    def test_a_trigger_technology_as_the_target_is_only_the_build(self):
+        researched = tuple(
+            replace(value, researched=True)
+            if value.name == "oil-gathering"
+            else value
+            for value in self.TECHNOLOGIES
+        )
+        from factorio_companion.capabilities.research import (
+            technology_progression_stages,
+        )
+
+        (stage,) = technology_progression_stages("m", "oil-processing", researched)
+        self.assertEqual(stage.verification["domain"], "research-trigger")
+        self.assertEqual(stage.dependencies, ())
+
+
+class ResearchOrderTests(unittest.TestCase):
+    def test_a_named_technology_becomes_a_research_mission(self):
+        decision = decide("Research flammables")
+        self.assertEqual(decision.intent, "create_mission")
+        self.assertEqual(decision.mission_kind, "technology_progression")
+        self.assertEqual(decision.completion_target, "flammables")
+        self.assertTrue(decision.allow_research)
+        self.assertIn("oil processing", decision.reply)
+
+    def test_unlock_and_filler_words_name_the_same_technology(self):
+        decision = decide("please unlock the oil processing technology.")
+        self.assertEqual(decision.completion_target, "oil-processing")
+
+    def test_a_researched_technology_is_answered_not_planned(self):
+        decision = decide("research electronics")
+        self.assertEqual(decision.intent, "reply")
+        self.assertIn("already researched", decision.reply)
+
+    def test_a_research_question_is_still_a_question(self):
+        self.assertEqual(decide("What should I research next?").intent, "reply")
 
 
 class StepVocabularyTests(unittest.TestCase):

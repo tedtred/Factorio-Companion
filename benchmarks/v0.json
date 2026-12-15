@@ -105,6 +105,106 @@
       "notes": "One piped fluid and one belted solid, both from registered inputs, into a chemical plant."
     },
     {
+      "id": "build.plastic-from-crude",
+      "family": "build-production",
+      "pack": "base",
+      "request": "Make 90 plastic bars per minute",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "preset": "plastic-from-crude"
+        }
+      ],
+      "checks": [
+        {
+          "kind": "production_rate",
+          "item": "plastic-bar",
+          "min_per_minute": 81
+        },
+        {
+          "kind": "entity_delta",
+          "name": "pumpjack",
+          "min": 1
+        },
+        {
+          "kind": "entity_delta",
+          "name": "oil-refinery",
+          "min": 1
+        },
+        {
+          "kind": "entity_delta",
+          "name": "chemical-plant",
+          "min": 1
+        }
+      ],
+      "measure_seconds": 180,
+      "timeout_seconds": 1200,
+      "notes": "No petroleum gas is registered. The whole chain is built from a crude oil patch: pumpjacks, refineries, chemical plants."
+    },
+    {
+      "id": "build.research-oil-processing",
+      "family": "build-production",
+      "pack": "base",
+      "request": "Research oil processing",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "preset": "oil-trigger"
+        }
+      ],
+      "checks": [
+        {
+          "kind": "researched",
+          "technologies": [
+            "oil-processing"
+          ]
+        },
+        {
+          "kind": "entity_delta",
+          "name": "pumpjack",
+          "min": 1,
+          "max": 1
+        }
+      ],
+      "timeout_seconds": 600,
+      "notes": "Oil processing has no science cost. It unlocks when a pumpjack pumps crude oil, so the research is a build."
+    },
+    {
+      "id": "build.research-past-oil-trigger",
+      "family": "build-production",
+      "pack": "base",
+      "request": "Research flammables",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "preset": "oil-trigger-labs"
+        }
+      ],
+      "checks": [
+        {
+          "kind": "researched",
+          "technologies": [
+            "oil-processing",
+            "flammables"
+          ]
+        },
+        {
+          "kind": "entity_delta",
+          "name": "pumpjack",
+          "min": 1,
+          "max": 1
+        }
+      ],
+      "timeout_seconds": 900,
+      "notes": "Flammables sits behind the oil processing trigger. The pumpjack comes first, then the science is queued for the stocked labs."
+    },
+    {
       "id": "build.ambiguous-science",
       "family": "build-production",
       "pack": "base",

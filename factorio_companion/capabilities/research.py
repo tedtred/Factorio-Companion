@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from functools import partial
 from typing import Any
 
@@ -49,10 +51,12 @@ from factorio_companion.domain.planning import (
 )
 from factorio_companion.domain.technology import (
     CapabilitySnapshot,
+    TechnologySpec,
 )
 from factorio_companion.geometry.routing import (
     bounded_wire_path as _bounded_wire_path,
 )
+from factorio_companion.mission_planner import ResearchPlanError, TechnologyGraph
 from factorio_companion.models import Direction, Position, WorldSnapshot
 from factorio_companion.planning.catalog import PrototypeCatalog
 from factorio_companion.planning.packages import (
@@ -91,10 +95,11 @@ class ResearchTriggerCapabilityPlanner:
             )
         if sketch.surfaces != ("nauvis",):
             reasons.append("the current research-trigger compiler supports Nauvis only")
-        if technology != "oil-processing" or trigger.get("type") != "mine-entity":
-            reasons.append("the current trigger compiler supports oil-processing only")
-        if trigger.get("entity") != "crude-oil":
-            reasons.append("the oil-processing trigger must bind surveyed crude-oil")
+        if not technology or not research_trigger_is_buildable(trigger):
+            reasons.append(
+                "the trigger compiler only unlocks technologies that need a "
+                "pumpjack on crude oil"
+            )
         if "pumpjack" not in capabilities.entities:
             reasons.append("pumpjack is not currently placeable")
         pole_name = select_pole_name(capabilities)
@@ -104,7 +109,10 @@ class ResearchTriggerCapabilityPlanner:
         if not context.get("power_poles"):
             reasons.append("the trigger stage has no existing power anchor")
         if not context.get("resource_samples_by_name", {}).get("crude-oil"):
-            reasons.append("the trigger stage has no surveyed crude-oil well")
+            reasons.append(
+                f"{technology or 'this technology'} unlocks when a pumpjack "
+                "pumps crude oil, and no crude-oil well is within reach"
+            )
         return not reasons, tuple(reasons)
 
     def quote(
@@ -316,7 +324,7 @@ class ResearchTriggerCapabilityPlanner:
             deadline_ticks=3600,
             domain="research-trigger",
             contracts={
-                "technology": "oil-processing",
+                "technology": str(self.stage.verification.get("technology", "")),
                 "trigger": {
                     "type": "mine-entity",
                     "entity": "crude-oil",
@@ -423,3 +431,143 @@ def append_research_trigger_build(
     )
     required[item] += 1
     return action_id
+
+def research_trigger_is_buildable(trigger: Mapping[str, Any]) -> bool:
+    """Whether the trigger planner can satisfy this world trigger itself."""
+
+    return (
+        str(trigger.get("type", "")) == "mine-entity"
+        and _trigger_entities(trigger) == ("crude-oil",)
+    )
+
+
+def _trigger_entities(trigger: Mapping[str, Any]) -> tuple[str, ...]:
+    """The entities a mine-entity trigger accepts.
+
+    Factorio 2.0 names one `entity`; 2.1 lists `entities`.
+    """
+
+    listed = trigger.get("entities") or ()
+    names = [str(value) for value in listed] if not isinstance(listed, str) else []
+    single = str(trigger.get("entity", ""))
+    if single and single not in names:
+        names.insert(0, single)
+    return tuple(names)
+
+
+def describe_research_trigger(trigger: Mapping[str, Any]) -> str:
+    """What the player must do in the world for a trigger technology."""
+
+    kind = str(trigger.get("type", ""))
+    item = str(trigger.get("item") or trigger.get("craft_item") or "").replace("-", " ")
+    entity = " or ".join(_trigger_entities(trigger)).replace("-", " ")
+    count = int(float(trigger.get("count") or 1))
+    if kind == "craft-item" and item:
+        return f"crafting {count} {item}" if count > 1 else f"crafting {item}"
+    if kind == "mine-entity" and entity:
+        return f"mining {entity}"
+    if kind == "build-entity" and entity:
+        return f"building a {entity}"
+    if kind == "capture-spawner":
+        return "capturing a spawner"
+    if kind == "send-item-to-orbit":
+        return f"sending {item or 'an item'} to orbit"
+    if kind == "create-space-platform":
+        return "launching a space platform"
+    return "an action in the world" + (f" ({kind})" if kind else "")
+
+
+def technology_progression_stages(
+    mission_id: str,
+    target: str,
+    technologies: Iterable[TechnologySpec],
+    *,
+    allow_military: bool = False,
+) -> tuple[MissionStage, ...]:
+    """Stages that research ``target``, crossing world triggers on the way.
+
+    Technologies bought with science are queued. A technology that unlocks
+    through a world trigger cannot be queued, so it splits the path: the
+    science before it is one research stage, the trigger is a construction
+    stage of its own, and whatever follows is queued once the trigger has
+    fired. A trigger no planner can satisfy is refused by name.
+    """
+
+    known = tuple(technologies)
+    graph = TechnologyGraph(known)
+    by_name = graph.technologies
+    closure = graph.prerequisite_closure((target,)) if known else ()
+    for name in closure:
+        if by_name[name].military and not allow_military:
+            raise ResearchPlanError(
+                f"military technology is outside the mission grant: {name}"
+            )
+    if not any(by_name[name].research_trigger for name in closure):
+        return (
+            MissionStage(
+                id="stage-010-research",
+                mission_id=mission_id,
+                sequence=10,
+                kind="research",
+                objective=f"Research the legal prerequisites for {target}.",
+                required_capabilities=(target,),
+            ),
+        )
+    stages: list[MissionStage] = []
+    pending: list[str] = []
+
+    def add(stage: MissionStage) -> None:
+        stages.append(
+            replace(
+                stage,
+                dependencies=(stages[-1].id,) if stages else (),
+            )
+        )
+
+    def flush() -> None:
+        if not pending:
+            return
+        sequence = (len(stages) + 1) * 10
+        add(
+            MissionStage(
+                id=f"stage-{sequence:03d}-research-{pending[-1]}",
+                mission_id=mission_id,
+                sequence=sequence,
+                kind="research",
+                objective=f"Research {', '.join(pending)}.",
+                required_capabilities=tuple(pending),
+            )
+        )
+        pending.clear()
+
+    for name in closure:
+        trigger = by_name[name].research_trigger.to_dict()
+        if not trigger:
+            pending.append(name)
+            continue
+        if not research_trigger_is_buildable(trigger):
+            raise ResearchPlanError(
+                f"{name} unlocks by {describe_research_trigger(trigger)}, not by "
+                "science, and that is a step I can't do for you yet"
+            )
+        flush()
+        sequence = (len(stages) + 1) * 10
+        add(
+            MissionStage(
+                id=f"stage-{sequence:03d}-trigger-{name}",
+                mission_id=mission_id,
+                sequence=sequence,
+                kind="construction",
+                objective=(
+                    f"Unlock {name} by {describe_research_trigger(trigger)} "
+                    "with a powered pumpjack."
+                ),
+                verification={
+                    "domain": "research-trigger",
+                    "technology": name,
+                    "trigger": {"type": "mine-entity", "entity": "crude-oil"},
+                },
+            )
+        )
+    flush()
+    return tuple(stages)

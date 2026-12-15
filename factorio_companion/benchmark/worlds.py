@@ -155,10 +155,90 @@ def _plastic_inputs() -> list[dict[str, Any]]:
     ]
 
 
+def _crude_patch() -> dict[str, Any]:
+    """Six rich crude-oil wells south-west of the depot."""
+
+    return {
+        "action": "create_resources",
+        "surface": "nauvis",
+        "name": "crude-oil",
+        "amount": 1_000_000,
+        "positions": [
+            {"x": -104.5 + column * 8, "y": 56.5 + row * 8}
+            for row in range(2)
+            for column in range(3)
+        ],
+    }
+
+
+def _plastic_from_crude() -> list[dict[str, Any]]:
+    """Coal on a belt and a crude patch, with no petroleum gas anywhere."""
+
+    return [
+        _research(
+            "steam-power",
+            "fluid-handling",
+            "oil-gathering",
+            "oil-processing",
+            "plastics",
+        ),
+        {
+            "action": "create_input",
+            "surface": "nauvis",
+            "force": "player",
+            "position": {"x": -80.5, "y": 0.5},
+            "item": "coal",
+            "rate_per_minute": 120,
+            "count": 5000,
+            "endpoint_id": "bench-coal",
+        },
+        _crude_patch(),
+    ]
+
+
+def _oil_trigger() -> list[dict[str, Any]]:
+    """Oil processing is one pumpjack away: its science is done, its trigger is not."""
+
+    return [_research("fluid-handling", "oil-gathering"), _crude_patch()]
+
+
+def _oil_trigger_labs() -> list[dict[str, Any]]:
+    """The oil trigger world, plus stocked labs around the depot's power pole."""
+
+    packs = {"automation-science-pack": 20, "logistic-science-pack": 20}
+    return [
+        *_oil_trigger(),
+        {
+            "action": "create_entities",
+            "surface": "nauvis",
+            "force": "player",
+            "entities": [
+                {
+                    "name": "lab",
+                    "position": {"x": -5.5 + column * 3, "y": -5.5 + row * 3},
+                    "items": packs,
+                }
+                for column, row in (
+                    (0, -1),
+                    (0, 1),
+                    (1, -1),
+                    (1, 0),
+                    (1, 1),
+                    (-1, -1),
+                    (-1, 1),
+                )
+            ],
+        },
+    ]
+
+
 PRESETS = {
     "rail-north-ore": _rail_north_ore,
     "electric-engine-inputs": _electric_engine_inputs,
     "plastic-inputs": _plastic_inputs,
+    "plastic-from-crude": _plastic_from_crude,
+    "oil-trigger": _oil_trigger,
+    "oil-trigger-labs": _oil_trigger_labs,
 }
 
 

@@ -20,7 +20,7 @@ from factorio_companion.domain.orders import parse_site_order
 from factorio_companion.models import BridgeEvent, BuildIntent, WorldSnapshot
 from factorio_companion.reasoners import Reasoner, ReasonerDecision
 
-from .catalog_index import CatalogIndex, Resolution, display_name
+from .catalog_index import CatalogIndex, Resolution, display_name, tokens
 from .lexicon import NUMBER_WORDS, QUALITY_WORDS
 from .operations import SELF_CONTAINED_TYPES
 from .stock_orders import (
@@ -73,6 +73,11 @@ _WALL_WORD = re.compile(r"\bwall(?:s|ed|ing)?\b")
 _TURRET_WORD = re.compile(r"\b(?:turret(?:s|ed)?|guns?)\b")
 _DEFEND_WORD = re.compile(
     r"\b(?:fortify|fortif(?:y|ied|ication)s?|defend|defen[cs]es?|protect|secure)\b"
+)
+
+_RESEARCH = re.compile(
+    r"^(?:please\s+)?(?:research|unlock)\s+(?:to\s+)?(?:the\s+)?"
+    r"(?P<technology>[a-z][a-z0-9 \-]*?)(?:\s+(?:technology|tech|research))?\s*[.!]?$"
 )
 
 _GREETINGS = frozenset({"hello", "hi", "hey", "help", "status"})
@@ -210,6 +215,11 @@ class CatalogReasoner:
         if re.search(r"what can you do|what do you do|how do you work", text):
             return _reply(CAPABILITIES_REPLY)
         side = _fortify_side(text)
+        research = _RESEARCH.match(text) if side is None else None
+        if research is not None:
+            decision = self._research(raw, research.group("technology"), force)
+            if decision is not None:
+                return decision
         if (
             side is None
             and self._mission_reasoner is not None
@@ -454,6 +464,59 @@ class CatalogReasoner:
             f"{satisfaction:.0%}, about {generated_kw:,.0f} kW is being generated, "
             f"and {unpowered} of {int(machines.get('total', 0))} sampled machines "
             "are low on power."
+        )
+
+    def _research(
+        self, raw: str, phrase: str, force: str
+    ) -> ReasonerDecision | None:
+        """A 'research oil processing' order, when it names one technology."""
+
+        try:
+            index = self._source.index(force)
+        except Exception:
+            return None
+        wanted = frozenset(tokens(phrase))
+        name = phrase.strip().replace(" ", "-")
+        if name not in index.technologies:
+            name = next(
+                (
+                    value
+                    for value in index.search_technologies(phrase, limit=3)
+                    if frozenset(tokens(value)) == wanted
+                ),
+                "",
+            )
+        spec = index.technologies.get(name)
+        if spec is None:
+            return None
+        shown = display_name(name)
+        if spec.researched:
+            return _reply(f"{shown.capitalize()} is already researched.")
+        missing = index.missing_research(name)
+        triggered = [
+            value
+            for value in missing
+            if index.technologies[value].research_trigger
+        ]
+        steps = f"That takes {_listing(missing)}." if len(missing) > 1 else ""
+        if triggered:
+            steps += (
+                f" {_listing(triggered).capitalize()} unlocks from something done "
+                "in the world, not from science, so I'll plan that step as a build."
+            )
+        return ReasonerDecision(
+            intent="create_mission",
+            reply=(
+                f"I'll plan the research for {shown}. {steps.strip()} You will get "
+                "the mission to approve first, and your labs do the science."
+            ).replace("  ", " "),
+            skill="",
+            title=f"Research {shown}",
+            confidence=0.9,
+            mission_kind="technology_progression",
+            mission_objective=raw,
+            completion_target=name,
+            allow_research=True,
         )
 
     # -- work -------------------------------------------------------------

@@ -5754,6 +5754,84 @@ class MissionEngineTests(unittest.TestCase):
                     route["id"],
                 )
                 self.assertLessEqual(distance, 10, route["id"])
+        # A plain "90 plastic per minute" order, with no petroleum gas
+        # registered, is this planner's job too: it starts from the crude.
+        order = replace(
+            stage,
+            id="production",
+            verification={
+                "domain": "generic-production-v1",
+                "target_item": "plastic-bar",
+                "target_rate_per_minute": 90.0,
+            },
+        )
+        dry_site = {
+            key: value
+            for key, value in fluid_snapshot.site_context.items()
+            if key != "offshore_pump_placements"
+        }
+        dry_capabilities = replace(
+            capabilities,
+            entities=tuple(
+                value for value in capabilities.entities if value != "offshore-pump"
+            ),
+        )
+
+        def order_planner(world):
+            order_mission = MissionState(spec, envelope, (order,))
+            return (
+                FluidChemistryCapabilityPlanner(order_mission, order, world, catalog),
+                RuleBasedMissionStrategist().plan_sketch(
+                    order_mission, order, dry_capabilities, ()
+                ),
+            )
+
+        dry_world = replace(fluid_snapshot, site_context=dry_site)
+        order_plan_owner, order_sketch = order_planner(dry_world)
+        supported, reasons = order_plan_owner.supports(order_sketch, dry_capabilities)
+        self.assertTrue(supported, reasons)
+        order_plan = order_plan_owner.compile(order_sketch, dry_capabilities)
+        self.assertEqual(order_plan.required_items["chemical-plant"], 1)
+        self.assertEqual(order_plan.required_items["oil-refinery"], 2)
+        self.assertEqual(order_plan.required_items["pumpjack"], 4)
+        self.assertNotIn("offshore-pump", order_plan.required_items)
+        self.assertEqual(
+            {
+                action.payload["fluid"]
+                for action in order_plan.actions
+                if action.type == "register_fluid"
+            },
+            {"crude-oil", "petroleum-gas"},
+        )
+        self.assertEqual(
+            [
+                (target.item, target.target_rate_per_minute)
+                for target in order_plan.verification.targets
+            ],
+            [("plastic-bar", 90.0)],
+        )
+
+        # With a gas supply registered the mixed planner pipes it in instead.
+        piped, _ = order_planner(
+            replace(
+                dry_world,
+                fluid_endpoints=[{"id": "gas", "fluid": "petroleum-gas"}],
+            )
+        )
+        supported, reasons = piped.supports(order_sketch, dry_capabilities)
+        self.assertFalse(supported)
+        self.assertIn("is not fluid chemistry", reasons[0])
+
+        # No crude in reach is a refusal that says what is missing.
+        barren, _ = order_planner(
+            replace(
+                dry_world,
+                site_context={**dry_site, "resource_samples_by_name": {}},
+            )
+        )
+        supported, reasons = barren.supports(order_sketch, dry_capabilities)
+        self.assertFalse(supported)
+        self.assertIn("needs 4 crude-oil wells within reach", " ".join(reasons))
         self.assertEqual(
             [action.to_dict() for action in plan.actions],
             [
