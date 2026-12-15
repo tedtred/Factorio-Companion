@@ -619,6 +619,42 @@ class ComposedOperationsPlannerTests(unittest.TestCase):
         radars = [a for a in plan.actions if a.payload["entity"] == "radar"]
         self.assertTrue(all(action.depends_on for action in radars))
 
+    def test_connect_power_after_a_placement_is_already_done(self):
+        # A model sometimes adds connect_power "to be safe" after placing.
+        stock = {"radar": 2, "medium-electric-pole": 50}
+        alone, sketch, capabilities = self.planner(
+            [{"op": "place", "id": "a", "entity": "radar"}], stock
+        )
+        expected = alone.compile(sketch, capabilities)
+        for entity in ("radar", ""):
+            planner, sketch, capabilities = self.planner(
+                [
+                    {"op": "place", "id": "a", "entity": "radar"},
+                    {"op": "connect_power", "id": "b", "entity": entity},
+                    {"op": "place", "id": "c", "entity": "wooden-chest", "near": "b"},
+                ],
+                {**stock, "wooden-chest": 1},
+            )
+            plan = planner.compile(sketch, capabilities)
+            self.assertEqual(plan.required_items["radar"], 1)
+            self.assertEqual(
+                plan.required_items["medium-electric-pole"],
+                expected.required_items["medium-electric-pole"],
+            )
+
+    def test_connect_power_for_something_else_is_still_refused(self):
+        from factorio_companion.contracts.errors import MissionStrategyRequired
+
+        planner, sketch, capabilities = self.planner(
+            [
+                {"op": "place", "id": "a", "entity": "radar"},
+                {"op": "connect_power", "id": "b", "entity": "lab"},
+            ],
+            {"radar": 2, "medium-electric-pole": 50},
+        )
+        with self.assertRaisesRegex(MissionStrategyRequired, "no lab without power"):
+            planner.compile(sketch, capabilities)
+
     def mall_roboports(self, inventory, outputs):
         """Roboport steps beside the registered output chest of each item."""
 
