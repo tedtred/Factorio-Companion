@@ -275,14 +275,15 @@ Local results on `2.1.25` after these changes, run to the `plates` phase: only
 the core seed `424242` passes reliably. On every nightly seed the steam and
 depot block now places and powers up, and each then stops at a later step:
 
-- `2020077` passed once and timed out once. `42` timed out. In both, a worker
-  walking to the depot transfer terminal beside the new shoreline power block
-  oscillates on the spot for many minutes, and the supply-stock package runs
-  into the 900 second plan timeout.
+- `2020077` now passes. Its worker used to stand on the boiler fuel belt to
+  reach the depot chest and was carried out of reach before each transfer;
+  approach tiles beside a belt are now a last resort.
+- `42` gets past that step and then stops in mining resupply, where the
+  worker cannot path to a target about 250 tiles from the site.
 - `1` and `8675309` get through power, supply and mining and then fail in the
   plates stage, where the ore and coal belts to the smelting block cannot be
   routed inside the belt budget (the district now sits beside the water,
   further from the ore).
 
-The nightly matrix stays red until worker pathing around the shoreline power
-block and the plates-stage smelting placement are fixed.
+The nightly matrix stays partly red until the long resupply walk on seed `42`
+and the plates-stage smelting placement are fixed.
