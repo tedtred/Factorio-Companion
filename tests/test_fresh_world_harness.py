@@ -341,6 +341,7 @@ class FreshWorldHarnessTests(unittest.TestCase):
             Bridge(),
             SimpleNamespace(center=Position(0, 0)),
         )
+        json.dumps(evidence)  # results holding it are printed with plain json
         with TemporaryDirectory() as folder:
             path = Path(folder) / "progress.json"
             write_json(path, {"power_gate": evidence})

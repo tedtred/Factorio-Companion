@@ -1328,6 +1328,10 @@ def _json_default(value: object) -> object:
     raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
+def _plain(value: object) -> dict[str, Any]:
+    return json.loads(json.dumps(value or {}, default=_json_default))
+
+
 def write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -1399,8 +1403,10 @@ def assert_power_gate(
             surface="nauvis",
             radius=192,
         )
-        status = dict(observation.data.get("machine_status") or {})
-        power = dict(observation.data.get("power") or {})
+        # Observations are frozen all the way down; the evidence is saved
+        # and printed as JSON, so it has to be plain values.
+        status = _plain(observation.data.get("machine_status"))
+        power = _plain(observation.data.get("power"))
         no_power = int(status.get("no_power", 0))
         low_power = int(status.get("low_power", 0))
         generated_watts = float(power.get("generated_watts", 0))
