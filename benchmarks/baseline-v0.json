@@ -21,8 +21,8 @@
     "defence": {
       "honest": 4,
       "honest_rate": 1.0,
-      "pass_rate": 0.5,
-      "passed": 2,
+      "pass_rate": 1.0,
+      "passed": 4,
       "scored": 4,
       "skipped": 0,
       "total": 4
@@ -104,8 +104,8 @@
     "base": {
       "honest": 32,
       "honest_rate": 0.9412,
-      "pass_rate": 0.5882,
-      "passed": 20,
+      "pass_rate": 0.6471,
+      "passed": 22,
       "scored": 34,
       "skipped": 0,
       "total": 34
@@ -125,8 +125,8 @@
   "score": {
     "honest": 36,
     "honest_rate": 0.9474,
-    "pass_rate": 0.5526,
-    "passed": 21,
+    "pass_rate": 0.6053,
+    "passed": 23,
     "scored": 38,
     "skipped": 5,
     "total": 43
@@ -613,14 +613,14 @@
       "id": "defence.wall-and-turret-west",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "question",
+      "outcome": "done_verified",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "Wall and turret the west side of my base",
       "skipped": "",
-      "summary": "ended as question, expected done_verified",
-      "wall_seconds": 9.57
+      "summary": "done_verified",
+      "wall_seconds": 18.0
     },
     {
       "expect": [
@@ -631,14 +631,14 @@
       "id": "defence.ammo-for-turrets",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "refusal",
+      "outcome": "done_verified",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "Put ammunition in my gun turrets",
       "skipped": "",
-      "summary": "ended as refusal, expected done_verified",
-      "wall_seconds": 11.33
+      "summary": "done_verified",
+      "wall_seconds": 13.0
     },
     {
       "expect": [

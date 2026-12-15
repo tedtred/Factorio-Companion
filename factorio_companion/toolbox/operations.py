@@ -49,8 +49,13 @@ CRAFTING_MACHINE_TYPES = frozenset({"assembling-machine", "furnace"})
 
 ANCHORS = ("depot", "player", "power")
 ARRANGEMENTS = ("grid", "row", "column")
+SIDES = ("north", "east", "south", "west")
 MAX_COUNT = 400
 MAX_OPERATIONS = 12
+# The most a single defensive line may use, whatever the depot holds.
+MAX_FORTIFY_WALLS = 400
+MAX_FORTIFY_TURRETS = 40
+AMMO_PER_TURRET = 10
 
 
 class OperationError(ValueError):
@@ -77,9 +82,53 @@ class PlaceOperation:
             "arrangement": self.arrangement,
         }
 
-
     def describe(self) -> str:
         return f"{self.count} x {self.entity}"
+
+    def entities(self) -> tuple[str, ...]:
+        return (self.entity,)
+
+    def material_budget(self) -> dict[str, int]:
+        return {self.entity: self.count}
+
+
+@dataclass(frozen=True)
+class FortifyOperation:
+    """Run a defensive line along one side of the base.
+
+    The step names the side and what to build the line from. The planner
+    measures the base, sizes the line to that and to what the depot holds,
+    and loads the turrets with ammunition the depot has for them.
+    """
+
+    id: str
+    side: str
+    wall: str = ""
+    turret: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "op": "fortify",
+            "id": self.id,
+            "side": self.side,
+            "wall": self.wall,
+            "turret": self.turret,
+        }
+
+    def describe(self) -> str:
+        parts = [name for name in (self.wall, self.turret) if name]
+        return f"a {' and '.join(parts)} line on the {self.side} side"
+
+    def entities(self) -> tuple[str, ...]:
+        return tuple(name for name in (self.wall, self.turret) if name)
+
+    def material_budget(self) -> dict[str, int]:
+        budget: dict[str, int] = {}
+        if self.wall:
+            budget[self.wall] = MAX_FORTIFY_WALLS
+        if self.turret:
+            budget[self.turret] = MAX_FORTIFY_TURRETS
+        return budget
 
 
 @dataclass(frozen=True)
@@ -126,8 +175,10 @@ class ConnectPowerOperation:
         return f"electricity for {self.entity or 'machines'} without power"
 
 
-Operation = PlaceOperation | AddMachinesOperation | ConnectPowerOperation
-KINDS = ("place", "add_machines", "connect_power")
+Operation = (
+    PlaceOperation | AddMachinesOperation | ConnectPowerOperation | FortifyOperation
+)
+KINDS = ("place", "add_machines", "connect_power", "fortify")
 
 
 def parse_operations(raw: Any) -> tuple[Operation, ...]:
@@ -156,6 +207,21 @@ def parse_operations(raw: Any) -> tuple[Operation, ...]:
         identifier = str(data.get("id") or f"step-{index + 1}")
         if identifier in seen:
             raise OperationError(f"duplicate operation id {identifier}")
+        if kind == "fortify":
+            side = str(data.get("side", "")).strip().lower()
+            if side not in SIDES:
+                raise OperationError(
+                    f"operation {identifier} side must be one of {', '.join(SIDES)}"
+                )
+            wall = str(data.get("wall") or "")
+            turret = str(data.get("turret") or "")
+            if not wall and not turret:
+                raise OperationError(
+                    f"operation {identifier} names neither a wall nor a turret"
+                )
+            seen.add(identifier)
+            operations.append(FortifyOperation(identifier, side, wall, turret))
+            continue
         entity = str(data.get("entity") or "")
         if kind == "connect_power":
             seen.add(identifier)
@@ -211,7 +277,10 @@ COMPOSE_OPERATIONS_TOOL: dict[str, Any] = {
         "electricity; it does not add belts or inserters, so say so in the reply. "
         "connect_power runs electric poles from live power to machines whose "
         "status is no_power; entity narrows it to one machine name, empty means "
-        "all of them. Fill fields a kind does not use with an empty string or 0."
+        "all of them. fortify runs a defensive line of walls, ammunition turrets "
+        "or both along one side of the base; deterministic code measures the "
+        "base, sizes the line to the depot's stock and loads the turrets. Fill "
+        "fields a kind does not use with an empty string or 0."
     ),
     "parameters": {
         "type": "object",
@@ -246,6 +315,26 @@ COMPOSE_OPERATIONS_TOOL: dict[str, Any] = {
                                 "machines run; empty otherwise"
                             ),
                         },
+                        "side": {
+                            "type": "string",
+                            "description": (
+                                "fortify only: north, east, south or west; "
+                                "empty otherwise"
+                            ),
+                        },
+                        "wall": {
+                            "type": "string",
+                            "description": (
+                                "fortify only: wall entity name; empty for no wall"
+                            ),
+                        },
+                        "turret": {
+                            "type": "string",
+                            "description": (
+                                "fortify only: ammunition turret entity name; "
+                                "empty for no turrets"
+                            ),
+                        },
                     },
                     "required": [
                         "op",
@@ -255,6 +344,9 @@ COMPOSE_OPERATIONS_TOOL: dict[str, Any] = {
                         "near",
                         "arrangement",
                         "recipe",
+                        "side",
+                        "wall",
+                        "turret",
                     ],
                 },
             },

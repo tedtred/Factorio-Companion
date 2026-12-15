@@ -152,7 +152,8 @@ OPENAI_DECISION_TOOLS = [
         "name": "site_work",
         "description": (
             "Change entities that already exist near the player: remove them, "
-            "upgrade them in place to a better tier, or repair damage. The "
+            "upgrade them in place to a better tier, repair damage, or load "
+            "ammunition from the depot into turrets (load_ammo). The "
             "deterministic planner picks the exact entities and the player "
             "approves the marked preview. Removal always needs its own approval."
         ),
@@ -163,7 +164,7 @@ OPENAI_DECISION_TOOLS = [
                 "reply": {"type": "string"},
                 "operation": {
                     "type": "string",
-                    "enum": ["remove", "upgrade", "repair"],
+                    "enum": ["remove", "upgrade", "repair", "load_ammo"],
                 },
                 "target": {
                     "type": "string",
@@ -358,7 +359,14 @@ class RuleBasedReasoner:
         if site_order is not None:
             return ReasonerDecision(
                 intent="site_work",
-                reply=f"I will look at what is built here and draft a {site_order.operation} plan.",
+                reply=(
+                    "I will look at what is built here and draft "
+                    + (
+                        "an ammunition plan."
+                        if site_order.operation == "load_ammo"
+                        else f"a {site_order.operation} plan."
+                    )
+                ),
                 skill="",
                 title=text[:64],
                 confidence=0.8,
@@ -503,7 +511,7 @@ class OpenAIReasoner:
                     "For outcomes requiring multiple technology or construction stages, "
                     "call create_mission instead of create_goal. "
                     "To remove, upgrade, or repair things that are already built, "
-                    "call site_work. "
+                    "or to put ammunition in turrets, call site_work. "
                     "The deterministic planner owns recipes, coordinates, routing, validation, risk, and mutations. "
                     "Never emit Lua, coordinates, console commands, or direct world mutations. "
                     "Plans require player approval and must preserve existing structures by default."

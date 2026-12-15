@@ -25,6 +25,7 @@ class ActionKind(StrEnum):
     DECONSTRUCT_ENTITY = "deconstruct_entity"
     UPGRADE_ENTITY = "upgrade_entity"
     REPAIR_ENTITY = "repair_entity"
+    LOAD_AMMO = "load_ammo"
     STOW_MATERIALS = "stow_materials"
 
 
@@ -247,6 +248,33 @@ class RepairEntity(_EntityTarget):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class LoadAmmo(DomainAction):
+    """Put ammunition in a turret.
+
+    An existing turret is bound by unit number. A turret the same plan builds
+    has none yet, so it is bound by name and position and ``unit_number`` is 0.
+    """
+
+    kind: ClassVar[ActionKind] = ActionKind.LOAD_AMMO
+    entity: str
+    position: Point
+    item: str
+    count: int
+    unit_number: int = 0
+
+    def __post_init__(self) -> None:
+        DomainAction.__post_init__(self)
+        if not self.entity:
+            raise ValueError("turret entity name is required")
+        if not self.item:
+            raise ValueError("ammunition item is required")
+        if self.count <= 0:
+            raise ValueError("ammunition count must be positive")
+        if self.unit_number < 0:
+            raise ValueError("turret unit number cannot be negative")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class StowMaterials(DomainAction):
     kind: ClassVar[ActionKind] = ActionKind.STOW_MATERIALS
     position: Point
@@ -272,5 +300,6 @@ Action: TypeAlias = (
     | DeconstructEntity
     | UpgradeEntity
     | RepairEntity
+    | LoadAmmo
     | StowMaterials
 )

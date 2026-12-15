@@ -168,7 +168,44 @@ local function entity_record(entity, companion_index)
   if inventory ~= nil then
     record.item_count = inventory.get_item_count()
   end
+  if entity.type == "ammo-turret" then
+    record.ammo_categories =
+      mission_api.entity_ammo_categories(entity.prototype)
+    record.ammo_count = 0
+    local ammo = mission_api.turret_ammo_inventory(entity)
+    if ammo ~= nil then
+      record.ammo_count = ammo.get_item_count()
+      for index = 1, #ammo do
+        local stack = ammo[index]
+        if stack.valid_for_read then
+          record.ammo_name = stack.name
+          break
+        end
+      end
+    end
+  end
   return record
+end
+
+-- Every ammunition item in this game with its category and how many the
+-- force's registered depots on this surface hold.
+local function ammo_items_in_depots(force, surface)
+  local stock = total_supply_items(force.name, surface.name)
+  local items = {}
+  for name, prototype in pairs(prototypes.item) do
+    local category = mission_api.item_ammo_category(prototype)
+    if category ~= nil then
+      table.insert(items, {
+        name = name,
+        category = category,
+        stock = tonumber(stock[name]) or 0
+      })
+    end
+  end
+  table.sort(items, function(left, right)
+    return left.name < right.name
+  end)
+  return items
 end
 
 mission_api.bridge_factory_entities = function(payload)
@@ -178,7 +215,8 @@ mission_api.bridge_factory_entities = function(payload)
   if mode == "" then
     mode = "all"
   end
-  if mode ~= "all" and mode ~= "damaged" and mode ~= "upgradeable" then
+  if mode ~= "all" and mode ~= "damaged" and mode ~= "upgradeable" and
+    mode ~= "turrets" then
     return {ok = false, error = "unsupported factory entity mode: " .. mode}
   end
   local filter = {area = area, force = force}
@@ -206,6 +244,8 @@ mission_api.bridge_factory_entities = function(payload)
           return entity.prototype.next_upgrade
         end)
         keep = ok_next and next_prototype ~= nil
+      elseif mode == "turrets" then
+        keep = entity.type == "ammo-turret"
       end
       if keep then
         table.insert(selected, entity)
@@ -261,6 +301,8 @@ mission_api.bridge_factory_entities = function(payload)
     total = #selected,
     upgrade_chains = chains,
     repair_tools = repair_tools,
+    ammo_items = mode == "turrets" and
+      ammo_items_in_depots(force, surface) or {},
     surface = surface.name,
     force = force.name,
     center = position_to_table(center),

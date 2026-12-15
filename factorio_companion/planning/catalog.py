@@ -207,11 +207,13 @@ class ItemSpec:
     fuel_categories: tuple[str, ...] = ()
     burnt_result: str = ""
     localised_name: str = ""
+    ammo_category: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ItemSpec:
         return cls(
             name=str(data["name"]),
+            ammo_category=str(data.get("ammo_category") or ""),
             stack_size=max(1, int(data.get("stack_size", 100))),
             available=bool(data.get("available", True)),
             spoil_ticks=max(0, int(data.get("spoil_ticks", 0) or 0)),
@@ -309,6 +311,7 @@ class EntitySpec:
     energy_source: str = ""
     hidden: bool = False
     fluid_capacity: float = 0.0
+    ammo_categories: tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> EntitySpec:
@@ -347,6 +350,9 @@ class EntitySpec:
             energy_source=str(data.get("energy_source") or ""),
             hidden=bool(data.get("hidden", False)),
             fluid_capacity=float(data.get("fluid_capacity", 0) or 0),
+            ammo_categories=tuple(
+                str(value) for value in data.get("ammo_categories") or ()
+            ),
             width=max(
                 1,
                 math.ceil(

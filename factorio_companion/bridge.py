@@ -341,7 +341,11 @@ class FactorioBridge:
         types: tuple[str, ...] = (),
         max_entities: int = 4000,
     ) -> FactoryScan:
-        """List existing entities, all, damaged, or upgradeable, in a square."""
+        """List existing entities in a square.
+
+        ``mode`` is all, damaged, upgradeable, or turrets (ammunition turrets
+        with what they hold, plus the ammunition the depots stock).
+        """
 
         entities: list[dict[str, Any]] = []
         chains: dict[str, Any] = {}

@@ -1622,6 +1622,10 @@ function verify_task_plan(state, task, surface, force)
     end
     return "blocked", structure_error
   end
+  local loaded, ammo_error = mission_api.verify_loaded_ammo(plan, surface, force)
+  if loaded == nil then
+    return "blocked", ammo_error
+  end
   local spec = task.verification or plan.verification or {}
   local contract_status, contract_message =
     mission_api.verify_observation_contract(state, task, spec, surface, force)

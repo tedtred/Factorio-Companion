@@ -44,9 +44,12 @@ from .models import BridgeEvent, Position, WorldSnapshot
 from .planning.catalog import PrototypeCatalog
 from .reasoners import ReasonerDecision
 from .toolbox.operations import (
+    AMMO_PER_TURRET,
     CRAFTING_MACHINE_TYPES,
+    MAX_FORTIFY_TURRETS,
     AddMachinesOperation,
     ConnectPowerOperation,
+    FortifyOperation,
     PlaceOperation,
     parse_operations,
 )
@@ -858,7 +861,8 @@ class MissionBlueprintCompiler:
                 )
                 for entity in catalog.get("entities", [])
             }
-            for operation in parse_operations(list(decision.operations)):
+            operations = parse_operations(list(decision.operations))
+            for operation in operations:
                 if isinstance(operation, ConnectPowerOperation):
                     continue  # poles only, and those are budgeted above
                 if isinstance(operation, AddMachinesOperation) and not operation.entity:
@@ -869,8 +873,20 @@ class MissionBlueprintCompiler:
                             item = items_by_entity[str(entity.get("name", ""))]
                             source[item] = source.get(item, 0) + operation.count
                     continue
+                if isinstance(operation, FortifyOperation):
+                    for entity, count in operation.material_budget().items():
+                        item = items_by_entity.get(entity, entity)
+                        source[item] = source.get(item, 0) + count
+                    continue
                 item = items_by_entity.get(operation.entity, operation.entity)
                 source[item] = source.get(item, 0) + operation.count
+            if any(isinstance(value, FortifyOperation) for value in operations):
+                # Turrets are loaded with whichever ammunition this game has.
+                for item in catalog.get("items", []):
+                    if item.get("ammo_category") and item.get("name"):
+                        source[str(item["name"])] = (
+                            MAX_FORTIFY_TURRETS * AMMO_PER_TURRET
+                        )
         elif decision.mission_kind == "rail_outpost":
             source = {
                 **ROCKET_MATERIAL_BUDGET,
