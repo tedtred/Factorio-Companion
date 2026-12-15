@@ -71,6 +71,18 @@ $env:OPENAI_API_KEY = "sk-..."
 python scripts/run_benchmark.py --reasoner openai --output artifacts/benchmark-openai
 ```
 
+Claude works the same way (`pip install anthropic` first). The model is
+`ANTHROPIC_MODEL`, `claude-opus-5-5` unless set:
+
+```powershell
+$env:ANTHROPIC_API_KEY = "sk-ant-..."
+python scripts/run_benchmark.py --reasoner claude --output artifacts/benchmark-claude
+```
+
+A model call that fails is answered by the rule-based fallback in the shipped
+service. The benchmark scores that task as `error`, so a model score never
+contains fallback answers.
+
 ## Writing a task
 
 Tasks live in `benchmarks/<suite>.json`. One task:

@@ -433,10 +433,14 @@ class HeadlessDriver:
     def _collect_usage(store: CompanionStateStore, transcript: TaskTranscript) -> None:
         try:
             rows = store.connection.execute(
-                "SELECT response_json FROM model_traces"
+                "SELECT response_json, error FROM model_traces"
             ).fetchall()
             transcript.model_calls = len(rows)
             for row in rows:
+                # A failed model call is answered by the rule-based fallback,
+                # which must not be scored as the model's work.
+                if row[1] and not transcript.error:
+                    transcript.error = f"model call failed: {row[1]}"[:600]
                 usage = (json.loads(row[0] or "{}") or {}).get("usage") or {}
                 transcript.input_tokens += int(usage.get("input_tokens", 0))
                 transcript.output_tokens += int(usage.get("output_tokens", 0))

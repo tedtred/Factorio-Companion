@@ -620,7 +620,8 @@ class UnconfiguredExternalReasoner:
     ) -> ReasonerDecision:
         raise RuntimeError(
             f"Reasoner provider '{self.provider_name}' is not configured. "
-            "Use FC_REASONER=rule_based or FC_REASONER=openai with OPENAI_API_KEY."
+            "Use FC_REASONER=rule_based, FC_REASONER=openai with OPENAI_API_KEY, "
+            "or FC_REASONER=claude with ANTHROPIC_API_KEY."
         )
 
     def interpret_order(self, event: BridgeEvent, snapshot: WorldSnapshot) -> BuildIntent:
@@ -662,6 +663,8 @@ def create_reasoner(
     tool_registry: ForemanToolRegistry | None = None,
     state_store: CompanionStateStore | None = None,
     wrap_offline: Callable[[Reasoner], Reasoner] | None = None,
+    anthropic_api_key: str = "",
+    anthropic_model: str = "",
 ) -> Reasoner:
     """``wrap_offline`` lets the composition root put a catalog-aware
     interpreter in front of the rule-based reasoner."""
@@ -679,6 +682,20 @@ def create_reasoner(
                 model=model,
                 reasoning_effort=reasoning_effort,
                 store_responses=store_responses,
+                tool_executor=tool_executor,
+                tool_registry=tool_registry,
+                state_store=state_store,
+            ),
+            offline,
+        )
+    if normalized in {"claude", "anthropic"}:
+        from .claude_reasoner import DEFAULT_CLAUDE_MODEL, ClaudeReasoner
+
+        return ResilientReasoner(
+            ClaudeReasoner(
+                api_key=anthropic_api_key or os.getenv("ANTHROPIC_API_KEY", ""),
+                model=anthropic_model or DEFAULT_CLAUDE_MODEL,
+                reasoning_effort=reasoning_effort,
                 tool_executor=tool_executor,
                 tool_registry=tool_registry,
                 state_store=state_store,
