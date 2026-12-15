@@ -12,9 +12,12 @@ from factorio_companion.domain.factory_model import (
 )
 from factorio_companion.domain.planning import PlanRevision
 from factorio_companion.planning.site_work import (
+    NothingInReach,
+    SiteWorkOutcome,
     SiteWorkPlanner,
     SiteWorkRefusal,
     SiteWorkRequest,
+    widened,
 )
 from factorio_companion.ports.supervisor import PlayerOrder
 
@@ -23,6 +26,7 @@ _SCAN_MODES = {
     SiteOperation.UPGRADE: "upgradeable",
     SiteOperation.REPAIR: "damaged",
     SiteOperation.LOAD_AMMO: "turrets",
+    SiteOperation.LOAD_FUEL: "vehicles",
 }
 
 
@@ -68,6 +72,24 @@ class SiteWorkStager:
         self._bridge = bridge
         self._planner = planner or SiteWorkPlanner()
 
+    def _plan(self, order: PlayerOrder, request: SiteWorkRequest) -> SiteWorkOutcome:
+        center = {"x": request.center.x, "y": request.center.y}
+        scan = self._bridge.factory_scan(
+            order.surface,
+            order.force,
+            center,
+            request.effective_radius,
+            mode=_SCAN_MODES[request.operation],
+        )
+        # Radius 1 keeps the summary cheap; depots are listed surface-wide.
+        depots = self._bridge.factory_model(
+            order.surface,
+            order.force,
+            center,
+            1,
+        ).supply_depots
+        return self._planner.compile(request, scan, depots)
+
     def stage(
         self,
         order: PlayerOrder,
@@ -82,7 +104,7 @@ class SiteWorkStager:
         except ValueError:
             return SiteWorkDeclined(
                 "I can remove, upgrade, repair, or load ammunition into what is "
-                "already built. Which of those do you want?"
+                "already built, and refuel vehicles. Which of those do you want?"
             )
         request = SiteWorkRequest(
             operation=site_operation,
@@ -96,23 +118,14 @@ class SiteWorkStager:
             upgrade_to=upgrade_to,
             text=order.text,
         )
-        center = {"x": request.center.x, "y": request.center.y}
         try:
-            scan = self._bridge.factory_scan(
-                order.surface,
-                order.force,
-                center,
-                request.effective_radius,
-                mode=_SCAN_MODES[site_operation],
-            )
-            # Radius 1 keeps the summary cheap; depots are listed surface-wide.
-            depots = self._bridge.factory_model(
-                order.surface,
-                order.force,
-                center,
-                1,
-            ).supply_depots
-            outcome = self._planner.compile(request, scan, depots)
+            try:
+                outcome = self._plan(order, request)
+            except NothingInReach:
+                wider = widened(request)
+                if wider is None:
+                    raise
+                outcome = self._plan(order, wider)
         except SiteWorkRefusal as exc:
             return SiteWorkDeclined(str(exc))
         response = self._bridge.stage_plan(outcome.plan)
@@ -131,7 +144,5 @@ class SiteWorkStager:
             parts.append("Left alone: " + ", ".join(outcome.skipped) + ".")
         if site_operation == SiteOperation.REMOVE:
             parts.append("Nothing is removed until you approve.")
-        parts.append(
-            f"Review the marked entities, then run /fc approve {staged_id}."
-        )
+        parts.append(f"Review the marked entities, then run /fc approve {staged_id}.")
         return " ".join(parts)

@@ -33,6 +33,8 @@ MINIMUM_RATE = 10.0
 MAXIMUM_RATE = 30.0
 # A level is reached in about this many minutes of production.
 FILL_MINUTES = 10.0
+# A level below twice the minimum rate is reached in about this many minutes.
+SMALL_FILL_MINUTES = 2.0
 
 
 _STANDING_ORDER = re.compile(
@@ -87,9 +89,15 @@ class StockTarget:
 
 
 def stock_rate(count: int) -> float:
-    """Items per minute for a line that keeps ``count`` in stock."""
+    """Items per minute for a line that keeps ``count`` in stock.
 
-    return min(MAXIMUM_RATE, max(MINIMUM_RATE, count / FILL_MINUTES))
+    A handful of something is not a factory order: "keep 2 haulers" gets a
+    line that makes one a minute, not ten. The usual floor only applies once
+    the level itself is worth a line that size.
+    """
+
+    floor = min(MINIMUM_RATE, max(1.0, count / SMALL_FILL_MINUTES))
+    return min(MAXIMUM_RATE, max(floor, count / FILL_MINUTES))
 
 
 def _refuse(text: str, missing: str) -> ReasonerDecision:

@@ -33,7 +33,7 @@ from .routing import (
     foreign_belt_egress_tiles,
 )
 from .service import compile_rail_service
-from .types import RailPlanningError
+from .types import PatchTooSmall, RailPlanningError
 from .validation import (
     bind_rolling_stock_activation_dependencies,
     bind_train_activation_dependencies,
@@ -44,6 +44,9 @@ from .validation import (
     validate_unique_build_tiles,
     water_tiles,
 )
+
+# Fewer drills than this is not worth a train: refuse and say why instead.
+MINIMUM_PATCH_DRILLS = 4
 
 
 class RailOutpostCapabilityPlanner:
@@ -81,6 +84,8 @@ class RailOutpostCapabilityPlanner:
         self.catalog = catalog
         self._compiled: dict[str, PlanRevision] = {}
         self._routing_order = "inside-out"
+        # Rates lowered because a patch cannot hold the drills for the quote.
+        self._rate_limits: dict[str, float] = {}
         self.resources = RailResourcePlanner(
             snapshot,
             catalog,
@@ -196,18 +201,49 @@ class RailOutpostCapabilityPlanner:
         if cached is not None:
             return cached
         failures: list[RailPlanningError] = []
-        for routing_order in (
-            "inside-out",
-            "first-service-outside",
-            "outside-in",
-        ):
-            self._routing_order = routing_order
-            try:
-                return self._plan_variant(sketch, capabilities)
-            except RailPlanningError as exc:
-                failures.append(exc)
+        # One round at the quoted rates, then one more for every ore whose
+        # patch turned out smaller than the quote.
+        for _ in range(len(self.supported_items) + 1):
+            failures = []
+            for routing_order in (
+                "inside-out",
+                "first-service-outside",
+                "outside-in",
+            ):
+                self._routing_order = routing_order
+                try:
+                    return self._plan_variant(sketch, capabilities)
+                except RailPlanningError as exc:
+                    failures.append(exc)
+            if not self._shrink_to_patch(sketch, failures):
+                break
         self._routing_order = "inside-out"
         raise failures[-1]
+
+    def _shrink_to_patch(
+        self,
+        sketch: PlanSketch,
+        failures: list[RailPlanningError],
+    ) -> bool:
+        """Quote an ore at what its patch can hold, when that is still worth a train.
+
+        A patch on a real map is not the rectangle the default quote assumes.
+        Refusing the whole outpost over it helps nobody: mine what fits and
+        say so in the plan.
+        """
+
+        small = [value for value in failures if isinstance(value, PatchTooSmall)]
+        if not small or len(small) != len(failures):
+            return False
+        best = max(small, key=lambda value: value.room / value.needed)
+        if best.room < MINIMUM_PATCH_DRILLS:
+            return False
+        current = self._service_rates(sketch)[best.item]
+        reduced = math.floor(current * best.room / best.needed)
+        if reduced >= current:
+            return False
+        self._rate_limits[best.item] = float(reduced)
+        return True
 
     def _plan_variant(
         self,
@@ -392,6 +428,12 @@ class RailOutpostCapabilityPlanner:
                 "Two dedicated ore shuttles with powered mining, bounded "
                 "loading and unloading stations, physical trains, and measured "
                 "delivery contracts."
+                + "".join(
+                    f" The {item} patch only has room for {rates[item]:.0f} per "
+                    "minute, so that service is quoted at that rate."
+                    for item in sorted(self._rate_limits)
+                    if item in rates
+                )
             ),
             actions=tuple(assembly.actions),
             entity_previews=tuple(assembly.previews),
@@ -450,6 +492,9 @@ class RailOutpostCapabilityPlanner:
                 rates[item] = block.target_rate_per_minute
         for item in self.supported_items:
             rates.setdefault(item, 900.0)
+        for item, limit in self._rate_limits.items():
+            if item in rates:
+                rates[item] = min(rates[item], limit)
         return dict(sorted(rates.items()))
 
     def _placement_item(self, entity: str) -> str:

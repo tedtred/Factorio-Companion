@@ -35,6 +35,28 @@ def _singular(word: str) -> str:
     return word
 
 
+_STEM_SUFFIXES = ("er", "or", "ing", "ed")
+# A match on word stems ("zone scanner" for zone-scan) counts for this much
+# less than the same match on whole words, so an exact name always wins.
+_STEM_PENALTY = 8.0
+
+
+def _stem(word: str) -> str:
+    """The word without a common ending, so "scanner" meets "scan"."""
+
+    for suffix in _STEM_SUFFIXES:
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            stem = word[: -len(suffix)]
+            if len(stem) >= 4 and stem[-1] == stem[-2]:
+                stem = stem[:-1]
+            return stem
+    return word
+
+
+def stems(words: Iterable[str]) -> frozenset[str]:
+    return frozenset(_stem(word) for word in words)
+
+
 def display_name(name: str) -> str:
     return name.replace("-", " ")
 
@@ -91,6 +113,7 @@ class CatalogIndex:
         for name in catalog.machines:
             self._kinds.setdefault(name, "entity")
         self._tokens = {name: frozenset(tokens(name)) for name in self._kinds}
+        self._stems = {name: stems(have) for name, have in self._tokens.items()}
         self._technology_tokens = {
             name: frozenset(tokens(name)) for name in self.technologies
         }
@@ -113,9 +136,36 @@ class CatalogIndex:
         nickname = NICKNAMES.get(" ".join(tokens(query)))
         if nickname and nickname in self._kinds:
             matches.append(Match(nickname, self._kinds[nickname], 95.0))
+        wanted_stems = stems(wanted)
         for name, have in self._tokens.items():
             score = _score(wanted, have)
+            if score <= 0:
+                # Mods name prototypes in shorthand: the Zone Scanner is
+                # zone-scan. Compare word stems before giving up.
+                score = max(
+                    0.0, _score(wanted_stems, self._stems[name]) - _STEM_PENALTY
+                )
             if score > 0 and name != nickname:
+                matches.append(Match(name, self._kinds[name], score))
+        matches.sort(key=lambda value: (-value.score, len(value.name), value.name))
+        return tuple(matches[: max(1, limit)])
+
+    def suggest(self, query: str, limit: int = 8) -> tuple[Match, ...]:
+        """Names that share any word with the query, closest first.
+
+        For a search that found nothing. These are guesses to show, never
+        names to act on, so ``resolve`` does not use them.
+        """
+
+        wanted = stems(tokens(query))
+        if not wanted:
+            return ()
+        found = {match.name for match in self.search(query, limit=limit)}
+        matches: list[Match] = []
+        for name, have in self._stems.items():
+            shared = len(wanted & have)
+            if shared and name not in found:
+                score = 50.0 * shared / len(wanted | have)
                 matches.append(Match(name, self._kinds[name], score))
         matches.sort(key=lambda value: (-value.score, len(value.name), value.name))
         return tuple(matches[: max(1, limit)])

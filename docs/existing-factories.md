@@ -41,7 +41,14 @@ holds the plan until `/fc approve <plan-id>`.
 - Repairs use the best repair tool in the prototype set and need enough of
   them in the depot.
 
-A supply depot on the surface is required for all three.
+- Refuelling (`refuel my haulers`, `put coal in the cars`) tops up every
+  burner vehicle within 256 tiles to 20 fuel items: cars, tanks, spider
+  vehicles, locomotives and modded vehicles of those types. A vehicle that
+  already holds fuel gets more of the same item; an empty one gets the fuel
+  of a category it burns that the depot holds most of. A short depot is
+  shared evenly. A vehicle that drove off after approval is left alone.
+
+A supply depot on the surface is required for all of these.
 
 ## Known Limits
 
@@ -57,3 +64,16 @@ A supply depot on the surface is required for all three.
 `python scripts/run_headless_existing_factory.py --factorio-binary <path>`
 creates a save without the companion, builds a small factory, adds the mod,
 and checks the model, discovery, and all three operations end to end.
+
+### Looking further for a named removal
+
+A removal with no radius looks 8 tiles around the player. When it names what to
+remove ("the stone furnaces") and none stands that close, it looks once more at
+32 tiles. The plan says the radius it used and still waits for approval.
+"Remove everything" never widens.
+
+### Fuel categories in 2.1
+
+Factorio 2.1 lists every category an item burns in (`fuel_categories`) where
+2.0 had one `fuel_category`. The vehicle scan reads both and a fuel fits a
+vehicle when any of its categories is accepted.

@@ -249,7 +249,7 @@ class RepairEntity(_EntityTarget):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LoadAmmo(DomainAction):
-    """Put ammunition in a turret.
+    """Put ammunition in a turret, or fuel in a vehicle (``slot`` "fuel").
 
     An existing turret is bound by unit number. A turret the same plan builds
     has none yet, so it is bound by name and position and ``unit_number`` is 0.
@@ -261,6 +261,7 @@ class LoadAmmo(DomainAction):
     item: str
     count: int
     unit_number: int = 0
+    slot: str = ""
 
     def __post_init__(self) -> None:
         DomainAction.__post_init__(self)
@@ -272,6 +273,8 @@ class LoadAmmo(DomainAction):
             raise ValueError("ammunition count must be positive")
         if self.unit_number < 0:
             raise ValueError("turret unit number cannot be negative")
+        if self.slot not in {"", "fuel"}:
+            raise ValueError("load slot must be empty or fuel")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

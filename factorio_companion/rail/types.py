@@ -9,6 +9,19 @@ class RailPlanningError(ValueError):
     """Raised when an approved rail topology cannot be compiled safely."""
 
 
+class PatchTooSmall(RailPlanningError):
+    """An ore patch has room for fewer drills than the quoted rate needs."""
+
+    def __init__(self, item: str, needed: int, room: int) -> None:
+        super().__init__(
+            f"surveyed {item} patch cannot fit {needed} "
+            f"non-overlapping electric mining drills (room for {room})"
+        )
+        self.item = item
+        self.needed = needed
+        self.room = room
+
+
 @dataclass(frozen=True)
 class RailServiceGeometry:
     service_id: str

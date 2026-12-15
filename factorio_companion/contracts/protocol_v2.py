@@ -297,13 +297,16 @@ def _encode_payload(action: Action) -> dict[str, Any]:
             "count": action.count,
         }
     if isinstance(action, LoadAmmo):
-        return {
+        payload: dict[str, Any] = {
             "entity": action.entity,
             "position": _point_dict(action.position),
             "unit_number": action.unit_number,
             "item": action.item,
             "count": action.count,
         }
+        if action.slot:
+            payload["slot"] = action.slot
+        return payload
     if isinstance(action, StowMaterials):
         return {"position": _point_dict(action.position)}
     raise ActionCodecError(f"unsupported action object: {type(action).__name__}")
@@ -472,6 +475,7 @@ _DECODERS: Mapping[ActionKind, Decoder] = {
         item=str(p["item"]),
         count=int(p["count"]),
         unit_number=int(p.get("unit_number") or 0),
+        slot=str(p.get("slot") or ""),
     ),
     ActionKind.STOW_MATERIALS: lambda p, c: StowMaterials(
         **c,

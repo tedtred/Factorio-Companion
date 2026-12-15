@@ -34,7 +34,7 @@ def choose_skill(text: str) -> str:
 class SiteOrder:
     """A request to change what is already built.
 
-    The operation is remove, upgrade, repair, or load_ammo.
+    The operation is remove, upgrade, repair, load_ammo, or refuel.
     """
 
     operation: str
@@ -68,10 +68,20 @@ _AMMO_VERB = re.compile(
     r"feed|arm|rearm|top up)\b"
 )
 _TURRET = re.compile(r"\b((?:[a-z]+ )?turrets?|guns?)\b")
+_REFUEL = re.compile(
+    r"^(?:please\s+|can you\s+|could you\s+)?(?:go\s+(?:and\s+)?)?"
+    r"(?:refuel|re-fuel|fuel up|fuel|gas up)\s+(?P<target>.+)$"
+)
+_FUEL_INTO = re.compile(
+    r"^(?:please\s+|can you\s+|could you\s+)?"
+    r"(?:put|load|add|top up)\s+(?:some\s+|more\s+)?(?:fuel|coal|wood)\s+"
+    r"(?:in|into|in to)\s+(?P<target>.+)$"
+)
 _RADIUS = re.compile(
     r"(?:within|radius(?: of)?|around|in a)\s+(\d+(?:\.\d+)?)|"
     r"(\d+(?:\.\d+)?)\s*(?:tiles?|squares?)"
 )
+_RATE_WORDS = re.compile(r"\bper (?:minute|second|hour)\b|\ba minute\b|/\s*min\b")
 _TARGET_STOP = re.compile(
     r"\b(within|near|nearby|around|here|there|at|in|inside|from|next|by|"
     r"please|for|so|and then|that|which)\b|[.,;!?]"
@@ -149,6 +159,15 @@ def parse_site_order(text: str) -> SiteOrder | None:
         if target in {"gun", "guns"}:
             target = "turret"
         return SiteOrder("load_ammo", target, radius)
+    refuel = _REFUEL.match(lowered) or _FUEL_INTO.match(lowered)
+    if refuel is not None and _RATE_WORDS.search(lowered) is None:
+        radius_match = _RADIUS.search(lowered)
+        radius = (
+            float(radius_match.group(1) or radius_match.group(2))
+            if radius_match
+            else 0.0
+        )
+        return SiteOrder("refuel", _clean_phrase(refuel.group("target")), radius)
     match = _UPGRADE.search(lowered)
     operation = "upgrade"
     if match is None:

@@ -18,7 +18,11 @@ from typing import Any, Protocol
 
 from factorio_companion.domain.orders import parse_site_order
 from factorio_companion.models import BridgeEvent, BuildIntent, WorldSnapshot
-from factorio_companion.reasoners import Reasoner, ReasonerDecision
+from factorio_companion.reasoners import (
+    MAX_REQUEST_PARTS,
+    Reasoner,
+    ReasonerDecision,
+)
 
 from .catalog_index import CatalogIndex, Resolution, display_name, tokens
 from .lexicon import NUMBER_WORDS, QUALITY_WORDS
@@ -92,7 +96,20 @@ _RESEARCH = re.compile(
 )
 
 _GREETINGS = frozenset({"hello", "hi", "hey", "help", "status"})
-_COMBAT = ("kill", "attack", "destroy the", "fight", "hunt", "clear the nest")
+_COMBAT = (
+    "kill",
+    "attack",
+    "destroy the",
+    "fight",
+    "hunt",
+    "clear the nest",
+    "wipe out",
+    "wipe the",
+    "take out the",
+    "exterminate",
+    "raid",
+    "assault",
+)
 _SITE_WORK = {
     "upgrade": "upgrading entities in place",
     "replace": "replacing existing entities",
@@ -125,6 +142,75 @@ CAPABILITIES_REPLY = (
     "answer recipe, usage and research questions from this game's own data, "
     "including modded items. Everything I build waits for your approval first."
 )
+
+
+UNRECOGNIZED_REPLY = (
+    "I'm not sure what you want built. Tell me a product and a rate, such "
+    "as '60 red science per minute', or a building and how many, such as "
+    "'place 2 radars'."
+)
+
+SEVERAL_THINGS_REPLY = (
+    "That is more than one thing at once. Tell me one building and how many, "
+    "such as 'place 40 solar panels', or one product and a rate."
+)
+
+# Where one message may hold several requests. Tried from the coarsest cut to
+# the finest, and a cut is only taken when every piece stands on its own.
+_SENTENCE_BREAK = re.compile(r"(?<=[.!?;])\s+|\s*;\s*")
+_CLAUSE_BREAK = re.compile(
+    r"\s*,\s*(?:and\s+(?:then\s+|also\s+)?|then\s+|also\s+|plus\s+)?"
+    r"|\s+(?:and\s+then|and\s+also|then|also)\s+"
+)
+_AND_BREAK = re.compile(r"\s+(?:and|plus)\s+")
+_PART_LEAD = re.compile(
+    r"^(?:and\s+|then\s+|also\s*,?\s+|plus\s+|oh\s+and\s+|please\s+)+",
+    re.IGNORECASE,
+)
+_PART_TAIL = re.compile(
+    r"(?:\s*,)?\s+(?:while you(?:'re| are) at it|as well|too|on top(?: of that)?|"
+    r"after that|when you(?:'re| are) done|please)\s*[.!]?$",
+    re.IGNORECASE,
+)
+_LEADING_VERB = re.compile(
+    r"^(?:please\s+|can you\s+|could you\s+)?"
+    r"(put up|put down|place|build|add|set up|install|make|produce|keep|"
+    r"research|repair|upgrade|remove|clear out)\b",
+    re.IGNORECASE,
+)
+
+
+# A piece that starts with a number or an article can borrow the verb of the
+# first piece: "place 2 radars and 4 lamps".
+_COUNTED = re.compile(
+    r"^(?:\d+|an?|the|some|another|one|two|three|four|five|six|seven|eight|"
+    r"nine|ten|a few|a couple of)\s+\S",
+    re.IGNORECASE,
+)
+_FILLER_PARTS = frozenset({"also", "and", "then", "plus", "please", "oh", "ok", "okay"})
+
+
+def _clean_part(text: str) -> str:
+    part = _PART_LEAD.sub("", text.strip())
+    part = _PART_TAIL.sub("", part)
+    part = part.strip(" ,;").rstrip(".!").strip()
+    return "" if part.lower().rstrip(".!") in _FILLER_PARTS else part
+
+
+def split_candidates(raw: str) -> list[list[str]]:
+    """Ways to cut one message into requests, coarsest first."""
+
+    text = " ".join(raw.split())
+    candidates: list[list[str]] = []
+    pieces = [text]
+    for pattern in (_SENTENCE_BREAK, _CLAUSE_BREAK, _AND_BREAK):
+        pieces = [
+            cut for piece in pieces for cut in pattern.split(piece) if cut.strip()
+        ]
+        parts = [part for part in (_clean_part(piece) for piece in pieces) if part]
+        if 2 <= len(parts) <= MAX_REQUEST_PARTS and parts not in candidates:
+            candidates.append(parts)
+    return candidates
 
 
 class CatalogSource(Protocol):
@@ -179,6 +265,22 @@ def _fortify_side(text: str) -> str | None:
     return side.group(1)
 
 
+def _unrecognized(decision: ReasonerDecision) -> bool:
+    return decision.intent == "ask_clarifying_question" and decision.reply in {
+        UNRECOGNIZED_REPLY,
+        SEVERAL_THINGS_REPLY,
+    }
+
+
+def _with_text(event: BridgeEvent, text: str) -> BridgeEvent:
+    return BridgeEvent(
+        id=event.id,
+        type=event.type,
+        tick=event.tick,
+        payload={**event.payload, "text": text},
+    )
+
+
 def _stocked_entity(
     index: CatalogIndex, supply: dict[str, int], types: tuple[str, ...]
 ) -> str:
@@ -214,6 +316,69 @@ class CatalogReasoner:
         )
 
     def decide(
+        self,
+        event: BridgeEvent,
+        snapshot: WorldSnapshot,
+        active_executions: list[Any] | None = None,
+    ) -> ReasonerDecision:
+        """Decide one message, splitting it when it holds several requests.
+
+        A message is only split when every piece is something this
+        interpreter recognizes by itself. "Wall and turret the west side"
+        stays whole because "wall" alone is no request.
+        """
+
+        raw = str(event.payload.get("text", "")).strip()
+        # The finest cut that works wins: a coarser one would fold two jobs
+        # into one piece and the second would be dropped without a word.
+        for parts in reversed(split_candidates(raw)):
+            parts = [
+                part for part in parts if part.lower().rstrip("!.") not in _GREETINGS
+            ]
+            if len(parts) < 2:
+                continue
+            resolved = self._standalone_parts(event, snapshot, parts)
+            if resolved is not None:
+                return ReasonerDecision(
+                    "several_requests", "", "", raw[:64], 1.0, parts=resolved
+                )
+        return self._decide_one(event, snapshot, active_executions)
+
+    def _standalone_parts(
+        self,
+        event: BridgeEvent,
+        snapshot: WorldSnapshot,
+        parts: list[str],
+    ) -> tuple[str, ...] | None:
+        """The parts as stand-alone requests, or None when one is not one."""
+
+        verb = _LEADING_VERB.match(parts[0])
+        resolved: list[str] = []
+        for part in parts:
+            options = [part]
+            if (
+                verb is not None
+                and _COUNTED.match(part)
+                and not _LEADING_VERB.match(part)
+            ):
+                # "Place 2 radars and 4 lamps": the second part borrows the verb.
+                options.append(f"{verb.group(1)} {part}")
+            chosen = next(
+                (
+                    option
+                    for option in options
+                    if not _unrecognized(
+                        self._decide_one(_with_text(event, option), snapshot, [])
+                    )
+                ),
+                None,
+            )
+            if chosen is None:
+                return None
+            resolved.append(chosen)
+        return tuple(resolved)
+
+    def _decide_one(
         self,
         event: BridgeEvent,
         snapshot: WorldSnapshot,
@@ -326,10 +491,8 @@ class CatalogReasoner:
             decision = self._place(raw, place, index, force)
             if decision is not None:
                 return decision
-        return _ask(
-            "I'm not sure what you want built. Tell me a product and a rate, such "
-            "as '60 red science per minute', or a building and how many, such as "
-            "'place 2 radars'."
+        return ReasonerDecision(
+            "ask_clarifying_question", UNRECOGNIZED_REPLY, "", "", 0.0
         )
 
     # -- questions --------------------------------------------------------
@@ -586,11 +749,7 @@ class CatalogReasoner:
             if phrase.startswith(filler):
                 phrase = phrase[len(filler) :]
         if re.search(r"\b(and|for|with|that|to|from)\b", phrase):
-            return _ask(
-                "That is more than one thing at once. Tell me one building and "
-                "how many, such as 'place 40 solar panels', or one product and a "
-                "rate."
-            )
+            return _ask(SEVERAL_THINGS_REPLY)
         count_text = (match.group("count") or "a").strip()
         count = (
             int(count_text) if count_text.isdigit() else NUMBER_WORDS.get(count_text, 1)
