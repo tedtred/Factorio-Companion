@@ -1744,6 +1744,69 @@ class MissionEngineTests(unittest.TestCase):
             {"iron-ore": 900.0, "copper-ore": 900.0},
         )
 
+    def test_blueprint_routes_fluid_recipes_to_the_mixed_planner(self):
+        def recipe(name, *ingredients):
+            return {
+                "name": name,
+                "category": "crafting",
+                "enabled": True,
+                "energy": 1,
+                "ingredients": [
+                    {"name": item, "type": kind, "amount": 1}
+                    for item, kind in ingredients
+                ],
+                "products": [{"name": name, "type": "item", "amount": 1}],
+            }
+
+        catalog = {
+            "recipes": [
+                recipe("iron-gear-wheel", ("iron-plate", "item")),
+                recipe("engine-unit", ("iron-gear-wheel", "item")),
+                recipe(
+                    "electric-engine-unit",
+                    ("engine-unit", "item"),
+                    ("lubricant", "fluid"),
+                ),
+                recipe("robot-frame", ("electric-engine-unit", "item")),
+            ]
+        }
+
+        def domain(target, registered=()):
+            world = replace(
+                snapshot(),
+                input_endpoints=[{"item": item} for item in registered],
+            )
+            decision = ReasonerDecision(
+                "create_mission",
+                "",
+                "",
+                f"Produce {target}",
+                mission_kind="production",
+                completion_target=target,
+                completion_amount=6,
+            )
+            mission = MissionBlueprintCompiler().compile(
+                decision,
+                BridgeEvent.from_dict(
+                    {"id": 9, "type": "user_order", "player_index": 1}
+                ),
+                world,
+                capability(),
+                (),
+                catalog,
+            )
+            return mission.stages[0].verification["domain"]
+
+        self.assertEqual(domain("engine-unit"), "solid-assembly")
+        self.assertEqual(domain("electric-engine-unit"), "generic-production-v1")
+        # A fluid recipe deeper in the tree still needs pipes.
+        self.assertEqual(domain("robot-frame"), "generic-production-v1")
+        # A registered input is taken as it is, so its recipe does not count.
+        self.assertEqual(
+            domain("robot-frame", registered=("electric-engine-unit",)),
+            "solid-assembly",
+        )
+
     def test_blueprint_binds_live_surface_budget_and_progression_stages(self):
         decision = ReasonerDecision(
             "create_mission",

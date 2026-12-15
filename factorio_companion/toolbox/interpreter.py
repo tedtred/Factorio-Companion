@@ -431,15 +431,9 @@ class CatalogReasoner:
                 "and ask again.",
                 f"locked recipe: {recipe.name}",
             )
-        fluids = [value.name for value in recipe.ingredients if value.type == "fluid"]
-        if fluids:
-            return _refuse(
-                f"I can't lay out {name} on my own yet: its recipe takes "
-                f"{_listing(fluids, 3)}, and piped recipes need a model-drafted "
-                "layout. Connect a model in the companion settings, or ask for "
-                "one of the ingredients that only needs belts.",
-                f"offline planning of fluid recipe {recipe.name}",
-            )
+        # A recipe that takes a fluid is planned like any other. The mission
+        # is checked before it is staged, and that check names a missing
+        # fluid supply or a machine no layout covers yet.
         return ReasonerDecision(
             intent="create_mission",
             reply=(

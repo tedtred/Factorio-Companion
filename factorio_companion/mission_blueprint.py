@@ -33,6 +33,7 @@ from .capabilities.rocket_campaign_phases import (
 from .capabilities.rocket_campaign_phases import (
     rocket_campaign_stages,
 )
+from .capability_coverage import GENERIC_PRODUCTION_CAPABILITY
 from .contracts.errors import MissionEngineError
 from .factory_architecture import (
     ArchitecturePlanningError,
@@ -184,7 +185,13 @@ class MissionBlueprintCompiler:
             allow_military=False,
             allow_cross_surface=False,
         )
-        stages = self._stages(decision, mission_id, technologies)
+        stages = self._stages(
+            decision,
+            mission_id,
+            technologies,
+            catalog=catalog,
+            snapshot=snapshot,
+        )
         return MissionState(
             spec=spec,
             envelope=envelope,
@@ -910,6 +917,9 @@ class MissionBlueprintCompiler:
         decision: ReasonerDecision,
         mission_id: str,
         technologies: Iterable[TechnologySpec],
+        *,
+        catalog: dict[str, Any] | None = None,
+        snapshot: WorldSnapshot | None = None,
     ) -> tuple[MissionStage, ...]:
         if decision.mission_kind == "rocket_launch":
             return self._rocket_stages(mission_id, technologies)
@@ -968,11 +978,49 @@ class MissionBlueprintCompiler:
                 10,
                 "production",
                 f"Produce {target} at {rate:g} per minute.",
-                "solid-assembly",
+                self._production_domain(target, catalog, snapshot),
                 target_item=target,
                 target_rate=rate,
             ),
         )
+
+    @staticmethod
+    def _production_domain(
+        target: str,
+        catalog: dict[str, Any] | None,
+        snapshot: WorldSnapshot | None,
+    ) -> str:
+        """Pick the planner family for one production target.
+
+        A recipe tree made only of items goes to the solid assembly planner.
+        As soon as any recipe on the way down takes a fluid, the mixed
+        item-and-fluid planner takes the whole tree, because only it pipes a
+        registered fluid supply into the machines. Items the player already
+        registered as inputs are not expanded further.
+        """
+        if not catalog or not catalog.get("recipes"):
+            return "solid-assembly"
+        prototypes = PrototypeCatalog.from_dict(catalog)
+        registered = {
+            str(endpoint.get("item", ""))
+            for endpoint in (snapshot.input_endpoints if snapshot else ())
+            if endpoint.get("item")
+        } - {target}
+        pending = [target]
+        seen: set[str] = set()
+        while pending:
+            item = pending.pop()
+            if item in seen or item in registered:
+                continue
+            seen.add(item)
+            recipe = prototypes.recipe_for_product(item)
+            if recipe is None:
+                continue
+            for ingredient in recipe.ingredients:
+                if ingredient.type == "fluid":
+                    return GENERIC_PRODUCTION_CAPABILITY
+                pending.append(ingredient.name)
+        return "solid-assembly"
 
     @staticmethod
     def _rail_outpost_stages(

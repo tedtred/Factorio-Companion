@@ -115,15 +115,24 @@ def reserve_fluid_input_ports(
             value.id,
         ),
     )
+    pole_tiles = occupied_tiles(
+        [entity for entity in entities if entity.entity_type == "electric-pole"]
+    )
     for machine_entity in machines:
         selected_direction: int | None = None
         selected_ports: list[tuple[int, Position, int]] = []
         selected_tiles: set[tuple[int, int]] = set()
-        for direction in (
-            Direction.NORTH,
-            Direction.WEST,
-            Direction.SOUTH,
-            Direction.EAST,
+        # An orientation that leaves the block's power poles standing is
+        # tried first. A pole is only given up when no orientation spares it.
+        for direction, avoided in (
+            (direction, avoided)
+            for avoided in (pole_tiles, frozenset())
+            for direction in (
+                Direction.NORTH,
+                Direction.WEST,
+                Direction.SOUTH,
+                Direction.EAST,
+            )
         ):
             candidate_ports: list[tuple[int, Position, int]] = []
             candidate_tiles: set[tuple[int, int]] = set()
@@ -155,7 +164,9 @@ def reserve_fluid_input_ports(
                         )
                         for distance in range(0, 3)
                     }
-                    if service_tiles & (occupied | reserved | candidate_tiles):
+                    if service_tiles & (
+                        occupied | reserved | candidate_tiles | avoided
+                    ):
                         continue
                     selected = (
                         fluidbox_index,
@@ -300,6 +311,93 @@ def pipe_surface_connects(
     ) == other_tile
 
 
+def pipe_actions_connect(
+    left: Any,
+    left_tile: tuple[int, int],
+    right: Any,
+    right_tile: tuple[int, int],
+) -> bool:
+    """Whether two planned pipe pieces join, above ground or underground."""
+    delta_x = right_tile[0] - left_tile[0]
+    delta_y = right_tile[1] - left_tile[1]
+    distance = abs(delta_x) + abs(delta_y)
+    connected = False
+    if distance == 1:
+        connected = all(
+            action.payload.get("entity") != "pipe-to-ground"
+            or (
+                direction_vector(
+                    int(
+                        action.payload.get(
+                            "direction",
+                            Direction.NORTH,
+                        )
+                    )
+                )
+                == (
+                    other_tile[0] - own_tile[0],
+                    other_tile[1] - own_tile[1],
+                )
+            )
+            for action, own_tile, other_tile in (
+                (left, left_tile, right_tile),
+                (right, right_tile, left_tile),
+            )
+        )
+    elif (
+        2 <= distance <= 10
+        and (delta_x == 0 or delta_y == 0)
+        and left.payload.get("entity") == "pipe-to-ground"
+        and right.payload.get("entity") == "pipe-to-ground"
+    ):
+        connected = int(left.payload.get("direction", -1)) == vector_direction(
+            (-sign(delta_x), -sign(delta_y))
+        ) and int(right.payload.get("direction", -1)) == vector_direction(
+            (sign(delta_x), sign(delta_y))
+        )
+    return connected
+
+
+def pipe_route_chains(
+    action_ids: tuple[str, ...],
+    action_by_id: dict[str, Any],
+) -> tuple[tuple[str, ...], ...]:
+    """Split one fluid route into runs where each piece joins the next.
+
+    A route that feeds several machines is a trunk with branches. The mod
+    walks a route contract piece by piece, so each branch becomes its own
+    run, starting from the trunk piece it leaves from.
+    """
+    tile_by_id = {
+        action_id: position_tile(
+            Position.from_dict(action_by_id[action_id].payload.get("position"))
+        )
+        for action_id in action_ids
+    }
+
+    def joined(left_id: str, right_id: str) -> bool:
+        return pipe_actions_connect(
+            action_by_id[left_id],
+            tile_by_id[left_id],
+            action_by_id[right_id],
+            tile_by_id[right_id],
+        )
+
+    chains: list[list[str]] = []
+    placed: list[str] = []
+    for action_id in action_ids:
+        if chains and joined(chains[-1][-1], action_id):
+            chains[-1].append(action_id)
+        else:
+            root = next(
+                (value for value in reversed(placed) if joined(value, action_id)),
+                None,
+            )
+            chains.append([action_id] if root is None else [root, action_id])
+        placed.append(action_id)
+    return tuple(tuple(chain) for chain in chains)
+
+
 def require_connected_pipe_action_graph(
     flow_id: str,
     action_ids: tuple[str, ...],
@@ -318,43 +416,7 @@ def require_connected_pipe_action_graph(
         for right_id in action_ids[index + 1 :]:
             right = action_by_id[right_id]
             right_tile = tile_by_id[right_id]
-            delta_x = right_tile[0] - left_tile[0]
-            delta_y = right_tile[1] - left_tile[1]
-            distance = abs(delta_x) + abs(delta_y)
-            connected = False
-            if distance == 1:
-                connected = all(
-                    action.payload.get("entity") != "pipe-to-ground"
-                    or (
-                        direction_vector(
-                            int(
-                                action.payload.get(
-                                    "direction",
-                                    Direction.NORTH,
-                                )
-                            )
-                        )
-                        == (
-                            other_tile[0] - own_tile[0],
-                            other_tile[1] - own_tile[1],
-                        )
-                    )
-                    for action, own_tile, other_tile in (
-                        (left, left_tile, right_tile),
-                        (right, right_tile, left_tile),
-                    )
-                )
-            elif (
-                2 <= distance <= 10
-                and (delta_x == 0 or delta_y == 0)
-                and left.payload.get("entity") == "pipe-to-ground"
-                and right.payload.get("entity") == "pipe-to-ground"
-            ):
-                connected = int(left.payload.get("direction", -1)) == vector_direction(
-                    (-sign(delta_x), -sign(delta_y))
-                ) and int(right.payload.get("direction", -1)) == vector_direction(
-                    (sign(delta_x), sign(delta_y))
-                )
+            connected = pipe_actions_connect(left, left_tile, right, right_tile)
             if connected:
                 neighbors[left_id].add(right_id)
                 neighbors[right_id].add(left_id)
