@@ -26,6 +26,7 @@ NICKNAMES: dict[str, str] = {
     "red chip": "advanced-circuit",
     "blue circuit": "processing-unit",
     "blue chip": "processing-unit",
+    "belt": "transport-belt",
     "yellow belt": "transport-belt",
     "red belt": "fast-transport-belt",
     "blue belt": "express-transport-belt",

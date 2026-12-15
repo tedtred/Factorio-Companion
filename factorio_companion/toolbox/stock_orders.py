@@ -7,8 +7,10 @@ decided here from live data, so a model cannot get it wrong:
   with an answer instead of a build or a refusal,
 * each short item becomes one production stage whose output chest is
   registered as depot supply and which is verified by the stock it reaches,
-* a robot mall also gets a stage that places a roboport, so the mission
-  cannot complete without one.
+* a robot mall leaves each product in a passive provider chest when the
+  depot holds one, and ends with a stage that places a roboport beside the
+  output chests and loads it with the depot's robots, so the mission cannot
+  complete without one.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from factorio_companion.models import BridgeEvent, BuildIntent, WorldSnapshot
 from factorio_companion.reasoners import Reasoner, ReasonerDecision
 
 from .catalog_index import CatalogIndex, display_name
+from .operations import OUTPUT_ANCHOR, ROBOTS_PER_ROBOPORT
 
 MISSION_KIND = "stock_campaign"
 MAX_ITEMS = 8
@@ -42,13 +45,22 @@ class StockTarget:
     item: str
     count: int
     have: int
+    # The chest the line leaves its product in; empty for the usual one.
+    output_chest: str = ""
 
     @property
     def rate(self) -> float:
         return stock_rate(self.count)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"item": self.item, "count": self.count, "rate": self.rate}
+        data: dict[str, Any] = {
+            "item": self.item,
+            "count": self.count,
+            "rate": self.rate,
+        }
+        if self.output_chest:
+            data["output_chest"] = self.output_chest
+        return data
 
 
 def stock_rate(count: int) -> float:
@@ -188,6 +200,8 @@ def resolve_stock_order(
             return obstacle
 
     operations: tuple[dict[str, Any], ...] = ()
+    provider = ""
+    robots: list[str] = []
     if decision.stock_robots:
         roboports = sorted(
             entity.name
@@ -206,15 +220,40 @@ def resolve_stock_order(
                 "robots.",
                 "missing material: roboport",
             )
-        operations = (
+        roboport_stock = supply.get(index.catalog.entities[held[0]].item or held[0], 0)
+        # One roboport beside each line's output chest, as far as the depot's
+        # roboports go. The planner drops one whose chest another covers.
+        anchors = [f"{OUTPUT_ANCHOR}{target.item}" for target in build] or ["depot"]
+        operations = tuple(
             {
                 "op": "place",
-                "id": "mall-roboport",
+                "id": f"mall-roboport-{number}",
                 "entity": held[0],
                 "count": 1,
-                "near": "depot",
+                "near": anchor,
                 "arrangement": "grid",
-            },
+            }
+            for number, anchor in enumerate(anchors[:roboport_stock], start=1)
+        )
+        providers = sorted(
+            entity.name
+            for entity in index.catalog.entities.values()
+            if entity.type == "logistic-container"
+            and entity.logistic_mode == "passive-provider"
+            and entity.available
+            and supply.get(entity.item or entity.name, 0) >= len(build) > 0
+        )
+        if providers:
+            provider = providers[0]
+            build = [
+                StockTarget(target.item, target.count, target.have, provider)
+                for target in build
+            ]
+        robots = sorted(
+            display_name(entity.item or entity.name) + "s"
+            for entity in index.catalog.entities.values()
+            if entity.type in ROBOTS_PER_ROBOPORT
+            and supply.get(entity.item or entity.name, 0) > 0
         )
 
     sentences: list[str] = []
@@ -226,16 +265,27 @@ def resolve_stock_order(
                 for target in build
             ]
         )
+        chest = f"a {display_name(provider)}" if provider else "a chest"
         sentences.append(
-            f"I'll build a line for {lines}. Each line ends in a chest that is "
+            f"I'll build a line for {lines}. Each line ends in {chest} that is "
             "registered as depot supply, and it keeps running after that."
         )
     if operations:
-        sentences.append(
-            f"I'll also place a {display_name(str(operations[0]['entity']))} "
-            "beside the depot and connect it to power. Loading it with robots "
-            "and swapping in logistic chests is left to you."
+        where = "beside the output chests" if build else "beside the depot"
+        loading = (
+            f"load it with the depot's {_listing(robots)}"
+            if robots
+            else "leave it empty, because the depot holds no robots"
         )
+        sentences.append(
+            f"Then I'll place a {display_name(str(operations[0]['entity']))} "
+            f"{where}, connect it to power and {loading}."
+        )
+        if build and not provider:
+            sentences.append(
+                "The depot holds no passive provider chests, so robots cannot "
+                "take from the output chests until you swap them."
+            )
     if stocked:
         sentences.append(
             f"The depot already holds {stocked_text}, so that needs no work."

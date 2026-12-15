@@ -312,6 +312,9 @@ class EntitySpec:
     hidden: bool = False
     fluid_capacity: float = 0.0
     ammo_categories: tuple[str, ...] = ()
+    # How a logistic chest takes part in a robot network, such as
+    # "passive-provider" or "requester". Empty for everything else.
+    logistic_mode: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> EntitySpec:
@@ -353,6 +356,7 @@ class EntitySpec:
             ammo_categories=tuple(
                 str(value) for value in data.get("ammo_categories") or ()
             ),
+            logistic_mode=str(data.get("logistic_mode") or ""),
             width=max(
                 1,
                 math.ceil(

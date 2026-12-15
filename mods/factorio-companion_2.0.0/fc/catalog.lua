@@ -481,6 +481,8 @@ function bridge_catalog(payload)
          inserter_reach = inserter_reach(prototype),
          inserter_bulk = mission_api.safe_property(prototype, "bulk", nil),
          inventory_size = container_inventory_size(prototype),
+         logistic_mode = prototype.type == "logistic-container" and
+           mission_api.safe_property(prototype, "logistic_mode", nil) or nil,
          energy_source = prototype_energy_source(prototype),
          hidden = mission_api.safe_property(prototype, "hidden", false),
          fluid_capacity = mission_api.safe_property(prototype, "fluid_capacity", nil),

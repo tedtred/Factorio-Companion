@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import time
+from dataclasses import replace
 from collections import defaultdict
 from typing import Any
 
@@ -184,6 +185,11 @@ class CompactSolidProductionCompiler:
                         max(1, int(goal.constraints.get("minimum_output_buffers", 1)))
                         if is_final
                         else 1
+                    ),
+                    output_buffer=(
+                        str(goal.constraints.get("output_buffer_entity", ""))
+                        if is_final
+                        else ""
                     ),
                 )
             )
@@ -402,7 +408,13 @@ class CompactSolidProductionCompiler:
         minimum_output_buffers: int,
         *,
         block_id: str = "",
+        output_buffer: str = "",
     ) -> PreparedBlock:
+        if output_buffer:
+            logistics = replace(
+                logistics,
+                chest_name=self._output_buffer(catalog, logistics, output_buffer),
+            )
         ingredients = tuple(
             value for value in node.recipe.ingredients if value.type == "item"
         )
@@ -578,6 +590,30 @@ class CompactSolidProductionCompiler:
             instances,
             routes,
         )
+
+    @staticmethod
+    def _output_buffer(
+        catalog: PrototypeCatalog,
+        logistics: SolidLogistics,
+        requested: str,
+    ) -> str:
+        """The chest a block's product is left in.
+
+        A caller may ask for another one-tile chest, such as a passive
+        provider chest for a robot mall. Anything else keeps the usual chest.
+        """
+
+        usual = catalog.entities.get(logistics.chest_name)
+        spec = catalog.entities.get(requested) if requested else None
+        if (
+            spec is None
+            or not spec.available
+            or spec.type not in {"container", "logistic-container"}
+            or (spec.width, spec.height)
+            != ((usual.width, usual.height) if usual is not None else (1, 1))
+        ):
+            return logistics.chest_name
+        return spec.name
 
     def _compose_candidate(
         self,

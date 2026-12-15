@@ -325,6 +325,8 @@ class ComposedOperationsPlannerTests(unittest.TestCase):
         blockers=None,
         catalog=None,
         site=None,
+        verification=None,
+        inputs=None,
     ):
         from factorio_companion.capabilities.composed_operations import (
             ComposedOperationsCapabilityPlanner,
@@ -356,10 +358,15 @@ class ComposedOperationsPlannerTests(unittest.TestCase):
             10,
             "construction",
             "Place things.",
-            verification={"domain": "composed-operations", "operations": operations},
+            verification={
+                "domain": "composed-operations",
+                "operations": operations,
+                **(verification or {}),
+            },
         )
         snapshot = WorldSnapshot.from_dict(
             {
+                "input_endpoints": inputs or [],
                 "supply_chests": {
                     "player": [
                         {
@@ -554,6 +561,124 @@ class ComposedOperationsPlannerTests(unittest.TestCase):
         self.assertEqual(len(positions), len(set(positions)))
         radars = [a for a in plan.actions if a.payload["entity"] == "radar"]
         self.assertTrue(all(action.depends_on for action in radars))
+
+    def mall_roboports(self, inventory, outputs):
+        """Roboport steps beside the registered output chest of each item."""
+
+        return self.planner(
+            [
+                {
+                    "op": "place",
+                    "id": f"mall-roboport-{number}",
+                    "entity": "roboport",
+                    "count": 1,
+                    "near": f"output:{item}",
+                }
+                for number, item in enumerate(outputs, start=1)
+            ],
+            {"medium-electric-pole": 50, **inventory},
+            verification={"load_robots": True},
+            inputs=[
+                {
+                    "id": f"fc-mission-input-mission-1-stage-{item}-01",
+                    "item": item,
+                    "rate_per_minute": 10,
+                    "unit_number": 100 + number,
+                    "position": {"x": x, "y": y},
+                    "direction": 0,
+                    "force": "player",
+                    "surface": "nauvis",
+                    "owner_player": 1,
+                    "egress_direction": 4,
+                    "egress_inserter_position": {"x": x + 1, "y": y},
+                    "egress_belt_position": {"x": x + 2, "y": y},
+                }
+                for number, (item, (x, y)) in enumerate(outputs.items())
+            ],
+        )
+
+    def test_one_roboport_serves_output_chests_that_are_close_together(self):
+        planner, sketch, capabilities = self.mall_roboports(
+            {"roboport": 4, "logistic-robot": 50, "construction-robot": 10},
+            {"transport-belt": (30.5, 10.5), "inserter": (36.5, 10.5)},
+        )
+        self.assertEqual(planner.supports(sketch, capabilities), (True, ()))
+
+        plan = planner.compile(sketch, capabilities)
+
+        roboports = [
+            a
+            for a in plan.actions
+            if a.type == "build" and a.payload["entity"] == "roboport"
+        ]
+        self.assertEqual(len(roboports), 1)
+        position = roboports[0].payload["position"]
+        self.assertLess(abs(position["x"] - 30.5) + abs(position["y"] - 10.5), 20)
+        # Nothing stands on the run a later line takes the belts out along.
+        occupied = {
+            (preview["position"]["x"], preview["position"]["y"])
+            for preview in plan.entity_previews
+        }
+        self.assertFalse(occupied & {(31.5 + step, 10.5) for step in range(6)})
+        loads = {
+            a.payload["item"]: a for a in plan.actions if a.type == "load_ammo"
+        }
+        self.assertEqual(
+            {item: a.payload["count"] for item, a in loads.items()},
+            {"logistic-robot": 50, "construction-robot": 10},
+        )
+        self.assertEqual(loads["logistic-robot"].payload["entity"], "roboport")
+        self.assertEqual(loads["logistic-robot"].payload["position"], position)
+        self.assertEqual(loads["logistic-robot"].depends_on, (roboports[0].id,))
+        self.assertEqual(plan.required_items["logistic-robot"], 50)
+        self.assertIn("loaded with", plan.summary)
+
+    def test_distant_output_chests_each_get_a_roboport_and_share_the_robots(self):
+        planner, sketch, capabilities = self.mall_roboports(
+            {"roboport": 4, "logistic-robot": 50},
+            {"transport-belt": (-40.5, 30.5), "inserter": (40.5, 30.5)},
+        )
+
+        plan = planner.compile(sketch, capabilities)
+
+        self.assertEqual(plan.required_items["roboport"], 2)
+        loads = [a for a in plan.actions if a.type == "load_ammo"]
+        self.assertEqual([a.payload["count"] for a in loads], [25, 25])
+
+    def test_a_roboport_without_robots_in_the_depot_is_built_empty_and_says_so(self):
+        planner, sketch, capabilities = self.mall_roboports(
+            {"roboport": 1}, {"inserter": (30.5, 10.5)}
+        )
+
+        plan = planner.compile(sketch, capabilities)
+
+        self.assertFalse([a for a in plan.actions if a.type == "load_ammo"])
+        self.assertIn("no robots", plan.summary)
+
+    def test_an_output_anchor_needs_a_registered_output(self):
+        from factorio_companion.contracts.errors import MissionStrategyRequired
+
+        # The belt line registered its chest; the inserter line never did.
+        planner, sketch, capabilities = self.mall_roboports(
+            {"roboport": 1}, {"transport-belt": (30.5, 10.5)}
+        )
+        planner.stage = replace(
+            planner.stage,
+            verification={
+                **planner.stage.verification,
+                "operations": [
+                    {
+                        "op": "place",
+                        "id": "mall-roboport-1",
+                        "entity": "roboport",
+                        "count": 1,
+                        "near": "output:inserter",
+                    }
+                ],
+            },
+        )
+        with self.assertRaisesRegex(MissionStrategyRequired, "inserter"):
+            planner.compile(sketch, capabilities)
 
     def test_unpowered_entities_need_no_poles(self):
         planner, sketch, capabilities = self.planner(
