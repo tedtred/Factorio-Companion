@@ -701,7 +701,7 @@ mission_api.verify_site_work = function(plan, surface, force)
   end
   return "complete", "verified " .. tostring(removed) .. " removals, " ..
     tostring(upgraded) .. " upgrades, " .. tostring(repaired) ..
-    " repairs, and " .. tostring(loaded) .. " loaded turrets"
+    " repairs, and " .. tostring(loaded) .. " loaded turrets or vehicles"
 end
 
 local PREVIEW_COLORS = {

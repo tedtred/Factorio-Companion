@@ -11,6 +11,10 @@ from factorio_companion.planning.catalog import PrototypeCatalog
 from .routing import box_tiles
 from .types import PatchTooSmall, RailPlanningError, RailServiceGeometry
 
+# Tiles kept between an ore patch and the edge of the approved zone, so the
+# drills, their belts and their poles all fit inside.
+PATCH_ZONE_MARGIN = 8.0
+
 
 class RailResourcePlanner:
     def __init__(
@@ -62,6 +66,7 @@ class RailResourcePlanner:
         self,
         rates: dict[str, float],
         center: Position,
+        zone: dict[str, Any] | None = None,
     ) -> dict[str, dict[str, Any]]:
         candidates = self.patch_candidates()
         selected: dict[str, dict[str, Any]] = {}
@@ -79,6 +84,11 @@ class RailResourcePlanner:
                 raise RailPlanningError(
                     f"no surveyed {item} patch has {required} usable samples"
                 )
+            # A patch cut off by the edge of the survey is only partly known,
+            # and a mine on it would reach past the approved zone. Take one
+            # that lies wholly inside whenever there is one.
+            inside = [patch for patch in capable if self.patch_in_zone(patch, zone)]
+            capable = inside or capable
             north = [
                 patch
                 for patch in capable
@@ -96,6 +106,24 @@ class RailResourcePlanner:
             )
         self.selected_patches = selected
         return selected
+
+    @staticmethod
+    def patch_in_zone(
+        patch: dict[str, Any],
+        zone: dict[str, Any] | None,
+        margin: float = PATCH_ZONE_MARGIN,
+    ) -> bool:
+        if zone is None:
+            return True
+        try:
+            return (
+                float(patch["minimum_x"]) >= float(zone["left_top_x"]) + margin
+                and float(patch["maximum_x"]) <= float(zone["right_bottom_x"]) - margin
+                and float(patch["minimum_y"]) >= float(zone["left_top_y"]) + margin
+                and float(patch["maximum_y"]) <= float(zone["right_bottom_y"]) - margin
+            )
+        except (KeyError, TypeError, ValueError):
+            return True
 
     def sample_count_in_patch(
         self,

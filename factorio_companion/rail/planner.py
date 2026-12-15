@@ -276,11 +276,11 @@ class RailOutpostCapabilityPlanner:
             self.snapshot.players[0] if self.snapshot.players else None,
         )
         center = self.geometry.planning_center(owner)
-        patches = self.resources.select_patches(rates, center)
         zone = self.geometry.surveyed_zone(
             self.geometry.mission_zone(sketch.surfaces[0]),
             context,
         )
+        patches = self.resources.select_patches(rates, center, zone)
         blocked_world = site_blocked_tiles(context)
         blocked_world.update(foreign_belt_egress_tiles(context))
         water = water_tiles(context)

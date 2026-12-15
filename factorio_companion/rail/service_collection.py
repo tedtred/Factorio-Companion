@@ -311,6 +311,14 @@ def plan_collection_backbone(
             ):
                 diagnostics.append(f"x={trunk_x} exit={exit_y} has no route")
                 continue
+            if _turns_into_tunnel(backbone):
+                # The lane out starts with a tunnel at the collection's last
+                # tile, pointing another way than the collection arrives. A
+                # tunnel entrance only takes a belt from straight behind.
+                diagnostics.append(
+                    f"x={trunk_x} exit={exit_y} would side-load a tunnel entrance"
+                )
+                continue
             candidates.append((len(backbone), trunk_x, exit_y, tuple(backbone)))
     if not candidates:
         raise RailPlanningError(
@@ -318,6 +326,39 @@ def plan_collection_backbone(
             f"{group_index} collection backbone: " + "; ".join(diagnostics[:8])
         )
     return min(candidates, key=lambda candidate: candidate[:3])[3]
+
+
+def _turns_into_tunnel(steps: tuple[BeltRouteStep, ...]) -> bool:
+    """Whether a belt in the route runs into the side of a tunnel entrance."""
+
+    for current, following in zip(steps, steps[1:], strict=False):
+        if (
+            following.entity != "underground-belt"
+            or following.belt_to_ground_type != "input"
+            or following.direction is None
+        ):
+            continue
+        if current.entity == "underground-belt" and (
+            current.belt_to_ground_type == "input"
+        ):
+            continue
+        arriving = (
+            int(current.direction)
+            if current.direction is not None
+            else direction_between(
+                Position(
+                    math.floor(current.position.x) + 0.5,
+                    math.floor(current.position.y) + 0.5,
+                ),
+                Position(
+                    math.floor(following.position.x) + 0.5,
+                    math.floor(following.position.y) + 0.5,
+                ),
+            )
+        )
+        if arriving != int(following.direction):
+            return True
+    return False
 
 
 def plan_collection_backbones(state: RailServiceState) -> None:
