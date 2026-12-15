@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from factorio_companion.capabilities.mining_policy import select_mining_chest
+from factorio_companion.domain.json_values import freeze_json_object
 from factorio_companion.headless import FRESH_TEST_MARKER_MOD, HeadlessScenario
 from factorio_companion.models import Position
 from scripts.run_headless_fresh_campaign import (
@@ -17,6 +18,7 @@ from scripts.run_headless_fresh_campaign import (
     resolve_artifact_dir,
     resume_working_copy,
     supply_deficits,
+    write_json,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -309,6 +311,46 @@ class FreshWorldHarnessTests(unittest.TestCase):
         self.assertEqual(evidence["electric_network_id"], 9)
         self.assertEqual(evidence["power"]["capacity_watts"], 1_800_000)
         self.assertEqual(evidence["power"]["reserve_ratio"], 0.5)
+
+    def test_power_gate_evidence_from_a_real_observation_can_be_saved(self):
+        # Live observations are frozen all the way down; the gate copies only
+        # the top level, so the progress file has to cope with the rest.
+        class Bridge:
+            def site_context(self, *_args, **_kwargs):
+                return {
+                    "power_producers": [
+                        {"name": "steam-engine", "electric_network_id": 9},
+                        {"name": "steam-engine", "electric_network_id": 9},
+                    ]
+                }
+
+            def observe(self, *_args, **_kwargs):
+                return SimpleNamespace(
+                    data=freeze_json_object(
+                        {
+                            "machine_status": {"no_power": 0, "low_power": 0},
+                            "power": {
+                                "generated_watts": 900_000,
+                                "networks": [{"id": 9, "sources": {"steam": 2}}],
+                            },
+                        }
+                    )
+                )
+
+        evidence = assert_power_gate(
+            Bridge(),
+            SimpleNamespace(center=Position(0, 0)),
+        )
+        json.dumps(evidence)  # results holding it are printed with plain json
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "progress.json"
+            write_json(path, {"power_gate": evidence})
+            saved = json.loads(path.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            saved["power_gate"]["power"]["networks"],
+            [{"id": 9, "sources": {"steam": 2}}],
+        )
 
     def test_power_gate_waits_for_consumers_to_stabilize_after_fueling(self):
         class Bridge:

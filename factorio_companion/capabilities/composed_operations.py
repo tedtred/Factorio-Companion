@@ -61,6 +61,7 @@ from factorio_companion.toolbox.operations import (
     AddMachinesOperation,
     ConnectPowerOperation,
     FortifyOperation,
+    Operation,
     OperationError,
     PlaceOperation,
     TransferOperation,
@@ -279,13 +280,13 @@ class ComposedOperationsCapabilityPlanner:
             and self.catalog.entities[operation.entity].type in STEAM_TYPES
         ]
         steam_centre: Tile | None = None
-        for operation in operations:
+        for index, operation in enumerate(operations):
             if isinstance(operation, FortifyOperation):
                 draft.anchors[operation.id] = self._fortify(
                     draft, operation, surface, notes
                 )
             elif isinstance(operation, ConnectPowerOperation):
-                self._connect_power(draft, operation)
+                self._connect_power(draft, operation, operations[:index])
             elif isinstance(operation, TransferOperation):
                 self._transfer(draft, operation)
             elif operation in steam_operations:
@@ -808,7 +809,12 @@ class ComposedOperationsCapabilityPlanner:
             key=lambda spec: (supply.get(spec.item or spec.name, 0) <= 0, spec.name),
         )
 
-    def _connect_power(self, draft: _Draft, operation: ConnectPowerOperation) -> None:
+    def _connect_power(
+        self,
+        draft: _Draft,
+        operation: ConnectPowerOperation,
+        earlier: tuple[Operation, ...] = (),
+    ) -> None:
         targets = [
             value
             for value in draft.own_entities
@@ -816,6 +822,19 @@ class ComposedOperationsCapabilityPlanner:
             and (not operation.entity or value.get("name") == operation.entity)
         ]
         if not targets:
+            # A model often adds this step after placing something, to be
+            # safe. Steps that build already wire their own electricity, so
+            # there is nothing left to connect and nothing to refuse.
+            for built in earlier:
+                if isinstance(built, ConnectPowerOperation | FortifyOperation):
+                    continue
+                if (
+                    not operation.entity
+                    or not built.entity
+                    or built.entity == operation.entity
+                ):
+                    draft.anchors[operation.id] = draft.anchors[built.id]
+                    return
             raise PlacementError(
                 f"no {operation.entity or 'machine'} without power was "
                 "found in the approved zone"
