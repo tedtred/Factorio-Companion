@@ -455,6 +455,37 @@ class ComposedOperationsPlannerTests(unittest.TestCase):
             )
         self.assertNotIn((30, 25), tiles[1:])
 
+    def test_connect_power_plan_survives_pole_binding_without_empty_packages(self):
+        from factorio_companion.capabilities.site_support import (
+            bind_explicit_power_connections,
+        )
+        from factorio_companion.contracts.compiled_execution import (
+            encode_compiled_execution,
+        )
+
+        machines = [
+            self.machine(x, "iron-gear-wheel", True) for x in (20.5, 24.5, 28.5, 32.5)
+        ]
+        site = self.site(machines)
+        planner, sketch, capabilities = self.planner(
+            [{"op": "connect_power", "id": "east"}],
+            {"medium-electric-pole": 50},
+            site=site,
+        )
+        plan = planner.compile(sketch, capabilities)
+        self.assertGreater(len(plan.work_packages), 1)
+
+        bound = bind_explicit_power_connections(plan, planner.catalog, site)
+
+        # One pole chain belongs to one package; nothing empty is left behind.
+        self.assertTrue(bound.work_packages)
+        self.assertTrue(all(package.action_ids for package in bound.work_packages))
+        self.assertEqual(
+            sorted(a for package in bound.work_packages for a in package.action_ids),
+            sorted(action.id for action in bound.actions),
+        )
+        encode_compiled_execution(bound.to_dict())
+
     def test_connect_power_is_refused_without_a_source_or_a_dark_machine(self):
         from factorio_companion.contracts.errors import MissionStrategyRequired
 
