@@ -57,6 +57,13 @@ FC_REASONER=openai
 OPENAI_API_KEY=sk-...
 ```
 
+   Or use Claude (needs `pip install 'factorio-companion[claude]'`):
+
+```text
+FC_REASONER=claude
+ANTHROPIC_API_KEY=sk-ant-...
+```
+
 4. Start the pinned Factorio server and companion:
 
 ```powershell

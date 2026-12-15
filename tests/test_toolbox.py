@@ -101,7 +101,7 @@ class InterpreterTests(unittest.TestCase):
         self.assertEqual(decision.intent, "refuse")
         self.assertIn("locked recipe", decision.missing_capability)
 
-    def test_fluid_recipe_is_refused_offline(self):
+    def test_fluid_recipe_is_planned_offline(self):
         data = json.loads(FIXTURE.read_text(encoding="utf-8"))
         for recipe in data["catalog"]["recipes"]:
             if recipe["name"] == "sulfur":
@@ -116,8 +116,9 @@ class InterpreterTests(unittest.TestCase):
         decision = CatalogReasoner(source).decide(
             event, WorldSnapshot.from_dict({}), []
         )
-        self.assertEqual(decision.intent, "refuse")
-        self.assertIn("fluid recipe", decision.missing_capability)
+        self.assertEqual(decision.intent, "create_mission")
+        self.assertEqual(decision.completion_target, "sulfur")
+        self.assertEqual(decision.completion_amount, 30)
 
     def test_placement_becomes_operations_without_geometry(self):
         decision = decide("Put up a radar", {"radar": 2})
@@ -225,6 +226,8 @@ class OperationTests(unittest.TestCase):
     def test_decision_tools_offer_compose_and_refuse(self):
         names = {tool["name"] for tool in OPENAI_DECISION_TOOLS}
         self.assertLessEqual({"compose_operations", "refuse"}, names)
+        # A fixed skill with no planner behind it always ended in a refusal.
+        self.assertNotIn("choose_factory_skill", names)
 
 
 class PlacerTests(unittest.TestCase):
@@ -315,7 +318,13 @@ class HonestEndingTests(unittest.TestCase):
 
 class ComposedOperationsPlannerTests(unittest.TestCase):
     def planner(
-        self, operations, inventory, power_poles=True, blockers=None, catalog=None
+        self,
+        operations,
+        inventory,
+        power_poles=True,
+        blockers=None,
+        catalog=None,
+        site=None,
     ):
         from factorio_companion.capabilities.composed_operations import (
             ComposedOperationsCapabilityPlanner,
@@ -360,7 +369,8 @@ class ComposedOperationsPlannerTests(unittest.TestCase):
                         }
                     ]
                 },
-                "site_context": {
+                "site_context": site
+                or {
                     "blockers": blockers
                     or [{"position": {"x": -7.5, "y": -17.5}}],
                     "power_poles": (
@@ -570,6 +580,167 @@ class ComposedOperationsPlannerTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(MissionStrategyRequired, "no power pole"):
             planner.compile(sketch, capabilities)
+
+    @staticmethod
+    def machine(x, recipe="", no_power=False):
+        return {
+            "name": "assembling-machine-2",
+            "type": "assembling-machine",
+            "force": "player",
+            "position": {"x": x, "y": 20.5},
+            "bounding_box": {
+                "left_top": {"x": x - 1.2, "y": 19.3},
+                "right_bottom": {"x": x + 1.2, "y": 21.7},
+            },
+            "recipe": recipe,
+            "no_power": no_power or None,
+        }
+
+    def site(self, machines, producers=True):
+        return {
+            "blockers": machines,
+            "power_poles": [
+                {"position": {"x": 0.5, "y": -10.5}, "electric_network_id": 1},
+                # A pole nobody feeds must not be mistaken for power.
+                {"position": {"x": 30.5, "y": 25.5}, "electric_network_id": 2},
+            ],
+            "power_producers": (
+                [{"name": "steam-engine", "electric_network_id": 1}]
+                if producers
+                else []
+            ),
+        }
+
+    def test_connect_power_runs_poles_from_live_power_to_dark_machines(self):
+        machines = [self.machine(x, "iron-gear-wheel", True) for x in (20.5, 24.5)]
+        planner, sketch, capabilities = self.planner(
+            [{"op": "connect_power", "id": "east"}],
+            {"medium-electric-pole": 50},
+            site=self.site(machines),
+        )
+        self.assertEqual(planner.supports(sketch, capabilities), (True, ()))
+
+        plan = planner.compile(sketch, capabilities)
+
+        self.assertEqual(set(plan.required_items), {"medium-electric-pole"})
+        covering = [a for a in plan.actions if a.payload.get("must_power")]
+        promised = {
+            target["position"]["x"]
+            for action in covering
+            for target in action.payload["must_power"]
+        }
+        self.assertEqual(promised, {20.5, 24.5})
+        # Every pole is within wire reach of the one before it, back to power.
+        tiles = [(0, -11)] + [
+            (int(a.payload["position"]["x"] - 0.5), int(a.payload["position"]["y"] - 0.5))
+            for a in plan.actions
+        ]
+        for tile in tiles[1:]:
+            self.assertTrue(
+                any(
+                    0 < (tile[0] - other[0]) ** 2 + (tile[1] - other[1]) ** 2 <= 81
+                    for other in tiles
+                )
+            )
+        self.assertNotIn((30, 25), tiles[1:])
+
+    def test_connect_power_plan_survives_pole_binding_without_empty_packages(self):
+        from factorio_companion.capabilities.site_support import (
+            bind_explicit_power_connections,
+        )
+        from factorio_companion.contracts.compiled_execution import (
+            encode_compiled_execution,
+        )
+
+        machines = [
+            self.machine(x, "iron-gear-wheel", True) for x in (20.5, 24.5, 28.5, 32.5)
+        ]
+        site = self.site(machines)
+        planner, sketch, capabilities = self.planner(
+            [{"op": "connect_power", "id": "east"}],
+            {"medium-electric-pole": 50},
+            site=site,
+        )
+        plan = planner.compile(sketch, capabilities)
+        self.assertGreater(len(plan.work_packages), 1)
+
+        bound = bind_explicit_power_connections(plan, planner.catalog, site)
+
+        # One pole chain belongs to one package; nothing empty is left behind.
+        self.assertTrue(bound.work_packages)
+        self.assertTrue(all(package.action_ids for package in bound.work_packages))
+        self.assertEqual(
+            sorted(a for package in bound.work_packages for a in package.action_ids),
+            sorted(action.id for action in bound.actions),
+        )
+        encode_compiled_execution(bound.to_dict())
+
+    def test_connect_power_is_refused_without_a_source_or_a_dark_machine(self):
+        from factorio_companion.contracts.errors import MissionStrategyRequired
+
+        dark = [self.machine(20.5, "iron-gear-wheel", True)]
+        planner, sketch, capabilities = self.planner(
+            [{"op": "connect_power", "id": "a"}],
+            {"medium-electric-pole": 50},
+            site=self.site(dark, producers=False),
+        )
+        with self.assertRaisesRegex(MissionStrategyRequired, "no working power source"):
+            planner.compile(sketch, capabilities)
+        planner, sketch, capabilities = self.planner(
+            [{"op": "connect_power", "id": "a"}],
+            {"medium-electric-pole": 50},
+            site=self.site([self.machine(20.5, "iron-gear-wheel")]),
+        )
+        with self.assertRaisesRegex(MissionStrategyRequired, "without power"):
+            planner.compile(sketch, capabilities)
+
+    def test_add_machines_copies_the_existing_machine_and_recipe(self):
+        planner, sketch, capabilities = self.planner(
+            [{"op": "add_machines", "id": "more", "recipe": "copper-cable", "count": 4}],
+            {"assembling-machine-2": 4, "medium-electric-pole": 50},
+            site=self.site([self.machine(20.5, "copper-cable")]),
+        )
+        self.assertEqual(planner.supports(sketch, capabilities), (True, ()))
+
+        plan = planner.compile(sketch, capabilities)
+
+        machines = [
+            a for a in plan.actions if a.payload["entity"] == "assembling-machine-2"
+        ]
+        self.assertEqual(len(machines), 4)
+        self.assertEqual({a.payload["recipe"] for a in machines}, {"copper-cable"})
+        self.assertTrue(all(a.payload["requires_power"] for a in machines))
+        self.assertTrue(all(a.depends_on for a in machines))
+        # Beside the existing machine, in one row, never on top of it.
+        xs = sorted(a.payload["position"]["x"] for a in machines)
+        self.assertEqual(len({a.payload["position"]["y"] for a in machines}), 1)
+        self.assertEqual({a.payload["position"]["y"] for a in machines}, {20.5})
+        self.assertEqual(xs, [24.5, 27.5, 30.5, 33.5])
+
+    def test_add_machines_needs_an_existing_machine_on_that_recipe(self):
+        from factorio_companion.contracts.errors import MissionStrategyRequired
+
+        planner, sketch, capabilities = self.planner(
+            [{"op": "add_machines", "id": "a", "recipe": "copper-cable", "count": 2}],
+            {"assembling-machine-2": 4, "medium-electric-pole": 50},
+            site=self.site([self.machine(20.5, "iron-gear-wheel")]),
+        )
+        with self.assertRaisesRegex(MissionStrategyRequired, "nothing to add to"):
+            planner.compile(sketch, capabilities)
+
+
+class StepVocabularyTests(unittest.TestCase):
+    def test_new_kinds_parse_and_describe_themselves(self):
+        power, more = parse_operations(
+            [
+                {"op": "connect_power", "id": "p", "entity": "", "count": 0},
+                {"op": "add_machines", "id": "m", "recipe": "copper-cable", "count": 4},
+            ]
+        )
+        self.assertIn("without power", power.describe())
+        self.assertEqual(more.describe(), "4 more machines making copper-cable")
+        with self.assertRaises(OperationError):
+            parse_operations([{"op": "add_machines", "id": "m", "count": 4}])
 
 
 if __name__ == "__main__":

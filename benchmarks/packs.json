@@ -15,9 +15,9 @@
     {
       "id": "aai",
       "title": "AAI suite (Kyle's last played set)",
-      "mods": ["aai-industry", "flib"],
+      "mods": ["aai-industry"],
       "bundled": false,
-      "notes": "Put the mod archives in benchmarks/mods/aai/. Every archive in that folder is enabled; aai-industry and flib are the minimum. Kyle's set: AAI Containers & Warehouses, Industry, Loaders (+ Reduced Cost), Programmable Structures, Programmable Vehicles (+ Crafting Group), Signal Transmission, Signals, the AAI Vehicles (Chaingunner, Flame Tank, Flame Tumbler, Hauler, Ironclad, Laser Tank, Miner, Warden), Zones, aai_motor_reskin, Factorio Library, Informatron, Merging Chests, Shield Projector."
+      "notes": "Put the mod archives in benchmarks/mods/aai/. Every archive in that folder is enabled; aai-industry is the minimum (the 2.1 releases no longer depend on flib). Kyle's set: AAI Containers & Warehouses, Industry, Loaders (+ Reduced Cost), Programmable Structures, Programmable Vehicles (+ Crafting Group), Signal Transmission, Signals, the AAI Vehicles (Chaingunner, Flame Tank, Flame Tumbler, Hauler, Ironclad, Laser Tank, Miner, Warden), Zones, aai_motor_reskin, Factorio Library, Informatron, Merging Chests, Shield Projector."
     }
   ]
 }

@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from .claude_reasoner import DEFAULT_CLAUDE_MODEL, ClaudeTransport
 from .domain.orders import choose_skill, parse_site_order
 from .foreman_tools import (
     ForemanToolRegistry,
@@ -187,32 +188,6 @@ OPENAI_DECISION_TOOLS = [
     },
     {
         "type": "function",
-        "name": "choose_factory_skill",
-        "description": "Choose the closest existing deterministic factory skill.",
-        "parameters": {
-            "type": "object",
-            "additionalProperties": False,
-            "properties": {
-                "skill": {
-                    "type": "string",
-                    "enum": [
-                        "fix_power",
-                        "expand_smelting",
-                        "start_red_science",
-                        "start_green_science",
-                        "defend_base",
-                        "progress_to_blue_science",
-                    ],
-                },
-                "title": {"type": "string"},
-                "reason": {"type": "string"},
-            },
-            "required": ["skill", "title", "reason"],
-        },
-        "strict": True,
-    },
-    {
-        "type": "function",
         "name": "update_task",
         "description": "Acknowledge a requested update to an existing task. Validation and plan revision happen separately.",
         "parameters": {
@@ -266,7 +241,18 @@ def _observation_tool(name: str, description: str) -> dict[str, Any]:
 OPENAI_OBSERVATION_TOOLS = [
     _observation_tool("inspect_factory", "Inspect a bounded overview of the player's current factory."),
     _observation_tool("inspect_production", "Inspect recent item and fluid production rates."),
-    _observation_tool("inspect_power", "Inspect electric-network health and machine power status."),
+    _observation_tool(
+        "inspect_power",
+        "Inspect electric-network health, power sources and machine power status.",
+    ),
+    _observation_tool(
+        "inspect_machines",
+        "List the machines already built, grouped by recipe: how many, the "
+        "status the player sees on them (working, no_power, no ingredients...), "
+        "what one machine makes and needs per minute at full speed, and which "
+        "power sources exist. Call this before answering or acting on any "
+        "request about existing machines.",
+    ),
     _observation_tool("inspect_logistics", "Inspect companion supplies and logistic-network availability."),
     _observation_tool("inspect_workers", "Inspect companion workers, assignments, and blockers."),
     _observation_tool("inspect_threats", "Inspect pollution and nearby enemy pressure."),
@@ -504,6 +490,21 @@ class OpenAIReasoner:
                     "For build requests, gather enough evidence and call create_goal. "
                     "When no production planner fits, such as placing buildings, call compose_operations "
                     "with typed steps. "
+                    "For any request about machines that already exist, call inspect_machines "
+                    "first and work from what it lists; never ask the player for something an "
+                    "inspection tool can tell you. "
+                    "A question such as why a machine is idle is answered with reply: name the "
+                    "cause you inspected and offer the fix, but start no work the player did not "
+                    "ask for. "
+                    "To raise the output of something already being made (double it, 50% more), "
+                    "call create_goal for that item with only the extra rate, worked out from the "
+                    "existing machines' full-speed output; existing machines stay as they are. "
+                    "To add a stated number of machines beside existing ones, call "
+                    "compose_operations with an add_machines step. "
+                    "To give electricity to machines whose status is no_power, call "
+                    "compose_operations with a connect_power step; it runs poles from the "
+                    "nearest live power source, however far away, so refuse only when "
+                    "inspect_machines shows no power source at all. "
                     "If the request is ambiguous, call ask_clarifying_question. "
                     "If no tool can carry it out, call refuse and name the missing ability, research "
                     "or material. Never promise work you have no tool for. "
@@ -573,6 +574,10 @@ class OpenAIReasoner:
             normalized.setdefault("player_index", player_index)
             normalized.setdefault("force", force)
             normalized.setdefault("surface", surface)
+            if player is not None and name in {"inspect_machines", "inspect_power"}:
+                # Where the player stood when they spoke. The mod prefers the
+                # live player and falls back to this when none is connected.
+                normalized.setdefault("center", player.position.to_dict())
             if self.tool_registry is not None:
                 return self.tool_registry.execute(name, normalized, context)
             if self.tool_executor is None:
@@ -616,6 +621,36 @@ class OpenAIReasoner:
             raise RuntimeError(f"OpenAI Responses API error {exc.code}: {detail}") from exc
 
 
+class ClaudeReasoner(OpenAIReasoner):
+    """``OpenAIReasoner`` with the model call swapped for Claude."""
+
+    def __init__(
+        self,
+        api_key: str = "",
+        model: str = DEFAULT_CLAUDE_MODEL,
+        timeout: float = 120.0,
+        reasoning_effort: str = "medium",
+        tool_executor: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+        tool_registry: ForemanToolRegistry | None = None,
+        state_store: CompanionStateStore | None = None,
+        max_tool_rounds: int = 6,
+        transport: ClaudeTransport | None = None,
+    ):
+        self.api_key = api_key
+        self.model = model or DEFAULT_CLAUDE_MODEL
+        self.timeout = timeout
+        self.reasoning_effort = reasoning_effort
+        self.store_responses = False
+        self.tool_executor = tool_executor
+        self.tool_registry = tool_registry
+        self.state_store = state_store
+        self.max_tool_rounds = max_tool_rounds
+        self.transport = transport or ClaudeTransport(api_key, timeout=timeout)
+
+    def _post_response(self, payload: dict) -> dict:
+        return self.transport.post(payload)
+
+
 class UnconfiguredExternalReasoner:
     def __init__(self, provider_name: str):
         self.provider_name = provider_name
@@ -628,7 +663,8 @@ class UnconfiguredExternalReasoner:
     ) -> ReasonerDecision:
         raise RuntimeError(
             f"Reasoner provider '{self.provider_name}' is not configured. "
-            "Use FC_REASONER=rule_based or FC_REASONER=openai with OPENAI_API_KEY."
+            "Use FC_REASONER=rule_based, FC_REASONER=openai with OPENAI_API_KEY, "
+            "or FC_REASONER=claude with ANTHROPIC_API_KEY."
         )
 
     def interpret_order(self, event: BridgeEvent, snapshot: WorldSnapshot) -> BuildIntent:
@@ -670,6 +706,8 @@ def create_reasoner(
     tool_registry: ForemanToolRegistry | None = None,
     state_store: CompanionStateStore | None = None,
     wrap_offline: Callable[[Reasoner], Reasoner] | None = None,
+    anthropic_api_key: str = "",
+    anthropic_model: str = "",
 ) -> Reasoner:
     """``wrap_offline`` lets the composition root put a catalog-aware
     interpreter in front of the rule-based reasoner."""
@@ -687,6 +725,18 @@ def create_reasoner(
                 model=model,
                 reasoning_effort=reasoning_effort,
                 store_responses=store_responses,
+                tool_executor=tool_executor,
+                tool_registry=tool_registry,
+                state_store=state_store,
+            ),
+            offline,
+        )
+    if normalized in {"claude", "anthropic"}:
+        return ResilientReasoner(
+            ClaudeReasoner(
+                api_key=anthropic_api_key or os.getenv("ANTHROPIC_API_KEY", ""),
+                model=anthropic_model or DEFAULT_CLAUDE_MODEL,
+                reasoning_effort=reasoning_effort,
                 tool_executor=tool_executor,
                 tool_registry=tool_registry,
                 state_store=state_store,

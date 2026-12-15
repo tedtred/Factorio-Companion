@@ -1340,7 +1340,8 @@ mission_api.bridge_step = function(payload)
           task.blocker = ""
           task.progress_note = resumable_power_wait and
             "Power recovered; retrying structural verification." or
-            "Supply changed; retrying reservation."
+            ("Waiting for supplies (" .. tostring(task_blocker) ..
+              "); retrying reservation.")
           for _, worker in pairs(state.workers or {}) do
             if tostring(worker.current_task or "") == tostring(task.id) and
               worker.status == "blocked" then

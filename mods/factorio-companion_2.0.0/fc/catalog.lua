@@ -874,14 +874,31 @@ function bridge_observe(payload)
   elseif category == "production" then
     data = production_summary(force, surface)
   elseif category == "power" then
-    local center = player and player.position or {x = 0, y = 0}
+    local center = player and player.position or
+      table_to_position(payload.center) or {x = 0, y = 0}
+    local radius = tonumber(payload.radius) or 128
     local machines, power = machine_and_power_summary(
+      force,
+      surface,
+      center,
+      radius
+    )
+    local groups = machine_groups_summary(force, surface, center, radius)
+    -- generated_watts only counts generators; an energy interface or an
+    -- idle network still is a source poles can connect machines to.
+    power.sources = groups.power_sources
+    power.live_networks = groups.live_power_networks
+    power.electric_poles = groups.electric_poles
+    data = {power = power, machine_status = machines}
+  elseif category == "machines" then
+    local center = player and player.position or
+      table_to_position(payload.center) or {x = 0, y = 0}
+    data = machine_groups_summary(
       force,
       surface,
       center,
       tonumber(payload.radius) or 128
     )
-    data = {power = power, machine_status = machines}
   elseif category == "logistics" then
     data = {
       supply_chests = supply_summaries(),

@@ -51,13 +51,15 @@ phrasings it can parse exactly:
 - Rocket, rail and campaign requests are passed to the mission reasoner.
 - Everything else gets one clarifying question or a named refusal.
 
-Recipes with fluid ingredients are refused offline, because piped layouts
-need a model-drafted topology today.
+A recipe that takes a fluid is planned like any other. The mission is checked
+before it is staged, so a missing registered fluid supply or a machine no
+layout covers yet comes back as a named refusal.
 
 ## Composed operations
 
 A composed plan is a chain of at most 12 typed steps
-(`toolbox/operations.py`). There are two step kinds, `place` and `fortify`:
+(`toolbox/operations.py`). The step kinds are `place`,
+`add_machines`, `connect_power` and `fortify`. Two of them:
 
 ```json
 {"op": "place", "id": "solar", "entity": "solar-panel", "count": 40,
@@ -106,10 +108,9 @@ Two defects kept the real service from finishing any build. Both are fixed:
 
 ## Not built yet
 
-- Step kinds beyond `place` and `fortify`: connect with belts, feed from a
-  source, wall a whole perimeter.
-- Offline layouts for piped recipes.
-- Automatic ammunition resupply, per-machine diagnosis, extending an existing
-  line.
+- Step kinds beyond `place`, `add_machines`, `connect_power` and `fortify`:
+  connect with belts, feed from a source, wall a whole perimeter.
+- Recipes that make a fluid, or that leave a second product behind.
+- Automatic ammunition resupply, per-machine diagnosis.
 - Model-backed scores. No model key was available, so the recorded benchmark
   score is for the offline interpreter only.
