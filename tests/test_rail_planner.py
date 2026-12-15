@@ -1112,6 +1112,43 @@ def test_rail_outpost_quotes_a_small_patch_at_what_it_can_hold():
     assert "copper-ore patch only has room" in plan.summary
 
 
+def test_rail_outpost_on_a_narrow_patch_never_side_loads_a_tunnel():
+    catalog = _catalog()
+    mission, stage = _mission()
+    capabilities = _capabilities(catalog)
+    source = _snapshot()
+    # Only a strip along one edge takes drills. The lane out of the collection
+    # then wants to start with a tunnel across the trunk, and a tunnel
+    # entrance only takes a belt from straight behind.
+    for usable in (lambda x: x >= 62, lambda x: x <= 22):
+        copper = [
+            {
+                **sample,
+                "placeable_entities": {
+                    "electric-mining-drill": usable(sample["position"]["x"])
+                },
+            }
+            for sample in _samples(42)
+        ]
+        context = {
+            **source.site_context,
+            "resource_samples_by_name": {
+                **source.site_context["resource_samples_by_name"],
+                "copper-ore": copper,
+            },
+        }
+        snapshot = WorldSnapshot(
+            source.tick,
+            source.players,
+            surfaces=source.surfaces,
+            site_context=context,
+        )
+        planner = RailOutpostCapabilityPlanner(mission, stage, snapshot, catalog)
+        plan = planner.compile(_sketch(mission, stage, capabilities), capabilities)
+
+        assert plan.expected_metrics["copper-ore-delivery-per-minute"] == 660
+
+
 def load_tests(_loader, _tests, _pattern):
     return unittest.TestSuite(
         unittest.FunctionTestCase(test)
@@ -1119,6 +1156,7 @@ def load_tests(_loader, _tests, _pattern):
             test_rail_outpost_compiles_two_dedicated_services_deterministically,
             test_rail_outpost_uses_live_mining_productivity_for_drill_count,
             test_rail_outpost_quotes_a_small_patch_at_what_it_can_hold,
+            test_rail_outpost_on_a_narrow_patch_never_side_loads_a_tunnel,
             test_rail_corridor_prefers_source_side_before_earlier_station_row,
             test_rail_rates_above_one_unload_bank_compile_parallel_services,
             test_sparse_resource_bank_routes_without_power_pole_collisions,
