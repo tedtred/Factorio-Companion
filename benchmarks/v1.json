@@ -843,6 +843,11 @@
               ]
             ]
           }
+        },
+        {
+          "supply": {
+            "transport-belt": 1000
+          }
         }
       ],
       "checks": [
@@ -860,7 +865,7 @@
       "measure_seconds": 180,
       "timeout_seconds": 1500,
       "map_seed": 1909,
-      "notes": "The ore patches are kept clear. The ground between them and the base is not."
+      "notes": "The ore patches are kept clear. The ground between them and the base is not. The detour costs more belts than the clear map, so the depot gets 1000 extra."
     },
     {
       "id": "map.plastic-from-crude",
