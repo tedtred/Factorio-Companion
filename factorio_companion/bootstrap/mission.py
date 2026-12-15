@@ -35,9 +35,9 @@ def bootstrap_mission(
                 "boiler": 2,
                 "electric-mining-drill": 10,
                 "pipe": 128,
-                "small-electric-pole": 120,
+                "small-electric-pole": 160,
                 "steam-engine": 4,
-                "transport-belt": 520,
+                "transport-belt": 800,
             }
         )
     spec = MissionSpec(

@@ -271,24 +271,21 @@ the placement on all four seeds:
   pump sits just outside one edge with its outlet facing the district;
 - the fresh-world runner surveys the next ring when no such district exists.
 
-Local results on `2.1.25` after these changes, run to the `plates` phase: the
-core seed `424242` and nightly seed `2020077` pass. On every nightly seed the
-steam and depot block now places and powers up; three stop at a later step:
+Local results on `2.1.25` after these changes, one run each to the `plates`
+phase: the core seed `424242` and all four nightly seeds `1`, `42`, `2020077`
+and `8675309` pass. Getting there took four more fixes after the placement
+change, each found on a live server:
 
-- `2020077` now passes. Its worker used to stand on the boiler fuel belt to
-  reach the depot chest and was carried out of reach before each transfer;
-  approach tiles beside a belt are now a last resort.
-- `42` used to stop in mining resupply, because wood was gathered from trees
-  in north-to-south order across the whole survey, 250 tiles apart. Trees
-  nearest the site are used now. It then stops in the plates stage: the best
-  smelting layout needs `404` belts against `359` left in the approved
-  bootstrap allowance.
-- `1` and `8675309` get through power, supply and mining and then fail in the
-  plates stage with "no crossing-free merge route": an ore or coal belt cannot
-  merge into the smelter feed.
-
-The nightly matrix stays partly red until the smelting stage handles
-spread-out ore: a belt allowance that scales with the surveyed distances, and
-a merge route for the feeds. Raising the fixed allowance alone was tried and
-is not enough; it breaks six bootstrap budget tests and seed `42` then stalls
-on boiler fuel delivery.
+- A worker standing on the boiler fuel belt to reach the depot chest was
+  carried out of reach before each transfer. Approach tiles beside a belt are
+  now a last resort.
+- Bootstrap wood was gathered from trees in north-to-south order across the
+  whole survey, up to 250 tiles apart. The trees nearest the site are used.
+- The fixed bootstrap allowance was too small for 2.1's spread-out starts.
+  The seeds need 404 to 637 belts and 97 small poles to feed the smelters, so
+  the allowance is now 600 belts and 120 poles (800 and 160 with two steam
+  blocks). This changes the pinned plan hashes of the bootstrap tests.
+- The worker waited at the coal mine for the full 700-coal operating target.
+  When the mine is far from the boilers the priming fuel ran out first, the
+  electric drills stopped, and the wait never ended. Coal is now carried in
+  100-coal loads before the final top-up.
