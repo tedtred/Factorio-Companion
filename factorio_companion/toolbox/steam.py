@@ -47,6 +47,8 @@ class SteamPlacement:
     position: Position
     direction: int
     role: str
+    width: int = 1
+    height: int = 1
 
 
 @dataclass(frozen=True)
@@ -455,6 +457,7 @@ def _fit(
                     Position(centre.x + dx, centre.y + dy),
                     shape.direction,
                     "boiler",
+                    *_size(boiler, shape.direction),
                 )
                 for centre in shape.boilers
             ),
@@ -464,6 +467,7 @@ def _fit(
                     Position(centre.x + dx, centre.y + dy),
                     shape.direction,
                     "generator",
+                    *_size(engine, shape.direction),
                 )
                 for centre in shape.engines
             ),

@@ -1075,8 +1075,10 @@ def resolve_technology_target(
             "a technology-progression mission needs a completion target"
         )
     known = tuple(technologies)
-    if not known or any(technology.name == target for technology in known):
+    if not known:
         return target
+    if any(technology.name == target for technology in known):
+        return _queueable_research(target, known)
     unlocking = sorted(
         technology.name
         for technology in known
@@ -1088,7 +1090,7 @@ def resolve_technology_target(
         )
     )
     if len(unlocking) == 1:
-        return unlocking[0]
+        return _queueable_research(unlocking[0], known)
     if unlocking:
         raise MissionEngineError(
             f"{target} is not a technology; it is unlocked by any of "
@@ -1097,6 +1099,23 @@ def resolve_technology_target(
     raise MissionEngineError(
         f"there is no technology named {target} to research in this game"
     )
+
+
+def _queueable_research(target: str, technologies: tuple[TechnologySpec, ...]) -> str:
+    """Refuse a research target now if its path can never be queued.
+
+    A prerequisite that is disabled, or that only unlocks through a world
+    trigger, would otherwise leave an approved mission paused with nothing
+    the player can do about it.
+    """
+
+    from .mission_planner import ResearchPlanError, TechnologyGraph
+
+    try:
+        TechnologyGraph(technologies).make_research_plan("draft", (target,), "")
+    except ResearchPlanError as exc:
+        raise MissionEngineError(f"research toward {target} cannot start: {exc}") from exc
+    return target
 
 
 def _normalize_target_item(value: str) -> str:

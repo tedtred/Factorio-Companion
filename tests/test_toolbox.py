@@ -564,27 +564,41 @@ class ComposedOperationsPlannerTests(unittest.TestCase):
 
 
 class TechnologyTargetTests(unittest.TestCase):
-    def test_a_technology_name_is_kept(self):
+    TECHNOLOGIES = tuple(
+        TechnologySpec.from_dict(value)
+        for value in (
+            {"name": "uranium-processing", "researched": True},
+            {
+                "name": "nuclear-power",
+                "prerequisites": ["uranium-processing"],
+                "effects": [{"type": "unlock-recipe", "recipe": "nuclear-reactor"}],
+                "science_ingredients": {"automation-science-pack": 1},
+                "unit_count": 800,
+            },
+            {"name": "oil-processing", "research_trigger": {"type": "mine-entity"}},
+            {"name": "plastics", "prerequisites": ["oil-processing"]},
+        )
+    )
+
+    def resolve(self, target):
         from factorio_companion.mission_blueprint import resolve_technology_target
 
-        self.assertEqual(
-            resolve_technology_target("nuclear power", INDEX.technologies.values()),
-            "nuclear-power",
-        )
+        return resolve_technology_target(target, self.TECHNOLOGIES)
+
+    def test_a_technology_name_is_kept(self):
+        self.assertEqual(self.resolve("Nuclear power"), "nuclear-power")
 
     def test_a_recipe_name_becomes_the_technology_that_unlocks_it(self):
-        from factorio_companion.mission_blueprint import resolve_technology_target
-
-        self.assertEqual(
-            resolve_technology_target("nuclear-reactor", INDEX.technologies.values()),
-            "nuclear-power",
-        )
+        # The model asked to research "nuclear-reactor", which is a recipe.
+        self.assertEqual(self.resolve("nuclear-reactor"), "nuclear-power")
 
     def test_an_invented_technology_is_refused_by_name(self):
-        from factorio_companion.mission_blueprint import resolve_technology_target
-
         with self.assertRaisesRegex(MissionEngineError, "no technology named warp"):
-            resolve_technology_target("warp", INDEX.technologies.values())
+            self.resolve("warp")
+
+    def test_research_behind_a_world_trigger_is_refused_up_front(self):
+        with self.assertRaisesRegex(MissionEngineError, "oil-processing requires"):
+            self.resolve("plastics")
 
 
 if __name__ == "__main__":

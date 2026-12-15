@@ -280,16 +280,32 @@ class ComposedOperationsCapabilityPlanner:
                     previews,
                     required,
                 )
-            for footprint in layout.footprints:
+            # Build from the far side back toward the depot, one after the
+            # other, so the worker always has open ground behind it and never
+            # walls itself into the middle of a dense block.
+            previous = tuple(pole_ids[-1:])
+            for footprint in sorted(
+                layout.footprints,
+                key=lambda value: (
+                    -tile_distance(
+                        (math.floor(value.center[0]), math.floor(value.center[1])),
+                        depot,
+                    ),
+                    value.top,
+                    value.left,
+                ),
+            ):
                 center_x, center_y = footprint.center
-                self._add(
-                    actions,
-                    previews,
-                    required,
-                    operation.entity,
-                    Position(center_x, center_y),
-                    operation,
-                    depends_on=tuple(pole_ids[-1:]),
+                previous = (
+                    self._add(
+                        actions,
+                        previews,
+                        required,
+                        operation.entity,
+                        Position(center_x, center_y),
+                        operation,
+                        depends_on=previous,
+                    ),
                 )
 
         short = {
@@ -411,6 +427,12 @@ class ComposedOperationsCapabilityPlanner:
                 operation,
                 role=placement.role,
                 direction=placement.direction,
+                extra={
+                    "footprint": {
+                        "width": placement.width,
+                        "height": placement.height,
+                    }
+                },
             )
         blocked |= block.occupied
         layout = BlockLayout(
