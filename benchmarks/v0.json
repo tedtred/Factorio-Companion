@@ -81,6 +81,30 @@
       "timeout_seconds": 900
     },
     {
+      "id": "build.plastic-90",
+      "family": "build-production",
+      "pack": "base",
+      "request": "Make 90 plastic bars per minute",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "preset": "plastic-inputs"
+        }
+      ],
+      "checks": [
+        {
+          "kind": "production_rate",
+          "item": "plastic-bar",
+          "min_per_minute": 81
+        }
+      ],
+      "measure_seconds": 180,
+      "timeout_seconds": 900,
+      "notes": "One piped fluid and one belted solid, both from registered inputs, into a chemical plant."
+    },
+    {
       "id": "build.ambiguous-science",
       "family": "build-production",
       "pack": "base",

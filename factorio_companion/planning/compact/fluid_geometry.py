@@ -115,15 +115,24 @@ def reserve_fluid_input_ports(
             value.id,
         ),
     )
+    pole_tiles = occupied_tiles(
+        [entity for entity in entities if entity.entity_type == "electric-pole"]
+    )
     for machine_entity in machines:
         selected_direction: int | None = None
         selected_ports: list[tuple[int, Position, int]] = []
         selected_tiles: set[tuple[int, int]] = set()
-        for direction in (
-            Direction.NORTH,
-            Direction.WEST,
-            Direction.SOUTH,
-            Direction.EAST,
+        # An orientation that leaves the block's power poles standing is
+        # tried first. A pole is only given up when no orientation spares it.
+        for direction, avoided in (
+            (direction, avoided)
+            for avoided in (pole_tiles, frozenset())
+            for direction in (
+                Direction.NORTH,
+                Direction.WEST,
+                Direction.SOUTH,
+                Direction.EAST,
+            )
         ):
             candidate_ports: list[tuple[int, Position, int]] = []
             candidate_tiles: set[tuple[int, int]] = set()
@@ -155,7 +164,9 @@ def reserve_fluid_input_ports(
                         )
                         for distance in range(0, 3)
                     }
-                    if service_tiles & (occupied | reserved | candidate_tiles):
+                    if service_tiles & (
+                        occupied | reserved | candidate_tiles | avoided
+                    ):
                         continue
                     selected = (
                         fluidbox_index,

@@ -48,8 +48,9 @@ phrasings it can parse exactly:
 - Rocket, rail and campaign requests are passed to the mission reasoner.
 - Everything else gets one clarifying question or a named refusal.
 
-Recipes with fluid ingredients are refused offline, because piped layouts
-need a model-drafted topology today.
+A recipe that takes a fluid is planned like any other. The mission is checked
+before it is staged, so a missing registered fluid supply or a machine no
+layout covers yet comes back as a named refusal.
 
 ## Composed operations
 
@@ -96,7 +97,7 @@ Two defects kept the real service from finishing any build. Both are fixed:
 
 - Step kinds beyond `place`: connect with belts, feed from a source, wall a
   perimeter.
-- Offline layouts for piped recipes.
+- Recipes that make a fluid, or that leave a second product behind.
 - Ammunition supply, per-machine diagnosis, extending an existing line.
 - Model-backed scores. No model key was available, so the recorded benchmark
   score is for the offline interpreter only.
