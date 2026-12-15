@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
@@ -70,6 +70,37 @@ MISSION_EVENT_TYPES = {
     "rail_delivery",
     "task_completed",
 }
+
+
+def depot_shortages(
+    plan: PlanRevision,
+    supply_chests: Mapping[str, Any],
+    force: str,
+    surfaces: set[str],
+) -> dict[str, tuple[int, int]]:
+    """Items a plan needs more of than the supply depot holds: (needs, holds).
+
+    A plan whose work packages all draw on the bootstrap allowance takes
+    nothing from the depot, so it is never short.
+    """
+
+    packages = plan.work_packages
+    if packages and all(package.supply_mode == "bootstrap" for package in packages):
+        return {}
+    held: dict[str, int] = {}
+    for chest in supply_chests.get(force, []) or []:
+        if surfaces and str(chest.get("surface", "")) not in surfaces:
+            continue
+        for name, count in (chest.get("inventory") or {}).items():
+            held[str(name)] = held.get(str(name), 0) + int(count)
+    short = {
+        str(name): (int(need), held.get(str(name), 0))
+        for name, need in plan.required_items.items()
+        if int(need) > held.get(str(name), 0)
+    }
+    return dict(
+        sorted(short.items(), key=lambda value: (value[1][1] - value[1][0], value[0]))
+    )
 
 
 def _brief(reason: str, limit: int = 2) -> str:
@@ -282,9 +313,7 @@ class MissionCoordinator:
             sketch = self._prefer_existing_supply_stock(
                 mission,
                 stage,
-                self.strategist.plan_sketch(
-                    mission, stage, capabilities, technologies
-                ),
+                self.strategist.plan_sketch(mission, stage, capabilities, technologies),
             )
             compiled = CompileMissionStage(self.bridge, self.planner).execute(
                 mission, stage, capabilities, technologies, sketch
@@ -301,9 +330,7 @@ class MissionCoordinator:
             raise MissionEngineError(_brief(str(exc))) from exc
         if validation.get("status") == "blocked":
             errors = validation.get("errors") or ("Factorio rejected the plan",)
-            raise MissionEngineError(
-                _brief("; ".join(str(value) for value in errors))
-            )
+            raise MissionEngineError(_brief("; ".join(str(value) for value in errors)))
 
     def handle_event(self, event: BridgeEvent) -> None:
         if event.type not in MISSION_EVENT_TYPES:
@@ -566,8 +593,7 @@ class MissionCoordinator:
     ) -> PlanSketch:
         verification = stage.verification
         if not (
-            verification.get("register_supply")
-            and verification.get("batch_production")
+            verification.get("register_supply") and verification.get("batch_production")
         ):
             return sketch
         target_item = str(verification.get("target_item", ""))
@@ -620,8 +646,6 @@ class MissionCoordinator:
             sketch_schema=max(2, sketch.sketch_schema),
         )
 
-
-
     def _compile_construction_once(
         self,
         mission: MissionState,
@@ -663,12 +687,51 @@ class MissionCoordinator:
             mission.spec.owner_player,
             f"mission:{mission.spec.id}:{stage.id}:compiled:{plan.revision_hash}",
         )
+        self._say_depot_shortage(mission, stage, plan)
         return self._canonical_mission(mission.spec.id)
 
+    def _say_depot_shortage(
+        self,
+        mission: MissionState,
+        stage: MissionStage,
+        plan: PlanRevision,
+    ) -> None:
+        """Tell the player now when the depot cannot supply the granted plan.
 
+        The mod waits for supplies and retries on its own, which is right, but
+        a wait nobody hears about looks like a stall.
+        """
 
-
-
+        snapshot_reader = getattr(self.bridge, "snapshot", None)
+        if not callable(snapshot_reader):
+            return
+        try:
+            supply_chests = snapshot_reader().supply_chests
+        except Exception:  # noqa: BLE001 - a note must never fail a compile
+            return
+        short = depot_shortages(
+            plan,
+            supply_chests,
+            mission.spec.force,
+            set(mission.envelope.approved_surfaces),
+        )
+        if not short:
+            return
+        listing = ", ".join(
+            f"{need - have} more {name.replace('-', ' ')} (needs {need}, holds {have})"
+            for name, (need, have) in list(short.items())[:5]
+        )
+        more = len(short) - 5
+        self._say(
+            (
+                f"The supply depot is short for this plan: {listing}"
+                + (f", and {more} more items" if more > 0 else "")
+                + ". I will start building as soon as the rest is in a supply "
+                "chest or the logistic network."
+            ),
+            mission.spec.owner_player,
+            f"mission:{mission.spec.id}:{stage.id}:short:{plan.revision_hash}",
+        )
 
     def _stage_mission(
         self,
