@@ -570,7 +570,7 @@ class RefuelTests(unittest.TestCase):
                 vehicle_scan(hauler(1, 8.5), fuel=(AmmoItem("coal", "chemical", 0),)),
                 (DEPOT,),
             )
-        with self.assertRaisesRegex(SiteWorkRefusal, "already holds fuel"):
+        with self.assertRaisesRegex(SiteWorkRefusal, "already fuelled"):
             SiteWorkPlanner().compile(
                 refuel_request(),
                 vehicle_scan(hauler(1, 8.5, fuel_count=FUEL_PER_VEHICLE)),
