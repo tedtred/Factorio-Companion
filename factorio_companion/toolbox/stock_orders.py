@@ -13,6 +13,7 @@ decided here from live data, so a model cannot get it wrong:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -29,6 +30,28 @@ MINIMUM_RATE = 10.0
 MAXIMUM_RATE = 30.0
 # A level is reached in about this many minutes of production.
 FILL_MINUTES = 10.0
+
+
+_STANDING_ORDER = re.compile(
+    r"keep\s+(?:my\s+|the\s+)?(?:depot\s+)?(?:stocked\s+with\s+)?(?:at least\s+)?"
+    r"(?P<count>\d+)\s+(?P<item>[a-z][a-z0-9 \-]*?)"
+    r"(?:\s+(?:in|at)\s+(?:my\s+|the\s+)?depot|\s+in stock|\s+stocked)?\s*[.!]?$"
+)
+_RATE_WORDS = re.compile(r"per (?:minute|second|hour)|/\s*(?:min|m|s|sec)\b|a minute")
+# What a reasoner returns when it plans a production line itself.
+_PRODUCTION_INTENTS = frozenset({"create_goal", "create_mission", "create_task"})
+
+
+def standing_stock_request(text: str) -> tuple[str, int] | None:
+    """The item phrase and level of a plain "keep N of X in the depot" order."""
+
+    words = " ".join(text.lower().split())
+    if not words.startswith("keep") or _RATE_WORDS.search(words):
+        return None
+    match = _STANDING_ORDER.search(words)
+    if match is None:
+        return None
+    return match.group("item"), int(match.group("count"))
 
 
 class StockSource(Protocol):
@@ -276,21 +299,46 @@ class StockOrderReasoner:
         active_executions: list[Any] | None = None,
     ) -> ReasonerDecision:
         decision = self._reasoner.decide(event, snapshot, active_executions or [])
-        if decision.intent != "keep_stocked":
+        text = str(event.payload.get("text", "")).strip()
+        standing = None
+        if (
+            decision.intent in _PRODUCTION_INTENTS
+            and decision.mission_kind != MISSION_KIND
+        ):
+            standing = standing_stock_request(text)
+        if decision.intent != "keep_stocked" and standing is None:
             return decision
         force = str(event.payload.get("force") or "player")
         try:
             index = self._source.index(force)
             supply = self._source.supply(force)
         except Exception as exc:
+            if standing is not None:
+                return decision
             return _refuse(
                 f"I could not read the depot and this game's catalog, so I can't "
                 f"plan that: {exc}",
                 "catalog access",
             )
-        return resolve_stock_order(
-            decision, index, supply, str(event.payload.get("text", "")).strip()
-        )
+        if standing is not None:
+            # The player asked for a stock level and the reasoner planned a
+            # line measured only by its rate. That line would be reported done
+            # long before the depot holds the level, so it becomes a stock
+            # order, which is verified by what the depot holds.
+            phrase, count = standing
+            named = decision.target_item or decision.completion_target
+            item = named if named in index.catalog.items else phrase
+            if item not in index.catalog.items and not index.resolve(item).found:
+                return decision
+            decision = ReasonerDecision(
+                "keep_stocked",
+                "",
+                "",
+                decision.title,
+                decision.confidence,
+                stock_targets=({"item": item, "count": count},),
+            )
+        return resolve_stock_order(decision, index, supply, text)
 
     def interpret_order(
         self, event: BridgeEvent, snapshot: WorldSnapshot

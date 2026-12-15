@@ -23,7 +23,11 @@ from factorio_companion.reasoners import Reasoner, ReasonerDecision
 from .catalog_index import CatalogIndex, Resolution, display_name
 from .lexicon import NUMBER_WORDS, QUALITY_WORDS
 from .operations import SELF_CONTAINED_TYPES
-from .stock_orders import production_obstacle, resolve_stock_order
+from .stock_orders import (
+    production_obstacle,
+    resolve_stock_order,
+    standing_stock_request,
+)
 
 _RATE = re.compile(
     r"(?P<count>\d+(?:\.\d+)?)\s*(?:x\s+)?(?P<item>[a-z][a-z0-9 \-]*?)\s*"
@@ -59,12 +63,6 @@ _PLACE = re.compile(
     r"(?:\s+(?:near|next to|beside|by|at)\s+(?:the\s+|my\s+)?(?P<near>[a-z ]+?))?"
     r"\s*[.!]?$"
 )
-_STOCK = re.compile(
-    r"keep\s+(?:my\s+|the\s+)?(?:depot\s+)?(?:stocked\s+with\s+)?(?:at least\s+)?"
-    r"(?P<count>\d+)\s+(?P<item>[a-z][a-z0-9 \-]*?)"
-    r"(?:\s+(?:in|at)\s+(?:my\s+|the\s+)?depot|\s+in stock|\s+stocked)?\s*[.!]?$"
-)
-
 _MALL_ITEM = re.compile(
     r"(?P<count>\d+)\s+(?P<item>[a-z][a-z0-9 \-]*?)"
     r"(?=\s+and\b|,|\s+ready\b|\s+stocked\b|\s+in stock\b|\s+on hand\b|[.!]?$)"
@@ -272,11 +270,9 @@ class CatalogReasoner:
                     "I can build new production and place standalone buildings.",
                     missing,
                 )
-        stock = _STOCK.search(text) if text.startswith("keep") else None
+        stock = standing_stock_request(text)
         if stock is not None:
-            return self._stock(
-                raw, [(stock.group("item"), int(stock.group("count")))], index, force
-            )
+            return self._stock(raw, [stock], index, force)
         if re.search(r"\bmall\b", text):
             wanted = [
                 (match.group("item"), int(match.group("count")))
