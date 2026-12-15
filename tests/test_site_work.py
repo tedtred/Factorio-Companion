@@ -579,7 +579,7 @@ class SiteWorkStagerTests(unittest.TestCase):
             stager.stage(self.order, operation="repair"),
         )
         self.assertIn(
-            "remove, upgrade, repair, or load ammunition",
+            "remove, upgrade, repair, load ammunition into, or refuel",
             stager.stage(self.order, operation="paint"),
         )
         self.assertEqual(bridge.staged, [])
