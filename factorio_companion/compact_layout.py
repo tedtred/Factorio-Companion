@@ -13,6 +13,21 @@ MAX_LAYOUT_CANDIDATES = 256
 DEFAULT_LAYOUT_DEADLINE_SECONDS = 10.0
 
 
+def layout_deadline_seconds() -> float:
+    """Wall-clock budget for one layout search.
+
+    The search is deterministic in what it tries but stops at this budget, so
+    a slow machine can run out before a valid candidate is reached. Set
+    ``FC_LAYOUT_DEADLINE_SECONDS`` to give slow hosts more time.
+    """
+
+    try:
+        value = float(os.environ.get("FC_LAYOUT_DEADLINE_SECONDS", ""))
+    except ValueError:
+        return DEFAULT_LAYOUT_DEADLINE_SECONDS
+    return value if value > 0 else DEFAULT_LAYOUT_DEADLINE_SECONDS
+
+
 class CompactLayoutError(ValueError):
     pass
 
