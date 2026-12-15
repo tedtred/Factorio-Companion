@@ -99,7 +99,7 @@ class InterpreterTests(unittest.TestCase):
         self.assertEqual(decision.intent, "refuse")
         self.assertIn("locked recipe", decision.missing_capability)
 
-    def test_fluid_recipe_is_refused_offline(self):
+    def test_fluid_recipe_is_planned_offline(self):
         data = json.loads(FIXTURE.read_text(encoding="utf-8"))
         for recipe in data["catalog"]["recipes"]:
             if recipe["name"] == "sulfur":
@@ -114,8 +114,9 @@ class InterpreterTests(unittest.TestCase):
         decision = CatalogReasoner(source).decide(
             event, WorldSnapshot.from_dict({}), []
         )
-        self.assertEqual(decision.intent, "refuse")
-        self.assertIn("fluid recipe", decision.missing_capability)
+        self.assertEqual(decision.intent, "create_mission")
+        self.assertEqual(decision.completion_target, "sulfur")
+        self.assertEqual(decision.completion_amount, 30)
 
     def test_placement_becomes_operations_without_geometry(self):
         decision = decide("Put up a radar", {"radar": 2})
