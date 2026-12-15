@@ -203,6 +203,168 @@ function machine_and_power_summary(force, surface, center, radius)
   }
 end
 
+local POWER_SOURCE_TYPES = {
+  "electric-energy-interface",
+  "generator",
+  "solar-panel",
+  "burner-generator",
+  "fusion-generator"
+}
+
+local entity_status_names = nil
+
+function entity_status_name(status)
+  if status == nil then
+    return "none"
+  end
+  if entity_status_names == nil then
+    entity_status_names = {}
+    for name, value in pairs(defines.entity_status) do
+      entity_status_names[value] = name
+    end
+  end
+  return entity_status_names[status] or "other"
+end
+
+function crafting_recipe(entity)
+  local recipe = nil
+  pcall(function()
+    recipe = entity.get_recipe()
+  end)
+  return recipe
+end
+
+-- Machines grouped by what they make, with the status the player sees on
+-- each and what one machine makes at full speed. This is what lets a request
+-- about existing machines ("double my gears", "why is it idle") be answered
+-- from the world instead of guessed.
+function machine_groups_summary(force, surface, center, radius)
+  local area = {
+    {center.x - radius, center.y - radius},
+    {center.x + radius, center.y + radius}
+  }
+  local sources = {}
+  local live_networks = {}
+  local live_network_count = 0
+  for _, entity in ipairs(surface.find_entities_filtered({
+    area = area,
+    force = force,
+    type = POWER_SOURCE_TYPES
+  })) do
+    sources[entity.name] = (sources[entity.name] or 0) + 1
+    local network = mission_api.safe_property(entity, "electric_network_id", nil)
+    if network ~= nil and not live_networks[network] then
+      live_networks[network] = true
+      live_network_count = live_network_count + 1
+    end
+  end
+  local entities = surface.find_entities_filtered({
+    area = area,
+    force = force,
+    type = {
+      "assembling-machine",
+      "furnace",
+      "mining-drill",
+      "lab",
+      "rocket-silo",
+      "agricultural-tower"
+    }
+  })
+  local groups = {}
+  local by_key = {}
+  local without_power = 0
+  local sampled = math.min(#entities, MAX_SNAPSHOT_ENTITIES)
+  local function rounded(value)
+    return math.floor(value * 100 + 0.5) / 100
+  end
+  for index = 1, sampled do
+    local entity = entities[index]
+    local recipe = crafting_recipe(entity)
+    local recipe_name = recipe and recipe.name or ""
+    local key = entity.name .. "|" .. recipe_name
+    local group = by_key[key]
+    if group == nil then
+      group = {
+        entity = entity.name,
+        type = entity.type,
+        recipe = recipe_name,
+        count = 0,
+        status = {},
+        without_power = 0,
+        sum_x = 0,
+        sum_y = 0
+      }
+      local speed = tonumber(
+        mission_api.safe_property(entity, "crafting_speed", 0)
+      ) or 0
+      local energy = recipe and tonumber(recipe.energy) or 0
+      if speed > 0 and energy > 0 then
+        local crafts_per_minute = 60 * speed / energy
+        local makes = {}
+        for _, product in ipairs(recipe.products or {}) do
+          local amount = tonumber(product.amount)
+          if amount == nil then
+            amount = ((tonumber(product.amount_min) or 0) +
+              (tonumber(product.amount_max) or 0)) / 2
+          end
+          makes[tostring(product.name)] = rounded(
+            (makes[tostring(product.name)] or 0) +
+              amount * product_probability(product) * crafts_per_minute
+          )
+        end
+        local needs = {}
+        for _, ingredient in ipairs(recipe.ingredients or {}) do
+          needs[tostring(ingredient.name)] = rounded(
+            (tonumber(ingredient.amount) or 0) * crafts_per_minute
+          )
+        end
+        group.each_makes_per_minute_at_full_speed = makes
+        group.each_needs_per_minute_at_full_speed = needs
+      end
+      by_key[key] = group
+      table.insert(groups, group)
+    end
+    group.count = group.count + 1
+    group.sum_x = group.sum_x + entity.position.x
+    group.sum_y = group.sum_y + entity.position.y
+    local status = entity_status_name(entity.status)
+    group.status[status] = (group.status[status] or 0) + 1
+    if entity.status == defines.entity_status.no_power then
+      group.without_power = group.without_power + 1
+      without_power = without_power + 1
+    end
+  end
+  for _, group in ipairs(groups) do
+    group.around = {
+      x = math.floor(group.sum_x / group.count + 0.5),
+      y = math.floor(group.sum_y / group.count + 0.5)
+    }
+    group.sum_x = nil
+    group.sum_y = nil
+  end
+  table.sort(groups, function(left, right)
+    if left.recipe ~= right.recipe then
+      return left.recipe < right.recipe
+    end
+    return left.entity < right.entity
+  end)
+  return {
+    center = position_to_table(center),
+    radius = radius,
+    machine_groups = groups,
+    machines_sampled = sampled,
+    machines_total = #entities,
+    machines_without_power = without_power,
+    power_sources = sources,
+    live_power_networks = live_network_count,
+    electric_poles = surface.count_entities_filtered({
+      area = area,
+      force = force,
+      type = "electric-pole"
+    })
+  }
+end
+
 function logistic_summary(player)
   local result = {available = false, items = {}}
   local ok, network = pcall(function()
@@ -787,6 +949,11 @@ function site_context_summary(
           position = position_to_table(entity.position),
           bounding_box = bounding_box_to_table(entity.bounding_box),
           direction = entity.direction,
+          recipe = (entity.type == "assembling-machine" or
+            entity.type == "furnace") and
+            (crafting_recipe(entity) or {}).name or nil,
+          no_power = entity.force == force and
+            entity.status == defines.entity_status.no_power or nil,
           mineable_products = mineable_products(entity.prototype),
           belt_to_ground_type = entity.type == "underground-belt" and
             mission_api.safe_property(entity, "belt_to_ground_type", nil) or nil
