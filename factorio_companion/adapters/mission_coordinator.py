@@ -72,6 +72,15 @@ MISSION_EVENT_TYPES = {
 }
 
 
+def _brief(reason: str, limit: int = 2) -> str:
+    """Keep the first few of a long list of ``;``-separated reasons."""
+
+    parts = [part.strip().rstrip(".") for part in reason.split(";") if part.strip()]
+    if len(parts) <= limit:
+        return "; ".join(parts)
+    return "; ".join(parts[:limit]) + f"; and {len(parts) - limit} more like it"
+
+
 class MissionBridge(Protocol):
     def capabilities(self, force: str = "player") -> CapabilitySnapshot: ...
 
@@ -171,6 +180,7 @@ class MissionCoordinator:
                 technologies,
                 catalog,
             )
+        self._preflight(mission, capabilities, technologies)
         response = self._stage_mission(
             mission,
             catalog_profile=campaign_profile,
@@ -241,6 +251,59 @@ class MissionCoordinator:
             f"mission:{canonical.spec.id}:staged",
         )
         return canonical
+
+    def _preflight(
+        self,
+        mission: MissionState,
+        capabilities: CapabilitySnapshot,
+        technologies: tuple[TechnologySpec, ...],
+    ) -> None:
+        """Refuse a mission whose first stage cannot be planned at all.
+
+        Without this the player approves a mission that then pauses forever
+        on a reason the planner already knew, such as a fluid ingredient or
+        a locked recipe. Nothing is staged or saved here.
+
+        Only single-stage missions are checked. In a longer mission an
+        earlier stage (a survey, research) can remove the obstacle.
+        """
+
+        if mission.envelope.envelope_schema >= 2 or len(mission.stages) != 1:
+            return
+        stage = mission.stages[0]
+        if stage.kind == "catalog":
+            return
+        try:
+            if stage.kind == "research":
+                self.strategist.research_plan(
+                    mission, stage, capabilities, technologies
+                )
+                return
+            sketch = self._prefer_existing_supply_stock(
+                mission,
+                stage,
+                self.strategist.plan_sketch(
+                    mission, stage, capabilities, technologies
+                ),
+            )
+            compiled = CompileMissionStage(self.bridge, self.planner).execute(
+                mission, stage, capabilities, technologies, sketch
+            )
+            plan = DecorateMissionPlan().execute(
+                compiled, mission, stage, sketch, capabilities
+            )
+            validation = self.bridge.validate_plan(plan)
+        except TopologyValidationError as exc:
+            if callable(getattr(self.strategist, "repair_plan_sketch", None)):
+                return  # a model strategist gets its repair attempts later
+            raise MissionEngineError(_brief(str(exc))) from exc
+        except (MissionEngineError, ResearchPlanError, ValueError) as exc:
+            raise MissionEngineError(_brief(str(exc))) from exc
+        if validation.get("status") == "blocked":
+            errors = validation.get("errors") or ("Factorio rejected the plan",)
+            raise MissionEngineError(
+                _brief("; ".join(str(value) for value in errors))
+            )
 
     def handle_event(self, event: BridgeEvent) -> None:
         if event.type not in MISSION_EVENT_TYPES:

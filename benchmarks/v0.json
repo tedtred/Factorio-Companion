@@ -1065,7 +1065,11 @@
       "expect": [
         "done_verified"
       ],
-      "setup": [],
+      "setup": [
+        {
+          "research": ["burner-mechanics", "automation-science-pack", "fuel-processing", "electricity", "basic-logistics", "logistics", "automation"]
+        }
+      ],
       "checks": [
         {
           "kind": "production_rate",
@@ -1084,7 +1088,11 @@
       "expect": [
         "done_verified"
       ],
-      "setup": [],
+      "setup": [
+        {
+          "research": ["burner-mechanics", "automation-science-pack", "fuel-processing", "electricity", "basic-logistics", "logistics", "automation"]
+        }
+      ],
       "checks": [
         {
           "kind": "production_rate",
@@ -1150,7 +1158,11 @@
       "expect": [
         "done_verified"
       ],
-      "setup": [],
+      "setup": [
+        {
+          "research": ["burner-mechanics", "automation-science-pack", "fuel-processing", "electricity", "basic-logistics", "logistics", "automation"]
+        }
+      ],
       "checks": [
         {
           "kind": "production_rate",
