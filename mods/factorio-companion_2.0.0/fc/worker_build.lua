@@ -358,6 +358,7 @@ mission_api.worker_approach_positions = function(
   local inner_radius = math.max(1, outer_radius - 2)
   local reference = origin or worker.position
   local candidates = {}
+  local on_belt = {}
   for offset_x = -outer_radius, outer_radius do
     for offset_y = -outer_radius, outer_radius do
       local radius_squared = offset_x * offset_x + offset_y * offset_y
@@ -374,12 +375,32 @@ mission_api.worker_approach_positions = function(
           worker,
           allow_belts
         ) then
+          -- A belt carries a standing worker out of reach before the action
+          -- finishes, so a tile beside a belt is only a last resort.
+          if allow_belts == true and
+            not mission_api.worker_position_is_stable(
+              surface,
+              force,
+              candidate,
+              worker,
+              false
+            ) then
+            on_belt[tostring(candidate.x) .. ":" .. tostring(candidate.y)] =
+              true
+          end
           table.insert(candidates, candidate)
         end
       end
     end
   end
   table.sort(candidates, function(left, right)
+    local left_belt =
+      on_belt[tostring(left.x) .. ":" .. tostring(left.y)] == true
+    local right_belt =
+      on_belt[tostring(right.x) .. ":" .. tostring(right.y)] == true
+    if left_belt ~= right_belt then
+      return right_belt
+    end
     local left_distance = distance(worker.position, left)
     local right_distance = distance(worker.position, right)
     if math.abs(left_distance - right_distance) > 0.01 then

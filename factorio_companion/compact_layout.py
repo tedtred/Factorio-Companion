@@ -10,15 +10,22 @@ from concurrent.futures import ProcessPoolExecutor, TimeoutError
 from dataclasses import dataclass
 
 MAX_LAYOUT_CANDIDATES = 256
-DEFAULT_LAYOUT_DEADLINE_SECONDS = 10.0
+# The layout search is bounded by counts, so the same request gives the same
+# plan on a fast and a slow machine: at most MAX_LAYOUT_CANDIDATES packings are
+# scored and at most MAX_COMPOSE_ATTEMPTS of them are routed. The wall-clock
+# deadline is only a backstop against a hung search and must stay far above
+# the time those counts need.
+MAX_COMPOSE_ATTEMPTS = 48
+DEFAULT_LAYOUT_DEADLINE_SECONDS = 120.0
 
 
 def layout_deadline_seconds() -> float:
-    """Wall-clock budget for one layout search.
+    """Wall-clock backstop for one layout search.
 
-    The search is deterministic in what it tries but stops at this budget, so
-    a slow machine can run out before a valid candidate is reached. Set
-    ``FC_LAYOUT_DEADLINE_SECONDS`` to give slow hosts more time.
+    The search is bounded by counts (see ``MAX_COMPOSE_ATTEMPTS``), so this
+    only guards against a hung search. ``FC_LAYOUT_DEADLINE_SECONDS``
+    overrides it; a value too small for the host brings back
+    machine-dependent plans.
     """
 
     try:

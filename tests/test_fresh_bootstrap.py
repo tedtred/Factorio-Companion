@@ -41,6 +41,7 @@ from factorio_companion.fresh_bootstrap import (
     inventory_preparation_plan,
     project_hand_crafting,
     select_bootstrap_site,
+    site_reaches_water,
     survey_plan,
     survey_requirements_met,
     survey_sector_centers,
@@ -703,6 +704,46 @@ class FreshBootstrapTests(unittest.TestCase):
             first.bounds["right"] - first.bounds["left"],
             96,
         )
+
+    def test_site_selection_prefers_a_district_the_pump_can_feed(self):
+        # Water lies west of x=-181. A pump facing west (toward the water) has
+        # its outlet on the east side, so the district must start just east of
+        # it. The pump list also holds a nearer placement on a pond that faces
+        # the wrong way for every district.
+        context = {
+            "center": {"x": 0, "y": 0},
+            "radius": 384,
+            "offshore_pump_placements": [
+                {
+                    "name": "offshore-pump",
+                    "position": {"x": 0.5, "y": 200.5},
+                    "direction": 8,
+                },
+                {
+                    "name": "offshore-pump",
+                    "position": {"x": -180.5, "y": -60.5},
+                    "direction": 12,
+                },
+            ],
+            "resource_samples_by_name": {
+                value.resource: [
+                    {"position": value.center.to_dict(), "amount": 1000}
+                ]
+                for value in patches()
+            },
+            "water_rows": [
+                {"y": y, "start_x": -200, "end_x": -181}
+                for y in range(-90, -29)
+            ]
+            + [{"y": y, "start_x": -4, "end_x": 4} for y in range(192, 200)],
+            "blockers": [],
+        }
+
+        site = select_bootstrap_site(context, patches())
+
+        self.assertTrue(site_reaches_water(site))
+        self.assertEqual(site.offshore_pump["direction"], 12)
+        self.assertLessEqual(site.bounds["left"] - -180.5, 10)
 
     def test_hand_craft_projection_aggregates_shared_intermediates(self):
         projection = project_hand_crafting(

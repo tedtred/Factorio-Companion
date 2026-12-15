@@ -244,21 +244,51 @@ Headless results on `2.1.25`, from one local run of each script:
 | Rocket construction, launch, and endgame | Passed |
 | Rocket fuel, advanced oil, sulfuric electronics, concrete, fish gathering | Passed |
 | Base 1.0 campaign staging | Passed |
-| Basic fluid chemistry | **Failed**: `154.5` plastic bars/min against a `162` minimum |
+| Basic fluid chemistry | Passed after the shared-supply fix: `187.4` plastic bars/min against a `162` minimum |
 
-The fluid chemistry failure is a real 2.1 behaviour change, not a crash. When
-petroleum gas is scarce, 2.1 shares it between consumers in proportion to their
-demand, where 2.0 happened to serve the plastic plants first. The plan builds
-one sulfur plant for a `30`/min target, which can consume four times that, so
-it now takes gas the plastic plants need (`77` sulfur/min measured). The fix
-belongs in the planner: size shared fluid supply for what the connected
-machines can draw, or throttle the oversized consumer. This workflow is not in
-CI.
+The fluid chemistry failure was a real 2.1 behaviour change, not a crash. When
+petroleum gas is scarce, 2.1 shares it between consumers in proportion to what
+they can pull, where 2.0 happened to serve the plastic plants first. The plan
+builds one sulfur plant for a `30`/min target, which can consume four times
+that, so it took gas the plastic plants needed. The planner now sizes a shared
+fluid for what the connected machines can draw (`shared_fluid_supply` in
+`capabilities/fluid_chemistry.py`): the slice builds six refineries and twelve
+pumpjacks instead of five and nine, and measured `187.4` plastic bars/min on
+`2.1.25`. The cost is a larger oil field (the slice fixture now has fifteen
+wells) and surplus sulfur (`91.7`/min). Throttling the oversized consumer
+would be cheaper and is not built.
 
-The fresh-world nightly seeds `1`, `42`, `2020077`, and `8675309` still fail
-on 2.1. With the survey fix they get past site selection and then stop with
-"no compact steam/depot template fits the surveyed shoreline". Seed `1` gets
-past that step on `2.0.77`, so this is a second effect of 2.1's changed
-starting-resource layout on the bootstrap planner. Only the core seed
-`424242` passes today; the nightly seed matrix will be red until the
-steam/depot placement is made less dependent on the spawn layout.
+The fresh-world nightly seeds `1`, `42`, `2020077`, and `8675309` stopped with
+"no compact steam/depot template fits the surveyed shoreline". The cause was
+site selection, not the template: 2.1 puts the starting ore near spawn, so the
+cheapest 96x96 district sat far from any shore, while the steam block has to
+sit inside the district within 22 tiles of the pump outlet. Three changes fix
+the placement on all four seeds:
+
+- the survey reports pump placements for every stretch of shore, not only the
+  sixteen nearest to spawn;
+- site selection prefers a district that a pump can feed, which means the
+  pump sits just outside one edge with its outlet facing the district;
+- the fresh-world runner surveys the next ring when no such district exists.
+
+Local results on `2.1.25` after these changes, run to the `plates` phase: the
+core seed `424242` and nightly seed `2020077` pass. On every nightly seed the
+steam and depot block now places and powers up; three stop at a later step:
+
+- `2020077` now passes. Its worker used to stand on the boiler fuel belt to
+  reach the depot chest and was carried out of reach before each transfer;
+  approach tiles beside a belt are now a last resort.
+- `42` used to stop in mining resupply, because wood was gathered from trees
+  in north-to-south order across the whole survey, 250 tiles apart. Trees
+  nearest the site are used now. It then stops in the plates stage: the best
+  smelting layout needs `404` belts against `359` left in the approved
+  bootstrap allowance.
+- `1` and `8675309` get through power, supply and mining and then fail in the
+  plates stage with "no crossing-free merge route": an ore or coal belt cannot
+  merge into the smelter feed.
+
+The nightly matrix stays partly red until the smelting stage handles
+spread-out ore: a belt allowance that scales with the surveyed distances, and
+a merge route for the feeds. Raising the fixed allowance alone was tried and
+is not enough; it breaks six bootstrap budget tests and seed `42` then stalls
+on boiler fuel delivery.

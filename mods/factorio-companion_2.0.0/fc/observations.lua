@@ -1093,6 +1093,27 @@ function site_context_summary(
     for index = 1, math.min(16, #offshore_candidates) do
       table.insert(offshore_pump_placements, offshore_candidates[index])
     end
+    -- The nearest placements usually sit on one stretch of shore. Also report
+    -- the nearest placement of every other 16-tile cell, so the planner can
+    -- choose a site beside a different shoreline.
+    local seen_cells = {}
+    for index = 1, math.min(16, #offshore_candidates) do
+      local position = offshore_candidates[index].position
+      seen_cells[math.floor(position.x / 16) .. ":" ..
+        math.floor(position.y / 16)] = true
+    end
+    for index = 17, #offshore_candidates do
+      if #offshore_pump_placements >= 96 then
+        break
+      end
+      local position = offshore_candidates[index].position
+      local cell = math.floor(position.x / 16) .. ":" ..
+        math.floor(position.y / 16)
+      if not seen_cells[cell] then
+        seen_cells[cell] = true
+        table.insert(offshore_pump_placements, offshore_candidates[index])
+      end
+    end
   end
   return {
     force = force.name,

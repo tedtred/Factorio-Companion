@@ -7,11 +7,6 @@ on:
   schedule:
     - cron: "17 5 * * *"
 
-# Hosted runners are slow and run several jobs at once. The layout search
-# stops at a wall-clock budget, so give it room to reach a valid candidate.
-env:
-  FC_LAYOUT_DEADLINE_SECONDS: "30"
-
 jobs:
   architecture-quality:
     runs-on: ubuntu-latest
