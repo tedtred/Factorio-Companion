@@ -213,6 +213,57 @@ class SuiteTests(unittest.TestCase):
         for value in suite.tasks:
             self.assertTrue(expand_setup(value.setup) is not None)
 
+    def test_v1_extends_v0_with_the_harder_families(self) -> None:
+        v0 = load_suite("v0")
+        v1 = load_suite("v1")
+        self.assertEqual(
+            [value.id for value in v1.tasks[: len(v0.tasks)]],
+            [value.id for value in v0.tasks],
+        )
+        added = v1.tasks[len(v0.tasks) :]
+        families = {value.family for value in added}
+        self.assertLessEqual({"multi-part", "random-map", "modded-content"}, families)
+        self.assertIn("aai-full", {value.pack for value in added})
+        for value in added:
+            self.assertTrue(expand_setup(value.setup) is not None)
+            if value.family == "random-map":
+                self.assertTrue(value.map_seed)
+                self.assertTrue(any("terrain" in step for step in value.setup))
+
+    def test_suite_cannot_extend_itself(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            (root / "packs.json").write_text(json.dumps({"packs": []}), "utf-8")
+            (root / "loop.json").write_text(json.dumps({"extends": "loop"}), "utf-8")
+            with self.assertRaises(SuiteError):
+                load_suite("loop", root)
+
+    def test_terrain_is_seeded_and_keeps_the_fixture_reachable(self) -> None:
+        spec = {"terrain": {"seed": 9, "keep_clear": [[76, 56, 88, 66]]}}
+        steps = expand_setup((spec,))
+        self.assertEqual(steps, expand_setup((spec,)))
+        self.assertNotEqual(steps, expand_setup(({"terrain": {"seed": 10}},)))
+        actions = {step["action"] for step in steps}
+        self.assertEqual(actions, {"set_water", "create_nature"})
+        placed = [
+            position
+            for step in steps
+            if step["action"] == "create_nature"
+            for position in step["positions"]
+        ]
+        self.assertGreater(len(placed), 200)
+        self.assertTrue(
+            all(len(s["positions"]) <= 64 for s in steps if "positions" in s)
+        )
+        for position in placed:
+            x, y = position["x"], position["y"]
+            # Depot, input chests, and the box this task asked to keep.
+            self.assertFalse(-16 <= x <= 20 and -26 <= y <= 2)
+            self.assertFalse(-56 <= x <= -40 and -32 <= y <= 56)
+            self.assertFalse(76 <= x <= 88 and 56 <= y <= 66)
+        with self.assertRaises(SuiteError):
+            expand_setup(({"terrain": {"area": [0, 0, 0, 0]}},))
+
     def test_suite_rejects_bad_tasks(self) -> None:
         base = {
             "id": "a",
@@ -316,6 +367,23 @@ class PackTests(unittest.TestCase):
             archives, missing = find_pack_archives(pack, root)
             self.assertEqual((len(archives), missing), (2, ()))
         self.assertEqual(mod_name(Path("aai-industry_0.6.14.zip")), "aai-industry")
+
+    def test_packs_can_share_a_folder(self) -> None:
+        full = ModPack.from_dict(
+            {
+                "id": "aai-full",
+                "mods": ["aai-industry", "shield-projector"],
+                "bundled": False,
+                "folder": "aai",
+            }
+        )
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            (root / "aai").mkdir()
+            (root / "aai" / "aai-industry_0.7.5.zip").write_bytes(b"")
+            self.assertEqual(find_pack_archives(full, root)[1], ("shield-projector",))
+            (root / "aai" / "shield-projector_0.3.0.zip").write_bytes(b"")
+            self.assertEqual(find_pack_archives(full, root)[1], ())
 
 
 if __name__ == "__main__":

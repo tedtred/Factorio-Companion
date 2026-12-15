@@ -18,6 +18,14 @@
       "mods": ["aai-industry"],
       "bundled": false,
       "notes": "Put the mod archives in benchmarks/mods/aai/. Every archive in that folder is enabled; aai-industry is the minimum (the 2.1 releases no longer depend on flib). Kyle's set: AAI Containers & Warehouses, Industry, Loaders (+ Reduced Cost), Programmable Structures, Programmable Vehicles (+ Crafting Group), Signal Transmission, Signals, the AAI Vehicles (Chaingunner, Flame Tank, Flame Tumbler, Hauler, Ironclad, Laser Tank, Miner, Warden), Zones, aai_motor_reskin, Factorio Library, Informatron, Merging Chests, Shield Projector."
+    },
+    {
+      "id": "aai-full",
+      "title": "AAI suite with containers, loaders, programmable vehicles, Merging Chests and Shield Projector",
+      "mods": ["aai-industry", "aai-containers", "aai-loaders", "aai-programmable-vehicles", "WideChests", "flib", "shield-projector"],
+      "bundled": false,
+      "folder": "aai",
+      "notes": "Shares benchmarks/mods/aai/ with the aai pack. Its tasks are skipped until the Factorio 2.1 archives of every mod listed here are in that folder. Their item names were read from the 2.0 archives and must be checked against the live catalog the first time the pack runs."
     }
   ]
 }

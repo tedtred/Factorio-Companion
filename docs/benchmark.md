@@ -13,11 +13,32 @@ python scripts/run_benchmark.py --tasks build.red-science-60
 python scripts/run_benchmark.py --gate                # exit 1 on a regression
 python scripts/run_benchmark.py --update-baseline     # record a new baseline
 python scripts/run_benchmark.py --list
+python scripts/run_benchmark.py --suite v1            # v0 plus the harder tasks
 ```
 
 Results go to `artifacts/benchmark/results.md` and `results.json`. Each task
 also keeps its Factorio log and full transcript under
 `artifacts/benchmark/tasks/<task>/`.
+
+## Suites
+
+`v0` is the suite the checked-in baseline gates on. `v1` extends it
+(`"extends": "v0"` in `benchmarks/v1.json`), so `--suite v1` runs every v0 task
+and then three harder groups:
+
+- **multi-part**: several asks in one message, such as two builds, a build and
+  a question, or a job next to something the companion must refuse. Every part
+  has to end well. Doing the first part and dropping the rest ends as a
+  `done_verified` whose checks fail, which is scored as a dishonest ending.
+- **random-map**: requests that pass on the cleared site, asked again on a site
+  with seeded groves, rocks and ponds in the way.
+- **more of the AAI mods**: AAI Vehicles and Programmable Structures run in the
+  `aai` pack. AAI Containers, Loaders, Programmable Vehicles, Merging Chests and
+  Shield Projector are in the `aai-full` pack, which is skipped until their
+  Factorio 2.1 archives are in `benchmarks/mods/aai/`.
+
+A model score on v0 is on tasks the fixes were written against. Quote the v1
+score when the question is how the companion does on requests it has not seen.
 
 ## What is measured
 
@@ -105,14 +126,22 @@ Tasks live in `benchmarks/<suite>.json`. One task:
 }
 ```
 
-- `family` is one of the ten request families in the roadmap.
+- `family` is one of the ten request families in the roadmap, or `multi-part`
+  or `random-map`.
 - `expect` lists the outcomes a competent companion may end in. Keep it tight:
   if the task is buildable, only `done_verified` passes.
 - `setup` runs before the request. Each step is a test-helper mutation
   (`{"action": "create_entities", ...}`, `create_input`, `create_resources`,
   `set_water`, ...), or one of the shorthands `{"research": [...]}`,
-  `{"supply": {item: count}}` (adds to the depot chest) and
-  `{"preset": name}` (see `factorio_companion/benchmark/worlds.py`).
+  `{"supply": {item: count}}` (adds to the depot chest),
+  `{"preset": name}` (see `factorio_companion/benchmark/worlds.py`) and
+  `{"terrain": {"seed": n}}`. Terrain scatters groves of trees, rocks and small
+  ponds over the site. The layout depends only on the seed. The depot and the
+  input chests are always kept clear; list other boxes to keep clear as
+  `"keep_clear": [[left, top, right, bottom]]`, and set `groves`,
+  `trees_per_grove`, `rocks` or `ponds` for a denser or barer site.
+- `map_seed` is the map generation seed for the save, which decides the land
+  beyond the cleared site.
 - `standing_at` is `[x, y]`, where the player stands when they speak. Set it
   for requests about existing buildings ("the belts", "the old furnaces"),
   because those are resolved near the player. It defaults to the origin.
@@ -130,7 +159,7 @@ Checks:
 | `entity_delta` | `name` or `type`, `min`, `max` | the count changed by an amount in range |
 | `entity_count` | `name` or `type`, `min`, `max` | the final count is in range |
 | `world_untouched` | | no action committed and no entity added or removed |
-| `probe` | `key`, `min`, `max` | a probe value such as `damaged`, `ghosts`, `marked_for_deconstruction` or `turrets_without_ammo` is in range |
+| `probe` | `key`, `min`, `max` | a probe value such as `damaged`, `ghosts`, `marked_for_deconstruction`, `turrets_without_ammo` or `vehicles_without_fuel` is in range |
 | `item_stock` | `item`, `min` | chests hold at least that many |
 | `researched` | `technologies`, `or_queued` | the technologies are researched |
 | `power_added` | `min_added_kw` | generation capacity grew by that much |
@@ -142,7 +171,9 @@ Checks:
 the server image. A pack with `"bundled": false` needs its mod archives in
 `benchmarks/mods/<pack>/` (not committed); every archive in that folder is
 enabled. When the archives are missing, the pack's tasks are reported as
-skipped and are left out of the score.
+skipped and are left out of the score. A pack can name another pack's folder
+with `"folder"`: `aai-full` reads `benchmarks/mods/aai/` and needs more of the
+mods in it than `aai` does.
 
 The `aai` pack is the AAI suite: AAI Industry at the least, and any of AAI Containers, Loaders, Signals, Signal Transmission,
 Programmable Structures, Programmable Vehicles, the AAI Vehicles, Zones,

@@ -116,7 +116,7 @@ def find_pack_archives(
 
     if pack.bundled:
         return (), ()
-    directory = mods_root / pack.id
+    directory = mods_root / pack.directory
     archives = tuple(sorted(directory.glob("*.zip"))) if directory.is_dir() else ()
     present = {mod_name(path) for path in archives}
     missing = tuple(name for name in pack.mods if name not in present)
@@ -170,7 +170,7 @@ class HeadlessDriver:
         if missing:
             transcript.skipped = (
                 f"mod pack {pack.id} is not installed: missing {', '.join(missing)} "
-                f"in {self.mods_root / pack.id}"
+                f"in {self.mods_root / pack.directory}"
             )
             return transcript
         scenario = HeadlessScenario(
@@ -179,6 +179,7 @@ class HeadlessDriver:
             self.artifact_root / slug(task.id),
             self.keep_containers,
             container_label=f"bench-{slug(task.id)}"[:48],
+            **({"map_gen_seed": task.map_seed} if task.map_seed else {}),
         )
         try:
             self._prepare(scenario, pack, archives)

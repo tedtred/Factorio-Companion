@@ -299,6 +299,49 @@ local function create_resources(spec)
   return {ok = true, name = resource_name, positions = created}
 end
 
+-- Puts trees and rocks on the site, owned by nobody, the way a generated map
+-- has them. A position that is already taken is skipped, not an error.
+local function create_nature(spec)
+  local surface = surface_for(spec.surface)
+  local name = tostring(spec.name or "")
+  local prototype = prototypes.entity[name]
+  local positions = spec.positions or {}
+  if prototype == nil or
+    (prototype.type ~= "tree" and prototype.type ~= "simple-entity") then
+    return {ok = false, error = "create_nature requires a tree or rock prototype"}
+  end
+  if type(positions) ~= "table" or #positions == 0 or
+    #positions > MAX_POSITIONS then
+    return {
+      ok = false,
+      error = "create_nature requires between 1 and 64 positions"
+    }
+  end
+  local created = 0
+  local skipped = 0
+  for _, raw_position in ipairs(positions) do
+    local target = position(raw_position)
+    if target == nil then
+      return {ok = false, error = "create_nature contains an invalid position"}
+    end
+    local entity = nil
+    if surface.can_place_entity({name = name, position = target}) then
+      entity = surface.create_entity({
+        name = name,
+        position = target,
+        force = "neutral",
+        raise_built = false
+      })
+    end
+    if entity ~= nil and entity.valid then
+      created = created + 1
+    else
+      skipped = skipped + 1
+    end
+  end
+  return {ok = true, name = name, created = created, skipped = skipped}
+end
+
 local function create_powered_depot(spec, call_companion)
   local surface = surface_for(spec.surface)
   local force = force_for(spec.force)
@@ -756,6 +799,7 @@ local handlers = {
   create_fish = create_fish,
   research_technologies = research_technologies,
   create_resources = create_resources,
+  create_nature = create_nature,
   create_power_poles = create_power_poles,
   create_entities = create_entities,
   create_ready_silo = create_ready_silo,

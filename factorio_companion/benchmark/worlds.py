@@ -6,6 +6,7 @@ same fixture mutations a task could list by hand.
 
 from __future__ import annotations
 
+import random
 from typing import Any
 
 from factorio_companion.headless import INITIAL_DEPOT
@@ -232,6 +233,100 @@ def _oil_trigger_labs() -> list[dict[str, Any]]:
     ]
 
 
+# The cleared fixture site, and the parts of it that must stay reachable: the
+# depot chests with their power source, and the registered input chests.
+TERRAIN_AREA = (-140.0, -140.0, 300.0, 140.0)
+TERRAIN_KEEP_CLEAR = (
+    (-16.0, -26.0, 20.0, 2.0),
+    (-56.0, -32.0, -40.0, 56.0),
+)
+TREES = ("tree-01", "tree-02", "tree-03", "tree-04", "tree-05")
+ROCKS = ("big-rock", "huge-rock")
+NATURE_BATCH = 64
+
+
+def _inside(x: float, y: float, box: tuple[float, float, float, float]) -> bool:
+    return box[0] <= x <= box[2] and box[1] <= y <= box[3]
+
+
+def _terrain(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Scatter groves, rocks and ponds over the site from a seed.
+
+    The cleared concrete site is the easiest map a player will ever hand the
+    companion. This puts back what a generated map has in the way. The layout
+    depends only on the seed, so a variant is repeatable.
+    """
+
+    rng = random.Random(int(spec.get("seed", 1)))
+    area = tuple(float(value) for value in spec.get("area", TERRAIN_AREA))
+    if len(area) != 4 or area[0] >= area[2] or area[1] >= area[3]:
+        raise SuiteError("terrain area must be [left, top, right, bottom]")
+    keep_clear = [
+        *TERRAIN_KEEP_CLEAR,
+        *(tuple(float(value) for value in box) for box in spec.get("keep_clear", [])),
+    ]
+    if any(len(box) != 4 for box in keep_clear):
+        raise SuiteError("terrain keep_clear boxes are [left, top, right, bottom]")
+
+    def free(x: float, y: float, margin: float = 0.0) -> bool:
+        return _inside(x, y, area) and not any(
+            _inside(x, y, (b[0] - margin, b[1] - margin, b[2] + margin, b[3] + margin))
+            for b in keep_clear
+        )
+
+    def spot(margin: float = 0.0) -> tuple[float, float]:
+        for _ in range(200):
+            x = rng.uniform(area[0], area[2])
+            y = rng.uniform(area[1], area[3])
+            if free(x, y, margin):
+                return x, y
+        raise SuiteError("terrain keep_clear boxes leave no room on the site")
+
+    steps: list[dict[str, Any]] = []
+    for _ in range(int(spec.get("ponds", 2))):
+        half_width = rng.randint(3, 5)
+        half_height = rng.randint(3, 5)
+        x, y = spot(margin=8.0)
+        steps.append(
+            {
+                "action": "set_water",
+                "surface": "nauvis",
+                "left_top": {"x": round(x) - half_width, "y": round(y) - half_height},
+                "right_bottom": {
+                    "x": round(x) + half_width,
+                    "y": round(y) + half_height,
+                },
+            }
+        )
+
+    scattered: dict[str, list[dict[str, float]]] = {}
+    for _ in range(int(spec.get("groves", 14))):
+        name = rng.choice(TREES)
+        x, y = spot()
+        for _ in range(int(spec.get("trees_per_grove", 24))):
+            tree_x = round(rng.gauss(x, 4.0)) + 0.5
+            tree_y = round(rng.gauss(y, 4.0)) + 0.5
+            if free(tree_x, tree_y):
+                scattered.setdefault(name, []).append({"x": tree_x, "y": tree_y})
+    for _ in range(int(spec.get("rocks", 16))):
+        x, y = spot()
+        scattered.setdefault(rng.choice(ROCKS), []).append(
+            {"x": round(x) + 0.5, "y": round(y) + 0.5}
+        )
+    for name in sorted(scattered):
+        positions = scattered[name]
+        for offset in range(0, len(positions), NATURE_BATCH):
+            steps.append(
+                {
+                    "action": "create_nature",
+                    "surface": "nauvis",
+                    "name": name,
+                    "positions": positions[offset : offset + NATURE_BATCH],
+                }
+            )
+    return steps
+
+
 PRESETS = {
     "rail-north-ore": _rail_north_ore,
     "electric-engine-inputs": _electric_engine_inputs,
@@ -254,6 +349,8 @@ def expand_setup(setup: tuple[dict[str, Any], ...]) -> list[dict[str, Any]]:
             steps.append(_research(*step["research"]))
         elif "supply" in step:
             steps.append(_supply(step["supply"]))
+        elif "terrain" in step:
+            steps.extend(_terrain(dict(step["terrain"])))
         else:
             steps.append(dict(step))
     return steps

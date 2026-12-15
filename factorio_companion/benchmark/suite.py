@@ -81,4 +81,20 @@ def load_suite(name: str = "v0", directory: Path | None = None) -> Suite:
     if not path.exists():
         raise SuiteError(f"benchmark suite not found: {path}")
     packs = load_packs(base / "packs.json")
-    return parse_suite(json.loads(path.read_text("utf-8")), packs)
+    return parse_suite(_read_suite(base, name, ()), packs)
+
+
+def _read_suite(base: Path, name: str, seen: tuple[str, ...]) -> dict[str, Any]:
+    """Read a suite file, putting the tasks of the suite it extends first."""
+
+    if name in seen:
+        raise SuiteError(f"benchmark suite {name} extends itself")
+    path = base / f"{name}.json"
+    if not path.exists():
+        raise SuiteError(f"benchmark suite not found: {path}")
+    data = json.loads(path.read_text("utf-8"))
+    parent = str(data.get("extends", ""))
+    if not parent:
+        return data
+    inherited = _read_suite(base, parent, (*seen, name)).get("tasks", [])
+    return {**data, "tasks": [*inherited, *data.get("tasks", [])]}

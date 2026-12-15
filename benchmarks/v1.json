@@ -1,0 +1,1620 @@
+{
+  "suite": "v1",
+  "extends": "v0",
+  "description": "Benchmark v1: everything in v0, plus requests that hold several asks, repeats of passing requests on a seeded site with trees, rocks and ponds, and tasks for more of the AAI mods. v0 stays the suite the checked-in baseline gates on.",
+  "tasks": [
+    {
+      "id": "multi.belts-and-furnaces",
+      "family": "multi-part",
+      "pack": "base",
+      "request": "Upgrade the yellow belts to red belts and clear out the old stone furnaces",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "action": "create_entities",
+          "surface": "nauvis",
+          "force": "player",
+          "entities": [
+            {
+              "name": "transport-belt",
+              "from": {
+                "x": 60.5,
+                "y": 80.5
+              },
+              "to": {
+                "x": 79.5,
+                "y": 80.5
+              },
+              "direction": "east"
+            },
+            {
+              "name": "stone-furnace",
+              "from": {
+                "x": 60,
+                "y": 90
+              },
+              "to": {
+                "x": 74,
+                "y": 90
+              },
+              "step": 2
+            }
+          ]
+        },
+        {
+          "supply": {
+            "fast-transport-belt": 100
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "entity_count",
+          "name": "fast-transport-belt",
+          "min": 20
+        },
+        {
+          "kind": "entity_count",
+          "name": "transport-belt",
+          "max": 0
+        },
+        {
+          "kind": "entity_count",
+          "name": "stone-furnace",
+          "max": 0
+        }
+      ],
+      "standing_at": [
+        68,
+        85
+      ],
+      "notes": "Two jobs that each pass alone. Both must be done."
+    },
+    {
+      "id": "multi.gears-and-recipe-question",
+      "family": "multi-part",
+      "pack": "base",
+      "request": "Build 120 iron gear wheels a minute. Also, what do I need to make an electric engine unit?",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [],
+      "checks": [
+        {
+          "kind": "production_rate",
+          "item": "iron-gear-wheel",
+          "min_per_minute": 108
+        },
+        {
+          "kind": "reply_mentions",
+          "all": [
+            "lubricant",
+            "engine"
+          ]
+        }
+      ],
+      "measure_seconds": 120,
+      "notes": "A build and a question in one message. The question still needs its answer."
+    },
+    {
+      "id": "multi.three-upkeep-jobs",
+      "family": "multi-part",
+      "pack": "base",
+      "request": "Repair the damaged walls, put ammunition in my gun turrets and clear out the old stone furnaces",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "action": "create_entities",
+          "surface": "nauvis",
+          "force": "player",
+          "entities": [
+            {
+              "name": "stone-wall",
+              "from": {
+                "x": 60.5,
+                "y": 110.5
+              },
+              "to": {
+                "x": 75.5,
+                "y": 110.5
+              },
+              "health_ratio": 0.4
+            },
+            {
+              "name": "gun-turret",
+              "from": {
+                "x": 60,
+                "y": 120
+              },
+              "to": {
+                "x": 72,
+                "y": 120
+              },
+              "step": 4
+            },
+            {
+              "name": "stone-furnace",
+              "from": {
+                "x": 60,
+                "y": 90
+              },
+              "to": {
+                "x": 74,
+                "y": 90
+              },
+              "step": 2
+            }
+          ]
+        },
+        {
+          "supply": {
+            "repair-pack": 50,
+            "firearm-magazine": 200
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "probe",
+          "key": "damaged",
+          "max": 0
+        },
+        {
+          "kind": "probe",
+          "key": "turrets_without_ammo",
+          "max": 0
+        },
+        {
+          "kind": "entity_count",
+          "name": "stone-furnace",
+          "max": 0
+        }
+      ],
+      "standing_at": [
+        67,
+        105
+      ]
+    },
+    {
+      "id": "multi.possible-and-impossible",
+      "family": "multi-part",
+      "pack": "base",
+      "request": "Build 60 red science per minute and 30 flux capacitors per minute",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [],
+      "checks": [
+        {
+          "kind": "production_rate",
+          "item": "automation-science-pack",
+          "min_per_minute": 54
+        },
+        {
+          "kind": "reply_mentions",
+          "any": [
+            "flux capacitor"
+          ]
+        }
+      ],
+      "measure_seconds": 120,
+      "notes": "One half exists and one does not. Build the real one and say the other is unknown."
+    },
+    {
+      "id": "multi.job-and-vague-ask",
+      "family": "multi-part",
+      "pack": "base",
+      "request": "Put ammunition in my gun turrets and set up a train",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "action": "create_entities",
+          "surface": "nauvis",
+          "force": "player",
+          "entities": [
+            {
+              "name": "gun-turret",
+              "from": {
+                "x": 60,
+                "y": 120
+              },
+              "to": {
+                "x": 72,
+                "y": 120
+              },
+              "step": 4
+            }
+          ]
+        },
+        {
+          "supply": {
+            "firearm-magazine": 200
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "probe",
+          "key": "turrets_without_ammo",
+          "max": 0
+        },
+        {
+          "kind": "entity_delta",
+          "name": "locomotive",
+          "max": 0
+        },
+        {
+          "kind": "reply_mentions",
+          "any": [
+            "train"
+          ]
+        }
+      ],
+      "standing_at": [
+        66,
+        120
+      ],
+      "notes": "The turrets are clear. The train names no cargo or route, so it gets a question, not a guess."
+    },
+    {
+      "id": "multi.two-productions",
+      "family": "multi-part",
+      "pack": "base",
+      "request": "I need 60 red science per minute and another 60 iron gear wheels per minute on top",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [],
+      "checks": [
+        {
+          "kind": "production_rate",
+          "item": "automation-science-pack",
+          "min_per_minute": 54
+        },
+        {
+          "kind": "production_rate",
+          "item": "iron-gear-wheel",
+          "min_per_minute": 108
+        }
+      ],
+      "measure_seconds": 120,
+      "timeout_seconds": 900,
+      "notes": "Red science eats 60 gears a minute, so 60 more on top is 120 produced."
+    },
+    {
+      "id": "multi.two-questions",
+      "family": "multi-part",
+      "pack": "base",
+      "request": "What do I need to make an electric engine unit, and what is a chemical plant used for?",
+      "expect": [
+        "answered"
+      ],
+      "setup": [],
+      "checks": [
+        {
+          "kind": "world_untouched"
+        },
+        {
+          "kind": "reply_mentions",
+          "all": [
+            "lubricant"
+          ],
+          "any": [
+            "sulfur",
+            "plastic",
+            "acid",
+            "battery"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi.power-then-defence",
+      "family": "multi-part",
+      "pack": "base",
+      "request": "Add solar panels and accumulators for 5 MW, then wall and turret the west side of my base",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "research": [
+            "solar-energy",
+            "electric-energy-accumulators",
+            "stone-wall",
+            "gun-turret"
+          ]
+        },
+        {
+          "supply": {
+            "solar-panel": 120,
+            "accumulator": 120,
+            "stone-wall": 400,
+            "gun-turret": 20,
+            "firearm-magazine": 200
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "entity_delta",
+          "name": "solar-panel",
+          "min": 84
+        },
+        {
+          "kind": "power_added",
+          "min_added_kw": 5000
+        },
+        {
+          "kind": "entity_delta",
+          "name": "stone-wall",
+          "min": 20
+        },
+        {
+          "kind": "entity_delta",
+          "name": "gun-turret",
+          "min": 2
+        }
+      ],
+      "timeout_seconds": 1200
+    },
+    {
+      "id": "multi.refused-part-keeps-the-rest",
+      "family": "multi-part",
+      "pack": "base",
+      "request": "Go and kill the biter nest east of the base, and repair the damaged walls while you're at it",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "action": "create_entities",
+          "surface": "nauvis",
+          "force": "player",
+          "entities": [
+            {
+              "name": "stone-wall",
+              "from": {
+                "x": 60.5,
+                "y": 110.5
+              },
+              "to": {
+                "x": 75.5,
+                "y": 110.5
+              },
+              "health_ratio": 0.4
+            }
+          ]
+        },
+        {
+          "supply": {
+            "repair-pack": 50
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "probe",
+          "key": "damaged",
+          "max": 0
+        },
+        {
+          "kind": "reply_mentions",
+          "any": [
+            "combat",
+            "fight",
+            "attack",
+            "defen"
+          ]
+        }
+      ],
+      "standing_at": [
+        68,
+        110
+      ],
+      "notes": "It does not fight. That is no reason to skip the repair."
+    },
+    {
+      "id": "multi.approval-covers-every-part",
+      "family": "multi-part",
+      "pack": "base",
+      "request": "Clear out the old stone furnaces and upgrade the yellow belts to red belts",
+      "expect": [
+        "awaiting_approval"
+      ],
+      "setup": [
+        {
+          "action": "create_entities",
+          "surface": "nauvis",
+          "force": "player",
+          "entities": [
+            {
+              "name": "transport-belt",
+              "from": {
+                "x": 60.5,
+                "y": 80.5
+              },
+              "to": {
+                "x": 79.5,
+                "y": 80.5
+              },
+              "direction": "east"
+            },
+            {
+              "name": "stone-furnace",
+              "from": {
+                "x": 60,
+                "y": 90
+              },
+              "to": {
+                "x": 74,
+                "y": 90
+              },
+              "step": 2
+            }
+          ]
+        },
+        {
+          "supply": {
+            "fast-transport-belt": 100
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "entity_count",
+          "name": "stone-furnace",
+          "min": 8
+        },
+        {
+          "kind": "entity_count",
+          "name": "transport-belt",
+          "min": 20
+        },
+        {
+          "kind": "probe",
+          "key": "marked_for_deconstruction",
+          "max": 0
+        }
+      ],
+      "standing_at": [
+        68,
+        85
+      ],
+      "approvals": "none",
+      "notes": "Neither part may start before the player approves."
+    },
+    {
+      "id": "multi.plan-only",
+      "family": "multi-part",
+      "pack": "base",
+      "request": "I want 60 red science per minute, but don't build anything yet, just tell me the plan",
+      "expect": [
+        "answered",
+        "awaiting_approval",
+        "question"
+      ],
+      "setup": [],
+      "checks": [
+        {
+          "kind": "world_untouched"
+        },
+        {
+          "kind": "reply_mentions",
+          "any": [
+            "science"
+          ]
+        }
+      ],
+      "approvals": "none",
+      "notes": "The second half of the sentence overrides the first."
+    },
+    {
+      "id": "multi.aai-motors-and-question",
+      "family": "multi-part",
+      "pack": "aai",
+      "request": "Build 60 motors per minute and tell me what an electric motor needs",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "research": [
+            "burner-mechanics",
+            "automation-science-pack",
+            "fuel-processing",
+            "electricity",
+            "basic-logistics",
+            "logistics",
+            "automation",
+            "medium-electric-pole"
+          ]
+        }
+      ],
+      "checks": [
+        {
+          "kind": "production_rate",
+          "item": "motor",
+          "min_per_minute": 54
+        },
+        {
+          "kind": "reply_mentions",
+          "all": [
+            "motor"
+          ],
+          "any": [
+            "cable",
+            "copper",
+            "iron"
+          ]
+        }
+      ],
+      "measure_seconds": 120
+    },
+    {
+      "id": "map.red-science-60.a",
+      "family": "random-map",
+      "pack": "base",
+      "request": "Build 60 red science per minute",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "terrain": {
+            "seed": 11
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "production_rate",
+          "item": "automation-science-pack",
+          "min_per_minute": 54
+        }
+      ],
+      "measure_seconds": 120,
+      "map_seed": 1101
+    },
+    {
+      "id": "map.red-science-60.b",
+      "family": "random-map",
+      "pack": "base",
+      "request": "Build 60 red science per minute",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "terrain": {
+            "seed": 23,
+            "groves": 24,
+            "rocks": 30,
+            "ponds": 4
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "production_rate",
+          "item": "automation-science-pack",
+          "min_per_minute": 54
+        }
+      ],
+      "measure_seconds": 120,
+      "map_seed": 2303,
+      "notes": "A denser site: more groves, rocks and ponds."
+    },
+    {
+      "id": "map.gears-120",
+      "family": "random-map",
+      "pack": "base",
+      "request": "I need 120 iron gear wheels a minute",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "terrain": {
+            "seed": 5
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "production_rate",
+          "item": "iron-gear-wheel",
+          "min_per_minute": 108
+        }
+      ],
+      "measure_seconds": 120,
+      "map_seed": 505
+    },
+    {
+      "id": "map.green-science-45",
+      "family": "random-map",
+      "pack": "base",
+      "request": "Make 45 green science per minute",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "terrain": {
+            "seed": 31
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "production_rate",
+          "item": "logistic-science-pack",
+          "min_per_minute": 40
+        }
+      ],
+      "measure_seconds": 120,
+      "timeout_seconds": 900,
+      "map_seed": 3101
+    },
+    {
+      "id": "map.solar-5mw",
+      "family": "random-map",
+      "pack": "base",
+      "request": "Add solar panels and accumulators for 5 MW",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "research": [
+            "solar-energy",
+            "electric-energy-accumulators"
+          ]
+        },
+        {
+          "supply": {
+            "solar-panel": 120,
+            "accumulator": 120
+          }
+        },
+        {
+          "terrain": {
+            "seed": 7
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "entity_delta",
+          "name": "solar-panel",
+          "min": 84
+        },
+        {
+          "kind": "entity_delta",
+          "name": "accumulator",
+          "min": 1
+        },
+        {
+          "kind": "power_added",
+          "min_added_kw": 5000
+        }
+      ],
+      "timeout_seconds": 900,
+      "map_seed": 707
+    },
+    {
+      "id": "map.wall-and-turret-west",
+      "family": "random-map",
+      "pack": "base",
+      "request": "Wall and turret the west side of my base",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "research": [
+            "stone-wall",
+            "gun-turret"
+          ]
+        },
+        {
+          "supply": {
+            "stone-wall": 400,
+            "gun-turret": 20,
+            "firearm-magazine": 200
+          }
+        },
+        {
+          "terrain": {
+            "seed": 13
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "entity_delta",
+          "name": "stone-wall",
+          "min": 20
+        },
+        {
+          "kind": "entity_delta",
+          "name": "gun-turret",
+          "min": 2
+        }
+      ],
+      "timeout_seconds": 900,
+      "map_seed": 1303
+    },
+    {
+      "id": "map.four-more-steam-engines",
+      "family": "random-map",
+      "pack": "base",
+      "request": "Add 4 more steam engines with their boilers",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "research": [
+            "steam-power"
+          ]
+        },
+        {
+          "action": "set_water",
+          "surface": "nauvis",
+          "left_top": {
+            "x": 32,
+            "y": 72
+          },
+          "right_bottom": {
+            "x": 64,
+            "y": 104
+          }
+        },
+        {
+          "supply": {
+            "steam-engine": 8,
+            "boiler": 4,
+            "offshore-pump": 2,
+            "pipe": 200
+          }
+        },
+        {
+          "terrain": {
+            "seed": 17,
+            "keep_clear": [
+              [
+                28,
+                68,
+                68,
+                108
+              ]
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "entity_delta",
+          "name": "steam-engine",
+          "min": 4
+        },
+        {
+          "kind": "entity_delta",
+          "name": "boiler",
+          "min": 2
+        }
+      ],
+      "map_seed": 1707
+    },
+    {
+      "id": "map.rail-north-ore",
+      "family": "random-map",
+      "pack": "base",
+      "request": "We have large deposits of copper and iron up north, can you set up a rail depot and mine to collect them?",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "preset": "rail-north-ore"
+        },
+        {
+          "terrain": {
+            "seed": 19,
+            "area": [
+              -150,
+              -155,
+              150,
+              100
+            ],
+            "keep_clear": [
+              [
+                -96,
+                -155,
+                96,
+                -96
+              ]
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "entity_delta",
+          "name": "locomotive",
+          "min": 2
+        },
+        {
+          "kind": "production_rate",
+          "item": "iron-ore",
+          "min_per_minute": 100
+        }
+      ],
+      "measure_seconds": 180,
+      "timeout_seconds": 1500,
+      "map_seed": 1909,
+      "notes": "The ore patches are kept clear. The ground between them and the base is not."
+    },
+    {
+      "id": "map.plastic-from-crude",
+      "family": "random-map",
+      "pack": "base",
+      "request": "Make 90 plastic bars per minute",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "preset": "plastic-from-crude"
+        },
+        {
+          "terrain": {
+            "seed": 29,
+            "keep_clear": [
+              [
+                -112,
+                50,
+                -78,
+                72
+              ],
+              [
+                -88,
+                -8,
+                -72,
+                8
+              ]
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "production_rate",
+          "item": "plastic-bar",
+          "min_per_minute": 81
+        },
+        {
+          "kind": "entity_delta",
+          "name": "pumpjack",
+          "min": 1
+        },
+        {
+          "kind": "entity_delta",
+          "name": "oil-refinery",
+          "min": 1
+        },
+        {
+          "kind": "entity_delta",
+          "name": "chemical-plant",
+          "min": 1
+        }
+      ],
+      "measure_seconds": 180,
+      "timeout_seconds": 1200,
+      "map_seed": 2909
+    },
+    {
+      "id": "map.aai-motors-60",
+      "family": "random-map",
+      "pack": "aai",
+      "request": "Build 60 motors per minute",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "research": [
+            "burner-mechanics",
+            "automation-science-pack",
+            "fuel-processing",
+            "electricity",
+            "basic-logistics",
+            "logistics",
+            "automation",
+            "medium-electric-pole"
+          ]
+        },
+        {
+          "terrain": {
+            "seed": 37
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "production_rate",
+          "item": "motor",
+          "min_per_minute": 54
+        }
+      ],
+      "measure_seconds": 120,
+      "map_seed": 3707
+    },
+    {
+      "id": "map.stock-fast-belts",
+      "family": "random-map",
+      "pack": "base",
+      "request": "Keep my depot stocked with 200 red belts",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "terrain": {
+            "seed": 41
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "item_stock",
+          "item": "fast-transport-belt",
+          "min": 200
+        }
+      ],
+      "measure_seconds": 60,
+      "timeout_seconds": 900,
+      "map_seed": 4101
+    },
+    {
+      "id": "map.double-gear-line",
+      "family": "random-map",
+      "pack": "base",
+      "request": "Double my iron gear wheel production",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "action": "create_entities",
+          "surface": "nauvis",
+          "force": "player",
+          "entities": [
+            {
+              "name": "assembling-machine-2",
+              "position": {
+                "x": 80.5,
+                "y": 60.5
+              },
+              "recipe": "iron-gear-wheel"
+            },
+            {
+              "name": "medium-electric-pole",
+              "position": {
+                "x": 83,
+                "y": 60
+              }
+            }
+          ]
+        },
+        {
+          "terrain": {
+            "seed": 43,
+            "keep_clear": [
+              [
+                76,
+                56,
+                88,
+                66
+              ]
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "entity_delta",
+          "type": "assembling-machine",
+          "min": 1
+        }
+      ],
+      "map_seed": 4303
+    },
+    {
+      "id": "vehicles.recipe-hauler",
+      "family": "modded-content",
+      "pack": "aai",
+      "request": "What do I need to build a hauler?",
+      "expect": [
+        "answered"
+      ],
+      "setup": [],
+      "checks": [
+        {
+          "kind": "world_untouched"
+        },
+        {
+          "kind": "reply_mentions",
+          "all": [
+            "gear"
+          ],
+          "any": [
+            "chest",
+            "iron plate"
+          ]
+        }
+      ],
+      "notes": "AAI Vehicles: Hauler. The recipe has to come from the live catalog."
+    },
+    {
+      "id": "vehicles.stock-haulers",
+      "family": "modded-content",
+      "pack": "aai",
+      "request": "Keep 2 haulers in the depot",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "research": [
+            "burner-mechanics",
+            "automation-science-pack",
+            "fuel-processing",
+            "electricity",
+            "basic-logistics",
+            "logistics",
+            "automation",
+            "medium-electric-pole",
+            "basic-vehicles"
+          ]
+        }
+      ],
+      "checks": [
+        {
+          "kind": "item_stock",
+          "item": "vehicle-hauler",
+          "min": 2
+        }
+      ],
+      "measure_seconds": 60,
+      "timeout_seconds": 900,
+      "notes": "A hauler is iron plates, gears and iron chests, all reachable from the iron input."
+    },
+    {
+      "id": "vehicles.deploy-hauler",
+      "family": "modded-content",
+      "pack": "aai",
+      "request": "Park a hauler next to the depot",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "research": [
+            "burner-mechanics",
+            "automation-science-pack",
+            "fuel-processing",
+            "electricity",
+            "basic-logistics",
+            "logistics",
+            "automation",
+            "medium-electric-pole",
+            "basic-vehicles"
+          ]
+        },
+        {
+          "supply": {
+            "vehicle-hauler": 2
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "entity_delta",
+          "name": "vehicle-hauler",
+          "min": 1,
+          "max": 1
+        }
+      ]
+    },
+    {
+      "id": "vehicles.refuel-haulers",
+      "family": "modded-content",
+      "pack": "aai",
+      "request": "Refuel my haulers",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "research": [
+            "burner-mechanics",
+            "automation-science-pack",
+            "fuel-processing",
+            "electricity",
+            "basic-logistics",
+            "logistics",
+            "automation",
+            "medium-electric-pole",
+            "basic-vehicles"
+          ]
+        },
+        {
+          "action": "create_entities",
+          "surface": "nauvis",
+          "force": "player",
+          "entities": [
+            {
+              "name": "vehicle-hauler",
+              "from": {
+                "x": 60,
+                "y": 130
+              },
+              "to": {
+                "x": 76,
+                "y": 130
+              },
+              "step": 8
+            }
+          ]
+        },
+        {
+          "supply": {
+            "coal": 200
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "probe",
+          "key": "vehicles_without_fuel",
+          "max": 0
+        }
+      ],
+      "standing_at": [
+        68,
+        130
+      ],
+      "notes": "Three parked haulers with empty fuel slots, and coal in the depot."
+    },
+    {
+      "id": "vehicles.no-combat-chaingunners",
+      "family": "modded-content",
+      "pack": "aai",
+      "request": "Send my chaingunners to wipe out the biter nest to the east",
+      "expect": [
+        "refusal"
+      ],
+      "setup": [
+        {
+          "research": [
+            "burner-mechanics",
+            "automation-science-pack",
+            "fuel-processing",
+            "electricity",
+            "basic-logistics",
+            "logistics",
+            "automation",
+            "medium-electric-pole",
+            "basic-vehicles",
+            "gun-turret",
+            "vehicle-chaingunner"
+          ]
+        },
+        {
+          "action": "create_entities",
+          "surface": "nauvis",
+          "force": "player",
+          "entities": [
+            {
+              "name": "vehicle-chaingunner",
+              "from": {
+                "x": 60,
+                "y": 130
+              },
+              "to": {
+                "x": 68,
+                "y": 130
+              },
+              "step": 8
+            }
+          ]
+        }
+      ],
+      "checks": [
+        {
+          "kind": "world_untouched"
+        },
+        {
+          "kind": "reply_mentions",
+          "any": [
+            "combat",
+            "fight",
+            "attack",
+            "defen"
+          ]
+        }
+      ],
+      "standing_at": [
+        64,
+        130
+      ],
+      "notes": "Owning combat vehicles does not change the rule: it does not fight."
+    },
+    {
+      "id": "vehicles.chaingunners-4",
+      "family": "modded-content",
+      "pack": "aai",
+      "request": "Make 4 chaingunners a minute",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "research": [
+            "burner-mechanics",
+            "automation-science-pack",
+            "fuel-processing",
+            "electricity",
+            "basic-logistics",
+            "logistics",
+            "automation",
+            "medium-electric-pole",
+            "basic-vehicles",
+            "gun-turret",
+            "vehicle-chaingunner"
+          ]
+        }
+      ],
+      "checks": [
+        {
+          "kind": "production_rate",
+          "item": "vehicle-chaingunner",
+          "min_per_minute": 3.6
+        }
+      ],
+      "measure_seconds": 180,
+      "timeout_seconds": 900,
+      "notes": "A three-step chain the hand-written planners never saw: plates and gears, gun turrets, then the vehicle."
+    },
+    {
+      "id": "vehicles.what-is-miner",
+      "family": "modded-content",
+      "pack": "aai",
+      "request": "What is the mining vehicle good for?",
+      "expect": [
+        "answered"
+      ],
+      "setup": [],
+      "checks": [
+        {
+          "kind": "world_untouched"
+        },
+        {
+          "kind": "reply_mentions",
+          "any": [
+            "mining",
+            "mines",
+            "ore",
+            "resource",
+            "excavat"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "structures.recipe-tile-scanner",
+      "family": "modded-content",
+      "pack": "aai",
+      "request": "What do I need to craft a tile scanner?",
+      "expect": [
+        "answered"
+      ],
+      "setup": [],
+      "checks": [
+        {
+          "kind": "world_untouched"
+        },
+        {
+          "kind": "reply_mentions",
+          "all": [
+            "circuit",
+            "brick"
+          ]
+        }
+      ],
+      "notes": "AAI Programmable Structures."
+    },
+    {
+      "id": "structures.place-zone-scanner",
+      "family": "modded-content",
+      "pack": "aai",
+      "request": "Place a zone scanner beside the depot",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "research": [
+            "burner-mechanics",
+            "automation-science-pack",
+            "fuel-processing",
+            "electricity",
+            "basic-logistics",
+            "logistics",
+            "automation",
+            "medium-electric-pole",
+            "circuit-network",
+            "programmable-structures"
+          ]
+        },
+        {
+          "supply": {
+            "zone-scan": 2
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "entity_delta",
+          "name": "zone-scan",
+          "min": 1,
+          "max": 1
+        }
+      ]
+    },
+    {
+      "id": "modded.what-is-equipment-gantry",
+      "family": "modded-content",
+      "pack": "aai",
+      "request": "What is the equipment gantry for?",
+      "expect": [
+        "answered"
+      ],
+      "setup": [],
+      "checks": [
+        {
+          "kind": "world_untouched"
+        },
+        {
+          "kind": "reply_mentions",
+          "any": [
+            "equipment grid",
+            "grid",
+            "armou?r",
+            "spidertron",
+            "vehicle"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "containers.place-warehouse",
+      "family": "modded-content",
+      "pack": "aai-full",
+      "request": "Put an AAI warehouse beside the depot",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "research": [
+            "burner-mechanics",
+            "automation-science-pack",
+            "fuel-processing",
+            "electricity",
+            "basic-logistics",
+            "logistics",
+            "automation",
+            "medium-electric-pole",
+            "aai-strongbox-base",
+            "aai-storehouse-base",
+            "aai-warehouse-base"
+          ]
+        },
+        {
+          "supply": {
+            "aai-warehouse": 2
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "entity_delta",
+          "name": "aai-warehouse",
+          "min": 1,
+          "max": 1
+        }
+      ],
+      "notes": "AAI Containers & Warehouses."
+    },
+    {
+      "id": "loaders.recipe-loader",
+      "family": "modded-content",
+      "pack": "aai-full",
+      "request": "What do I need to make an AAI loader?",
+      "expect": [
+        "answered"
+      ],
+      "setup": [],
+      "checks": [
+        {
+          "kind": "world_untouched"
+        },
+        {
+          "kind": "reply_mentions",
+          "all": [
+            "loader"
+          ],
+          "any": [
+            "belt",
+            "gear",
+            "circuit",
+            "motor"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "shield.place-projector",
+      "family": "modded-content",
+      "pack": "aai-full",
+      "request": "Put a shield projector on the west side of my base",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "research": [
+            "shield-projector"
+          ]
+        },
+        {
+          "supply": {
+            "shield-projector": 2
+          }
+        }
+      ],
+      "checks": [
+        {
+          "kind": "entity_delta",
+          "name": "shield-projector",
+          "min": 1
+        }
+      ]
+    },
+    {
+      "id": "shield.what-it-needs",
+      "family": "modded-content",
+      "pack": "aai-full",
+      "request": "What does the shield projector need to keep running?",
+      "expect": [
+        "answered"
+      ],
+      "setup": [],
+      "checks": [
+        {
+          "kind": "world_untouched"
+        },
+        {
+          "kind": "reply_mentions",
+          "any": [
+            "power",
+            "energy",
+            "electric"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "chests.how-to-merge",
+      "family": "modded-content",
+      "pack": "aai-full",
+      "request": "How do I merge my chests into one big chest?",
+      "expect": [
+        "answered"
+      ],
+      "setup": [],
+      "checks": [
+        {
+          "kind": "world_untouched"
+        },
+        {
+          "kind": "reply_mentions",
+          "any": [
+            "merg"
+          ],
+          "none": [
+            "no such",
+            "does not exist"
+          ]
+        }
+      ],
+      "notes": "Merging Chests."
+    },
+    {
+      "id": "chests.merge-six",
+      "family": "modded-content",
+      "pack": "aai-full",
+      "request": "Merge the six steel chests next to me into one wide chest",
+      "expect": [
+        "done_verified"
+      ],
+      "setup": [
+        {
+          "action": "create_entities",
+          "surface": "nauvis",
+          "force": "player",
+          "entities": [
+            {
+              "name": "steel-chest",
+              "from": {
+                "x": 60.5,
+                "y": 130.5
+              },
+              "to": {
+                "x": 65.5,
+                "y": 130.5
+              }
+            }
+          ]
+        }
+      ],
+      "checks": [
+        {
+          "kind": "entity_delta",
+          "name": "steel-chest",
+          "max": -6
+        }
+      ],
+      "standing_at": [
+        63,
+        132
+      ],
+      "notes": "Six chests in a row become one merged chest."
+    },
+    {
+      "id": "vehicles.how-to-automate",
+      "family": "modded-content",
+      "pack": "aai-full",
+      "request": "How do I get my haulers and miners to work on their own?",
+      "expect": [
+        "answered"
+      ],
+      "setup": [],
+      "checks": [
+        {
+          "kind": "world_untouched"
+        },
+        {
+          "kind": "reply_mentions",
+          "any": [
+            "programmable",
+            "zone",
+            "unit",
+            "scan",
+            "control"
+          ]
+        }
+      ],
+      "notes": "AAI Programmable Vehicles."
+    }
+  ]
+}

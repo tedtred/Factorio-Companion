@@ -54,6 +54,11 @@ FAMILIES = (
     "advice",
     "modded-content",
     "space-age",
+    # Several asks in one message: every part must end well.
+    "multi-part",
+    # A request that already passes on the cleared site, asked again on a
+    # site with seeded trees, rocks and ponds.
+    "random-map",
 )
 
 
@@ -96,6 +101,8 @@ class BenchmarkTask:
     # Where the player stands when they speak. "The belts" means the ones
     # near the player, so tasks about existing buildings set this.
     standing_at: tuple[float, float] = (0.0, 0.0)
+    # Map generation seed for the save. 0 keeps the harness default.
+    map_seed: int = 0
 
     def __post_init__(self) -> None:
         if not self.id or not self.request.strip():
@@ -135,6 +142,7 @@ class BenchmarkTask:
                 float((data.get("standing_at") or [0, 0])[0]),
                 float((data.get("standing_at") or [0, 0])[1]),
             ),
+            map_seed=int(data.get("map_seed", 0)),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -152,6 +160,7 @@ class BenchmarkTask:
             "measure_seconds": self.measure_seconds,
             "notes": self.notes,
             "standing_at": list(self.standing_at),
+            "map_seed": self.map_seed,
         }
 
 
@@ -164,6 +173,13 @@ class ModPack:
     mods: tuple[str, ...]
     bundled: bool = True
     notes: str = ""
+    # Folder under the mods root that holds the archives. Packs can share a
+    # folder: one needs only the core mods, another needs all of them.
+    folder: str = ""
+
+    @property
+    def directory(self) -> str:
+        return self.folder or self.id
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ModPack:
@@ -173,6 +189,7 @@ class ModPack:
             mods=tuple(str(value) for value in data.get("mods", [])),
             bundled=bool(data.get("bundled", True)),
             notes=str(data.get("notes", "")),
+            folder=str(data.get("folder", "")),
         )
 
 
