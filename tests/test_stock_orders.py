@@ -1,0 +1,293 @@
+import json
+import unittest
+from pathlib import Path
+
+from factorio_companion.adapters import ReasonerSupervisorAdapter
+from factorio_companion.contracts.errors import MissionEngineError
+from factorio_companion.domain.technology import TechnologySpec
+from factorio_companion.domain.world import WorldObservation
+from factorio_companion.mission_blueprint import MissionBlueprintCompiler
+from factorio_companion.models import BridgeEvent, WorldSnapshot
+from factorio_companion.planning.catalog import PrototypeCatalog
+from factorio_companion.ports.supervisor import PlayerOrder
+from factorio_companion.reasoners import (
+    OPENAI_DECISION_TOOLS,
+    ReasonerDecision,
+    RuleBasedReasoner,
+    _decision_from_tool_call,
+    is_mission_request,
+)
+from factorio_companion.toolbox.catalog_index import CatalogIndex
+from factorio_companion.toolbox.interpreter import CatalogReasoner
+from factorio_companion.toolbox.stock_orders import (
+    StockOrderReasoner,
+    resolve_stock_order,
+    stock_rate,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "tests" / "fixtures" / "catalog-base-2.0.json"
+DATA = json.loads(FIXTURE.read_text(encoding="utf-8"))
+INDEX = CatalogIndex(
+    PrototypeCatalog.from_dict(DATA["catalog"]),
+    [TechnologySpec.from_dict(value) for value in DATA["technologies"]],
+)
+DEPOT = {"inserter": 300, "transport-belt": 1000, "roboport": 4}
+
+
+class FakeSource:
+    def __init__(self, supply=None):
+        self._supply = dict(DEPOT if supply is None else supply)
+
+    def index(self, force):
+        return INDEX
+
+    def supply(self, force):
+        return dict(self._supply)
+
+    def observe(self, category, force, surface):
+        return {"data": {}}
+
+
+def event(text: str) -> BridgeEvent:
+    return BridgeEvent(
+        1, "user_order", 0, {"text": text, "force": "player", "surface": "nauvis"}
+    )
+
+
+def decide(text: str, supply=None) -> ReasonerDecision:
+    reasoner = CatalogReasoner(
+        FakeSource(supply), RuleBasedReasoner(), is_mission_request
+    )
+    return reasoner.decide(event(text), WorldSnapshot.from_dict({}), [])
+
+
+def keep(items, *, mall=False, robots=False, supply=None) -> ReasonerDecision:
+    return resolve_stock_order(
+        ReasonerDecision(
+            "keep_stocked",
+            "",
+            "",
+            "",
+            stock_targets=tuple(
+                {"item": item, "count": count} for item, count in items
+            ),
+            stock_mall=mall,
+            stock_robots=robots,
+        ),
+        INDEX,
+        DEPOT if supply is None else supply,
+    )
+
+
+class StockOrderTests(unittest.TestCase):
+    def test_a_stocked_depot_is_answered_not_refused_or_built(self):
+        decision = decide("Keep at least 100 inserters in the depot")
+
+        self.assertEqual(decision.intent, "reply")
+        self.assertIn("already holds 300", decision.reply)
+        self.assertIn("enough", decision.reply)
+
+    def test_a_short_item_becomes_a_supply_registered_line(self):
+        decision = decide("Keep my depot stocked with 200 red belts")
+
+        self.assertEqual(decision.intent, "create_mission")
+        self.assertEqual(decision.mission_kind, "stock_campaign")
+        self.assertEqual(
+            decision.stock_targets,
+            ({"item": "fast-transport-belt", "count": 200, "rate": 20.0},),
+        )
+        self.assertEqual(decision.operations, ())
+        self.assertFalse(decision.allow_research)
+
+    def test_the_rate_follows_the_stock_level_within_bounds(self):
+        self.assertEqual(stock_rate(5), 10.0)
+        self.assertEqual(stock_rate(200), 20.0)
+        self.assertEqual(stock_rate(5000), 30.0)
+
+    def test_only_short_items_are_built_unless_a_mall_is_asked_for(self):
+        partial = keep([("inserter", 100), ("fast-transport-belt", 50)])
+        self.assertEqual(
+            [value["item"] for value in partial.stock_targets],
+            ["fast-transport-belt"],
+        )
+        self.assertIn("already holds 300 inserter", partial.reply)
+
+        mall = keep([("inserter", 100), ("fast-transport-belt", 50)], mall=True)
+        self.assertEqual(
+            [value["item"] for value in mall.stock_targets],
+            ["inserter", "fast-transport-belt"],
+        )
+
+    def test_a_robot_mall_always_carries_a_roboport_step(self):
+        decision = decide(
+            "Set up a bot mall that keeps 50 yellow belts and 50 inserters ready"
+        )
+
+        self.assertEqual(decision.mission_kind, "stock_campaign")
+        self.assertEqual(
+            [value["item"] for value in decision.stock_targets],
+            ["transport-belt", "inserter"],
+        )
+        self.assertEqual(
+            [(step["entity"], step["count"]) for step in decision.operations],
+            [("roboport", 1)],
+        )
+        self.assertIn("roboport", decision.reply)
+
+    def test_a_robot_mall_without_a_roboport_is_refused_by_name(self):
+        decision = keep(
+            [("inserter", 50)], mall=True, robots=True, supply={"inserter": 300}
+        )
+
+        self.assertEqual(decision.intent, "refuse")
+        self.assertEqual(decision.missing_capability, "missing material: roboport")
+
+    def test_unclear_unknown_and_locked_items_end_honestly(self):
+        ambiguous = decide("Set up a mall that keeps 50 belts ready")
+        self.assertEqual(ambiguous.intent, "ask_clarifying_question")
+
+        unknown = keep([("flux capacitor", 10)])
+        self.assertEqual(unknown.intent, "refuse")
+        self.assertIn("flux capacitor", unknown.reply)
+
+        locked = keep([("processing-unit", 10)])
+        self.assertEqual(locked.intent, "refuse")
+        self.assertIn("locked recipe", locked.missing_capability)
+
+        self.assertEqual(keep([]).intent, "ask_clarifying_question")
+        self.assertEqual(keep([("inserter", 0)]).intent, "ask_clarifying_question")
+
+    def test_a_mall_with_no_items_gets_one_question(self):
+        self.assertEqual(decide("Build a mall").intent, "ask_clarifying_question")
+
+
+class ModelStockOrderTests(unittest.TestCase):
+    def test_the_model_is_offered_keep_stocked(self):
+        names = {tool["name"] for tool in OPENAI_DECISION_TOOLS}
+        self.assertIn("keep_stocked", names)
+
+        data = _decision_from_tool_call(
+            "keep_stocked",
+            json.dumps(
+                {
+                    "title": "Inserters",
+                    "items": [{"item": "inserter", "count": 100}],
+                    "mall": False,
+                    "robots": True,
+                }
+            ),
+        )
+        decision = ReasonerDecision.from_dict(data)
+
+        self.assertEqual(decision.intent, "keep_stocked")
+        self.assertEqual(decision.stock_targets, ({"item": "inserter", "count": 100},))
+        self.assertFalse(decision.stock_mall)
+        self.assertTrue(decision.stock_robots)
+
+    def test_a_model_stock_order_is_resolved_against_the_live_depot(self):
+        class Model:
+            def __init__(self, decision):
+                self.decision = decision
+
+            def decide(self, event, snapshot, active_executions):
+                return self.decision
+
+        asked = ReasonerDecision(
+            "keep_stocked",
+            "",
+            "",
+            "",
+            stock_targets=({"item": "inserter", "count": 100},),
+        )
+        resolved = StockOrderReasoner(Model(asked), FakeSource()).decide(
+            event("Keep at least 100 inserters in the depot"),
+            WorldSnapshot.from_dict({}),
+            [],
+        )
+        self.assertEqual(resolved.intent, "reply")
+        self.assertIn("300", resolved.reply)
+
+        other = ReasonerDecision("reply", "Hello.", "", "")
+        self.assertIs(
+            StockOrderReasoner(Model(other), FakeSource()).decide(
+                event("hi"), WorldSnapshot.from_dict({}), []
+            ),
+            other,
+        )
+
+    def test_an_unresolved_stock_order_never_reads_as_done(self):
+        class Model:
+            def decide(self, event, snapshot, active_executions):
+                return ReasonerDecision("keep_stocked", "", "", "")
+
+        result = ReasonerSupervisorAdapter(Model()).interpret(
+            PlayerOrder("Keep 100 inserters", 1, "player", "nauvis", order_id=7),
+            WorldObservation(tick=1, force="player", surface="nauvis"),
+        )
+
+        self.assertEqual(result.outcome, "refusal")
+        self.assertEqual(result.missing_capability, "standing stock orders")
+
+
+class StockMissionTests(unittest.TestCase):
+    def test_every_promised_part_is_its_own_stage(self):
+        decision = decide(
+            "Set up a bot mall that keeps 50 yellow belts and 50 inserters ready"
+        )
+
+        stages = MissionBlueprintCompiler()._stages(decision, "mission-1", ())
+
+        self.assertEqual(
+            [stage.id for stage in stages],
+            [
+                "stage-010-mall-placement",
+                "stage-020-stock-transport-belt",
+                "stage-030-stock-inserter",
+            ],
+        )
+        self.assertEqual(stages[0].verification["domain"], "composed-operations")
+        self.assertEqual(stages[0].verification["operations"][0]["entity"], "roboport")
+        self.assertEqual(stages[1].dependencies, ("stage-010-mall-placement",))
+        self.assertEqual(
+            stages[2].verification,
+            {
+                "domain": "solid-assembly",
+                "target_item": "inserter",
+                "target_rate_per_minute": 10.0,
+                "register_supply": True,
+                "minimum_supply_count": 50,
+            },
+        )
+
+    def test_the_roboport_is_inside_the_mission_budget(self):
+        decision = decide(
+            "Set up a bot mall that keeps 50 yellow belts and 50 inserters ready"
+        )
+
+        budget = MissionBlueprintCompiler._material_budget(decision, DATA["catalog"])
+
+        self.assertEqual(budget["roboport"], 1)
+        self.assertGreater(budget["assembling-machine-1"], 0)
+
+    def test_an_empty_stock_mission_is_rejected(self):
+        empty = ReasonerDecision(
+            "create_mission", "", "", "", mission_kind="stock_campaign"
+        )
+        with self.assertRaises(MissionEngineError):
+            MissionBlueprintCompiler()._stages(empty, "mission-1", ())
+
+
+class SteadyStateVerificationTests(unittest.TestCase):
+    def test_the_mod_keeps_measuring_while_buffers_fill(self):
+        source = (
+            ROOT / "mods" / "factorio-companion_2.0.0" / "fc" / "verification.lua"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("function verification_buffers_filling(", source)
+        self.assertIn("intermediate buffers are still filling", source)
+        self.assertIn("elapsed_total < deadline_ticks * 3", source)
+
+
+if __name__ == "__main__":
+    unittest.main()

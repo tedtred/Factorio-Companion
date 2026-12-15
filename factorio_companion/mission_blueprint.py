@@ -870,6 +870,21 @@ class MissionBlueprintCompiler:
                 "fast-inserter": 400,
                 "medium-electric-pole": 400,
             }
+            if decision.mission_kind == "stock_campaign" and decision.operations:
+                items_by_entity = {
+                    str(entity.get("name", "")): str(
+                        entity.get("item") or entity.get("name", "")
+                    )
+                    for entity in catalog.get("entities", [])
+                }
+                for entity in catalog.get("entities", []):
+                    if str(entity.get("type", "")) == "electric-pole":
+                        source.setdefault(
+                            str(entity.get("item") or entity.get("name", "")), 400
+                        )
+                for operation in parse_operations(list(decision.operations)):
+                    item = items_by_entity.get(operation.entity, operation.entity)
+                    source[item] = source.get(item, 0) + operation.count
         if not available_items:
             return dict(source)
         return {
@@ -938,6 +953,8 @@ class MissionBlueprintCompiler:
                     },
                 ),
             )
+        if decision.mission_kind == "stock_campaign":
+            return self._stock_stages(decision, mission_id)
         target = _normalize_target_item(
             decision.completion_target or decision.mission_objective
         )
@@ -957,6 +974,72 @@ class MissionBlueprintCompiler:
                 target_rate=rate,
             ),
         )
+
+    @staticmethod
+    def _stock_stages(
+        decision: ReasonerDecision,
+        mission_id: str,
+    ) -> tuple[MissionStage, ...]:
+        """One stage per thing the player was promised.
+
+        A roboport is its own stage, so the mission cannot complete without
+        it. Each stocked item is a production line whose output chest is
+        depot supply and which is verified by the stock it reaches.
+        """
+        stages: list[MissionStage] = []
+        if decision.operations:
+            operations = parse_operations(list(decision.operations))
+            listing = ", ".join(
+                f"{operation.count} x {operation.entity}" for operation in operations
+            )
+            placement = _construction_stage(
+                mission_id,
+                10,
+                "mall-placement",
+                f"Place {listing}.",
+                "composed-operations",
+            )
+            stages.append(
+                replace(
+                    placement,
+                    verification={
+                        **placement.verification,
+                        "operations": [
+                            operation.to_dict() for operation in operations
+                        ],
+                    },
+                )
+            )
+        for index, target in enumerate(decision.stock_targets, start=2):
+            item = str(target.get("item", ""))
+            count = int(target.get("count", 0))
+            rate = float(target.get("rate", 0))
+            if not item or count < 1 or rate <= 0:
+                raise MissionEngineError(
+                    "a stock mission needs an item, a stock level and a rate"
+                )
+            production = _construction_stage(
+                mission_id,
+                index * 10,
+                f"stock-{item}",
+                f"Keep {count} {item} in the depot, made at {rate:g} per minute.",
+                "solid-assembly",
+                target_item=item,
+                target_rate=rate,
+            )
+            stages.append(
+                replace(
+                    production,
+                    verification={
+                        **production.verification,
+                        "register_supply": True,
+                        "minimum_supply_count": count,
+                    },
+                )
+            )
+        if not stages:
+            raise MissionEngineError("a stock mission needs something to build")
+        return MissionBlueprintCompiler._chain_stages(stages)
 
     @staticmethod
     def _rail_outpost_stages(

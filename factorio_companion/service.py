@@ -41,6 +41,7 @@ from factorio_companion.reasoners import (
 )
 from factorio_companion.toolbox.interpreter import CatalogReasoner
 from factorio_companion.toolbox.source import BridgeCatalogSource
+from factorio_companion.toolbox.stock_orders import StockOrderReasoner
 from factorio_companion.toolbox.tools import register_catalog_tools
 
 LOGGER = logging.getLogger("factorio_companion")
@@ -119,8 +120,8 @@ def build_runtime(
     reasoner: Reasoner | None = None,
     wrap_reasoner: Callable[[Reasoner], Reasoner] | None = None,
 ) -> tuple[HandleOrder, CompanionRuntime]:
+    catalog_source = BridgeCatalogSource(bridge)
     if reasoner is None:
-        catalog_source = BridgeCatalogSource(bridge)
         tool_registry = _inspection_registry(bridge, store)
         register_catalog_tools(tool_registry, catalog_source.index)
         reasoner = create_reasoner(
@@ -135,6 +136,8 @@ def build_runtime(
                 catalog_source, offline, is_mission_request
             ),
         )
+    # Whatever reasoner asks for a stock level, the depot is counted here.
+    reasoner = StockOrderReasoner(reasoner, catalog_source)
     if wrap_reasoner is not None:
         reasoner = wrap_reasoner(reasoner)
     missions = RconMissionAdapter(bridge)

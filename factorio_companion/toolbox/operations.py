@@ -169,6 +169,62 @@ COMPOSE_OPERATIONS_TOOL: dict[str, Any] = {
     "strict": True,
 }
 
+KEEP_STOCKED_TOOL: dict[str, Any] = {
+    "type": "function",
+    "name": "keep_stocked",
+    "description": (
+        "Keep finished items ready in the supply depot: a standing stock level "
+        "such as 'keep 200 red belts stocked', or a mall. Deterministic code "
+        "reads the live depot stock itself. An item already at its level needs "
+        "no work and the player is told so. An item below its level gets a "
+        "production line whose output chest is registered as depot supply, and "
+        "the work only counts as done once that many are in stock. Name items "
+        "exactly as search_catalog returns them. Do not choose rates: they are "
+        "derived from the stock level."
+    ),
+    "parameters": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "title": {"type": "string"},
+            "items": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "item": {"type": "string"},
+                        "count": {
+                            "type": "integer",
+                            "description": "How many to keep in stock.",
+                        },
+                    },
+                    "required": ["item", "count"],
+                },
+            },
+            "mall": {
+                "type": "boolean",
+                "description": (
+                    "True when the player asks for a mall or a dedicated maker "
+                    "to be set up: every item gets its own line even if the "
+                    "depot already holds enough. False when they only ask "
+                    "that a stock level be kept."
+                ),
+            },
+            "robots": {
+                "type": "boolean",
+                "description": (
+                    "True for a bot or robot mall: a roboport from the depot "
+                    "is also placed and powered beside the depot. Loading "
+                    "robots and logistic chests is left to the player."
+                ),
+            },
+        },
+        "required": ["title", "items", "mall", "robots"],
+    },
+    "strict": True,
+}
+
 REFUSE_TOOL: dict[str, Any] = {
     "type": "function",
     "name": "refuse",
