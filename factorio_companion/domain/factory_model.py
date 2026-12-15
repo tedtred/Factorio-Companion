@@ -121,6 +121,9 @@ class FactoryScan:
     tick: int
     entities: tuple[FactoryEntity, ...] = ()
     upgrade_chains: FrozenMap[str, tuple[UpgradeStep, ...]] = FrozenMap()
+    # Same-size entities of the same fast-replace group, for a swap the game
+    # names no upgrade for (burner inserter to inserter).
+    replacements: FrozenMap[str, tuple[UpgradeStep, ...]] = FrozenMap()
     repair_tools: tuple[RepairTool, ...] = ()
     ammo_items: tuple[AmmoItem, ...] = ()
 
@@ -130,9 +133,8 @@ class FactoryScan:
         data: Mapping[str, object],
         entities: Sequence[Mapping[str, object]],
     ) -> FactoryScan:
-        chains: list[tuple[str, tuple[UpgradeStep, ...]]] = []
-        for name, steps in sorted(_mapping(data.get("upgrade_chains")).items()):
-            chains.append(
+        def steps_by_name(key: str) -> FrozenMap[str, tuple[UpgradeStep, ...]]:
+            return FrozenMap(
                 (
                     name,
                     tuple(
@@ -143,7 +145,9 @@ class FactoryScan:
                         for step in _sequence(steps)
                     ),
                 )
+                for name, steps in sorted(_mapping(data.get(key)).items())
             )
+
         return cls(
             surface=str(data.get("surface", "nauvis")),
             force=str(data.get("force", "player")),
@@ -156,7 +160,8 @@ class FactoryScan:
                     key=lambda value: value.unit_number,
                 )
             ),
-            upgrade_chains=FrozenMap(chains),
+            upgrade_chains=steps_by_name("upgrade_chains"),
+            replacements=steps_by_name("replacements"),
             repair_tools=tuple(
                 RepairTool(
                     str(_mapping(tool).get("name", "")),

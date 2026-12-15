@@ -216,6 +216,49 @@ class ModelStockOrderTests(unittest.TestCase):
             other,
         )
 
+    def test_a_rate_only_plan_for_a_stock_level_becomes_a_stock_order(self):
+        class Model:
+            def __init__(self, decision):
+                self.decision = decision
+
+            def decide(self, event, snapshot, active_executions):
+                return self.decision
+
+        # A model that plans a production line promises "until the depot
+        # holds 200", but a line is verified by its rate alone.
+        planned = ReasonerDecision(
+            "create_goal",
+            "I'll build a line and stop it when the depot holds 200.",
+            "procedural",
+            "Keep 200 fast transport belts stocked",
+            target_item="fast-transport-belt",
+            target_rate=20.0,
+        )
+
+        def resolve(text, decision=planned, supply=None):
+            return StockOrderReasoner(Model(decision), FakeSource(supply)).decide(
+                event(text), WorldSnapshot.from_dict({}), []
+            )
+
+        resolved = resolve("Keep my depot stocked with 200 red belts")
+        self.assertEqual(resolved.intent, "create_mission")
+        self.assertEqual(resolved.mission_kind, "stock_campaign")
+        self.assertEqual(
+            resolved.stock_targets,
+            ({"item": "fast-transport-belt", "count": 200, "rate": 20.0},),
+        )
+        # A level the depot already holds is answered, not built again.
+        stocked = resolve(
+            "Keep my depot stocked with 200 red belts",
+            supply={"fast-transport-belt": 250},
+        )
+        self.assertEqual(stocked.intent, "reply")
+        # A rate request and an item nobody can name stay the model's.
+        self.assertIs(resolve("Build 20 red belts per minute"), planned)
+        self.assertIs(resolve("Keep 20 red belts per minute coming"), planned)
+        unnamed = ReasonerDecision("create_goal", "On it.", "procedural", "Stock")
+        self.assertIs(resolve("Keep 200 widgets in the depot", unnamed), unnamed)
+
     def test_an_unresolved_stock_order_never_reads_as_done(self):
         class Model:
             def decide(self, event, snapshot, active_executions):

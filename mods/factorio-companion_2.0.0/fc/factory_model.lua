@@ -8,6 +8,7 @@ local MAX_MODEL_ENTITIES = 30000
 local MAX_BELT_SAMPLES = 4000
 local MAX_DISCOVERY_RADIUS = 512
 local MAX_UPGRADE_CHAIN = 8
+local MAX_REPLACEMENTS = 16
 local CONTAINER_TYPES = {"container", "logistic-container"}
 local BELT_TYPES = {
   ["transport-belt"] = true,
@@ -133,6 +134,64 @@ mission_api.upgrade_chain = function(prototype)
   return chain
 end
 
+local function box_size(prototype)
+  local ok, width, height = pcall(function()
+    local box = prototype.collision_box
+    return box.right_bottom.x - box.left_top.x,
+      box.right_bottom.y - box.left_top.y
+  end)
+  if not ok then
+    return nil, nil
+  end
+  return width, height
+end
+
+-- Every placeable entity by fast-replace group. Built once for a scan.
+local function replacement_groups()
+  local groups = {}
+  for name, prototype in pairs(prototypes.entity) do
+    local ok, group, hidden = pcall(function()
+      return prototype.fast_replaceable_group, prototype.hidden
+    end)
+    if ok and group ~= nil and group ~= "" and not hidden then
+      local item = placing_item(prototype)
+      if item ~= "" then
+        groups[group] = groups[group] or {}
+        table.insert(groups[group], {name = name, item = item})
+      end
+    end
+  end
+  return groups
+end
+
+-- Entities that can be swapped in place for this one although the game
+-- names no upgrade for it, such as an inserter for a burner inserter.
+mission_api.replacement_candidates = function(prototype, groups)
+  local candidates = {}
+  local ok, group = pcall(function()
+    return prototype.fast_replaceable_group
+  end)
+  if not ok or group == nil or groups[group] == nil then
+    return candidates
+  end
+  local width, height = box_size(prototype)
+  for _, candidate in ipairs(groups[group]) do
+    if candidate.name ~= prototype.name and #candidates < MAX_REPLACEMENTS then
+      local other_width, other_height =
+        box_size(prototypes.entity[candidate.name])
+      if width ~= nil and other_width ~= nil and
+        math.abs(width - other_width) < 0.01 and
+        math.abs(height - other_height) < 0.01 then
+        table.insert(candidates, {name = candidate.name, item = candidate.item})
+      end
+    end
+  end
+  table.sort(candidates, function(left, right)
+    return left.name < right.name
+  end)
+  return candidates
+end
+
 local function health_of(entity)
   local ok, health, maximum = pcall(function()
     return entity.health, entity.max_health
@@ -231,6 +290,8 @@ mission_api.bridge_factory_entities = function(payload)
   local found = surface.find_entities_filtered(filter)
   local selected = {}
   local chains = {}
+  local replacements = {}
+  local groups = mode == "upgradeable" and replacement_groups() or {}
   for _, entity in pairs(found) do
     if entity.valid and entity.unit_number ~= nil and
       entity.type ~= "character" and entity.type ~= "entity-ghost" and
@@ -244,6 +305,11 @@ mission_api.bridge_factory_entities = function(payload)
           return entity.prototype.next_upgrade
         end)
         keep = ok_next and next_prototype ~= nil
+        if replacements[entity.name] == nil then
+          replacements[entity.name] =
+            mission_api.replacement_candidates(entity.prototype, groups)
+        end
+        keep = keep or #replacements[entity.name] > 0
       elseif mode == "turrets" then
         keep = entity.type == "ammo-turret"
       end
@@ -270,6 +336,15 @@ mission_api.bridge_factory_entities = function(payload)
       if mode == "upgradeable" and chains[entity.name] == nil then
         chains[entity.name] = mission_api.upgrade_chain(entity.prototype)
       end
+    end
+  end
+  -- Only the names on this page, and never an empty list: an empty Lua table
+  -- reaches the service as an object, not a list.
+  local sent_replacements = {}
+  for _, record in ipairs(records) do
+    local candidates = replacements[record.name]
+    if candidates ~= nil and #candidates > 0 then
+      sent_replacements[record.name] = candidates
     end
   end
   local repair_tools = {}
@@ -300,6 +375,7 @@ mission_api.bridge_factory_entities = function(payload)
     next_cursor = next_cursor,
     total = #selected,
     upgrade_chains = chains,
+    replacements = sent_replacements,
     repair_tools = repair_tools,
     ammo_items = mode == "turrets" and
       ammo_items_in_depots(force, surface) or {},
