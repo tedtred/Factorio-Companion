@@ -335,9 +335,9 @@
           "supply": {
             "solar-panel": 120,
             "accumulator": 120,
-            "stone-wall": 400,
+            "stone-wall": 200,
             "gun-turret": 20,
-            "firearm-magazine": 200
+            "firearm-magazine": 100
           }
         }
       ],
