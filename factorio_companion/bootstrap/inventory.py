@@ -14,7 +14,7 @@ from factorio_companion.bootstrap.environment import (
     natural_obstacles_for_plan,
     occupied_tiles,
 )
-from factorio_companion.bootstrap.geometry import point_in_site
+from factorio_companion.bootstrap.geometry import distance, point_in_site
 from factorio_companion.bootstrap.plans import bootstrap_plan, mission_stage
 from factorio_companion.bootstrap.types import (
     TEMPORARY_FURNACE_COUNT,
@@ -436,7 +436,16 @@ def _emit_natural_clearance(build: _InventoryBuild) -> None:
             for value in build.site_context.get("blockers", ())
             if str(value.get("type", "")) == "tree"
         ),
+        # Nearest to the site first: the survey can list trees hundreds of
+        # tiles apart, and the worker has to walk to each one.
         key=lambda value: (
+            round(
+                distance(
+                    build.site.center,
+                    Position.from_dict(value.get("position")),
+                ),
+                3,
+            ),
             float(value.get("position", {}).get("y", 0)),
             float(value.get("position", {}).get("x", 0)),
             str(value.get("name", "")),
