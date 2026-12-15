@@ -1,0 +1,394 @@
+import json
+import unittest
+from pathlib import Path
+
+from factorio_companion.adapters import ReasonerSupervisorAdapter
+from factorio_companion.contracts.errors import MissionEngineError
+from factorio_companion.domain.technology import TechnologySpec
+from factorio_companion.domain.world import WorldObservation
+from factorio_companion.models import BridgeEvent, WorldSnapshot
+from factorio_companion.planning.catalog import PrototypeCatalog
+from factorio_companion.ports.supervisor import PlayerOrder
+from factorio_companion.reasoners import (
+    OPENAI_DECISION_TOOLS,
+    ReasonerDecision,
+    RuleBasedReasoner,
+    is_mission_request,
+)
+from factorio_companion.toolbox.catalog_index import CatalogIndex, display_name
+from factorio_companion.toolbox.interpreter import CatalogReasoner
+from factorio_companion.toolbox.operations import (
+    OperationError,
+    parse_operations,
+)
+from factorio_companion.toolbox.placer import (
+    PlacementError,
+    block_layout,
+    cover_with_poles,
+    find_site,
+)
+
+FIXTURE = Path(__file__).parent / "fixtures" / "catalog-base-2.0.json"
+
+
+def load_index() -> CatalogIndex:
+    data = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    return CatalogIndex(
+        PrototypeCatalog.from_dict(data["catalog"]),
+        [TechnologySpec.from_dict(value) for value in data["technologies"]],
+    )
+
+
+INDEX = load_index()
+
+
+class FakeSource:
+    def __init__(self, supply=None):
+        self._supply = dict(supply or {})
+
+    def index(self, force):
+        return INDEX
+
+    def supply(self, force):
+        return dict(self._supply)
+
+    def observe(self, category, force, surface):
+        return {"data": {}}
+
+
+def decide(text: str, supply=None) -> ReasonerDecision:
+    reasoner = CatalogReasoner(
+        FakeSource(supply), RuleBasedReasoner(), is_mission_request
+    )
+    event = BridgeEvent(
+        1, "user_order", 0, {"text": text, "force": "player", "surface": "nauvis"}
+    )
+    return reasoner.decide(event, WorldSnapshot.from_dict({}), [])
+
+
+class CatalogIndexTests(unittest.TestCase):
+    def test_nicknames_and_plurals_resolve_to_prototype_names(self):
+        self.assertEqual(INDEX.resolve("red science").name, "automation-science-pack")
+        self.assertEqual(INDEX.resolve("iron gear wheels").name, "iron-gear-wheel")
+        self.assertEqual(INDEX.resolve("red belts").name, "fast-transport-belt")
+
+    def test_unknown_names_are_not_guessed(self):
+        self.assertFalse(INDEX.resolve("flux capacitors").found)
+
+    def test_recipes_and_unlocks_come_from_the_catalog(self):
+        recipe = INDEX.recipes_making("electric-engine-unit")[0]
+        self.assertIn("lubricant", {part.name for part in recipe.ingredients})
+        self.assertIn("electric-engine", INDEX.unlocking_technologies(recipe.name))
+        self.assertEqual(display_name("iron-gear-wheel"), "iron gear wheel")
+
+
+class InterpreterTests(unittest.TestCase):
+    def test_rate_request_becomes_a_typed_production_mission(self):
+        decision = decide("Build 60 red science per minute")
+        self.assertEqual(decision.intent, "create_mission")
+        self.assertEqual(decision.completion_target, "automation-science-pack")
+        self.assertEqual(decision.completion_amount, 60)
+
+    def test_unknown_item_is_refused_by_name(self):
+        decision = decide("Build 30 flux capacitors per minute")
+        self.assertEqual(decision.intent, "refuse")
+        self.assertIn("flux capacitors", decision.reply)
+
+    def test_locked_recipe_refusal_names_the_research(self):
+        decision = decide("Make 10 processing units per minute")
+        self.assertEqual(decision.intent, "refuse")
+        self.assertIn("locked recipe", decision.missing_capability)
+
+    def test_fluid_recipe_is_refused_offline(self):
+        data = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        for recipe in data["catalog"]["recipes"]:
+            if recipe["name"] == "sulfur":
+                recipe["enabled"] = True
+        index = CatalogIndex(
+            PrototypeCatalog.from_dict(data["catalog"]),
+            [TechnologySpec.from_dict(value) for value in data["technologies"]],
+        )
+        source = FakeSource()
+        source.index = lambda force: index
+        event = BridgeEvent(1, "user_order", 0, {"text": "Make 30 sulfur per minute"})
+        decision = CatalogReasoner(source).decide(
+            event, WorldSnapshot.from_dict({}), []
+        )
+        self.assertEqual(decision.intent, "refuse")
+        self.assertIn("fluid recipe", decision.missing_capability)
+
+    def test_placement_becomes_operations_without_geometry(self):
+        decision = decide("Put up a radar", {"radar": 2})
+        self.assertEqual(decision.mission_kind, "composed_operations")
+        operation = decision.operations[0]
+        self.assertEqual(operation["entity"], "radar")
+        self.assertEqual(operation["count"], 1)
+        self.assertNotIn("position", operation)
+        parse_operations(list(decision.operations))
+
+    def test_placement_without_stock_names_the_missing_material(self):
+        decision = decide("Put up a radar", {})
+        self.assertEqual(decision.intent, "refuse")
+
+    def test_vague_request_gets_one_question(self):
+        self.assertEqual(
+            decide("Set up some science").intent, "ask_clarifying_question"
+        )
+
+    def test_combat_is_refused(self):
+        decision = decide("Go and kill the biter nest east of the base")
+        self.assertEqual(decision.missing_capability, "autonomous combat")
+
+    def test_recipe_question_is_answered_from_the_catalog(self):
+        decision = decide("What do I need to make an electric engine unit?")
+        self.assertEqual(decision.intent, "reply")
+        self.assertIn("lubricant", decision.reply)
+
+    def test_site_orders_go_to_the_site_work_planner(self):
+        decision = decide("Upgrade the yellow belts to red belts")
+        self.assertEqual(decision.intent, "site_work")
+        self.assertEqual(decision.site_operation, "upgrade")
+
+    def test_rocket_request_still_reaches_the_mission_reasoner(self):
+        self.assertEqual(decide("Launch a rocket").mission_kind, "rocket_launch")
+
+
+class OperationTests(unittest.TestCase):
+    def test_coordinates_are_rejected(self):
+        with self.assertRaises(OperationError):
+            parse_operations(
+                [{"op": "place", "id": "a", "entity": "radar", "position": {"x": 1}}]
+            )
+
+    def test_unknown_kind_and_anchor_are_rejected(self):
+        with self.assertRaises(OperationError):
+            parse_operations([{"op": "bulldoze", "id": "a", "entity": "radar"}])
+        with self.assertRaises(OperationError):
+            parse_operations(
+                [{"op": "place", "id": "a", "entity": "radar", "near": "the lake"}]
+            )
+
+    def test_a_step_can_anchor_on_an_earlier_step(self):
+        operations = parse_operations(
+            [
+                {"op": "place", "id": "solar", "entity": "solar-panel", "count": 4},
+                {
+                    "op": "place",
+                    "id": "store",
+                    "entity": "accumulator",
+                    "near": "solar",
+                },
+            ]
+        )
+        self.assertEqual(operations[1].near, "solar")
+
+    def test_decision_tools_offer_compose_and_refuse(self):
+        names = {tool["name"] for tool in OPENAI_DECISION_TOOLS}
+        self.assertLessEqual({"compose_operations", "refuse"}, names)
+
+
+class PlacerTests(unittest.TestCase):
+    def test_site_avoids_blocked_tiles_and_stays_in_bounds(self):
+        blocked = {(x, y) for x in range(-3, 4) for y in range(-3, 4)}
+        layout = find_site((0, 0), 4, 3, 3, blocked, (-40, -40, 40, 40))
+        self.assertEqual(len(layout.footprints), 4)
+        self.assertFalse(layout.occupied() & blocked)
+        left, top, right, bottom = layout.bounds
+        self.assertTrue(left >= -40 and right <= 40 and top >= -40 and bottom <= 40)
+
+    def test_footprints_never_overlap(self):
+        layout = block_layout((0, 0), 7, 2, 2, pole_lanes=True)
+        tiles = [tile for footprint in layout.footprints for tile in footprint.tiles()]
+        self.assertEqual(len(tiles), len(set(tiles)))
+        self.assertFalse(set(tiles) & layout.lane_tiles)
+
+    def test_poles_reach_every_entity(self):
+        layout = block_layout((0, 0), 9, 3, 3, pole_lanes=True)
+        poles = cover_with_poles(layout, 3.5)
+        self.assertTrue(poles)
+        self.assertTrue(set(poles) <= layout.lane_tiles)
+
+    def test_no_room_is_reported_not_forced(self):
+        with self.assertRaises(PlacementError):
+            find_site((0, 0), 4, 3, 3, set(), (-2, -2, 2, 2), search_radius=8)
+
+
+class FixedReasoner:
+    def __init__(self, decision):
+        self.decision = decision
+
+    def decide(self, event, snapshot, active_executions=None):
+        return self.decision
+
+
+class FailingStager:
+    def stage_from_decision(self, event, snapshot, decision):
+        raise MissionEngineError("a production mission needs a measurable target item")
+
+
+def interpret(decision, stager=None):
+    supervisor = ReasonerSupervisorAdapter(
+        FixedReasoner(decision), mission_stager=stager
+    )
+    return supervisor.interpret(
+        PlayerOrder("anything", 1, "player", "nauvis", order_id=7),
+        WorldObservation(100, "player", "nauvis"),
+    )
+
+
+class HonestEndingTests(unittest.TestCase):
+    def test_refusal_keeps_its_missing_capability(self):
+        result = interpret(
+            ReasonerDecision(
+                "refuse",
+                "I don't fight.",
+                "",
+                "",
+                1.0,
+                missing_capability="autonomous combat",
+            )
+        )
+        self.assertEqual(result.outcome, "refusal")
+        self.assertEqual(result.missing_capability, "autonomous combat")
+
+    def test_question_is_marked_as_a_question(self):
+        result = interpret(
+            ReasonerDecision("ask_clarifying_question", "Which one?", "", "", 1.0)
+        )
+        self.assertEqual(result.outcome, "question")
+
+    def test_planner_failure_becomes_a_refusal_not_an_exception(self):
+        result = interpret(
+            ReasonerDecision(
+                "create_mission",
+                "On it.",
+                "",
+                "Thing",
+                0.9,
+                mission_kind="production_campaign",
+            ),
+            FailingStager(),
+        )
+        self.assertEqual(result.outcome, "refusal")
+        self.assertIn("measurable target item", result.reply)
+
+
+class ComposedOperationsPlannerTests(unittest.TestCase):
+    def planner(self, operations, inventory, power_poles=True):
+        from factorio_companion.capabilities.composed_operations import (
+            ComposedOperationsCapabilityPlanner,
+        )
+        from factorio_companion.contracts.models.topology import PlanSketch
+        from factorio_companion.domain.mission import (
+            MissionEnvelope,
+            MissionSpec,
+            MissionStage,
+            MissionState,
+        )
+        from factorio_companion.domain.technology import CapabilitySnapshot
+
+        zone = {
+            "id": "zone",
+            "surface": "nauvis",
+            "left_top_x": -60,
+            "left_top_y": -60,
+            "right_bottom_x": 60,
+            "right_bottom_y": 60,
+        }
+        mission = MissionState(
+            MissionSpec("mission-1", "Place things.", "Place", 1, "player"),
+            MissionEnvelope("mission-1", 1, "player", ("nauvis",), (zone,)),
+        )
+        stage = MissionStage(
+            "stage-010-placement",
+            "mission-1",
+            10,
+            "construction",
+            "Place things.",
+            verification={"domain": "composed-operations", "operations": operations},
+        )
+        snapshot = WorldSnapshot.from_dict(
+            {
+                "supply_chests": {
+                    "player": [
+                        {
+                            "surface": "nauvis",
+                            "position": {"x": -7.5, "y": -17.5},
+                            "inventory": inventory,
+                        }
+                    ]
+                },
+                "site_context": {
+                    "blockers": [{"position": {"x": -7.5, "y": -17.5}}],
+                    "power_poles": (
+                        [{"position": {"x": 0.5, "y": -10.5}}] if power_poles else []
+                    ),
+                },
+            }
+        )
+        sketch = PlanSketch(
+            "sketch-1",
+            "mission-1",
+            stage.id,
+            "Place things.",
+            ("nauvis",),
+            strategy_preferences={"domain": "composed-operations"},
+        )
+        capabilities = CapabilitySnapshot.create(
+            "player", 0, entities=list(INDEX.catalog.entities)
+        )
+        planner = ComposedOperationsCapabilityPlanner(
+            mission, stage, snapshot, INDEX.catalog
+        )
+        return planner, sketch, capabilities
+
+    def test_radars_are_placed_powered_and_never_overlap(self):
+        planner, sketch, capabilities = self.planner(
+            [{"op": "place", "id": "a", "entity": "radar", "count": 4}],
+            {"radar": 4, "medium-electric-pole": 50, "small-electric-pole": 50},
+        )
+        self.assertEqual(planner.supports(sketch, capabilities), (True, ()))
+
+        plan = planner.compile(sketch, capabilities)
+
+        self.assertEqual(plan.required_items["radar"], 4)
+        # The pole is picked by supply area from what the depot holds.
+        self.assertGreater(plan.required_items["medium-electric-pole"], 0)
+        self.assertNotIn("small-electric-pole", plan.required_items)
+        positions = [
+            (preview["position"]["x"], preview["position"]["y"])
+            for preview in plan.entity_previews
+        ]
+        self.assertEqual(len(positions), len(set(positions)))
+        radars = [a for a in plan.actions if a.payload["entity"] == "radar"]
+        self.assertTrue(all(action.depends_on for action in radars))
+
+    def test_unpowered_entities_need_no_poles(self):
+        planner, sketch, capabilities = self.planner(
+            [{"op": "place", "id": "a", "entity": "iron-chest", "count": 6}],
+            {"iron-chest": 6},
+            power_poles=False,
+        )
+        plan = planner.compile(sketch, capabilities)
+        self.assertEqual(plan.required_items, {"iron-chest": 6})
+
+    def test_shortage_and_missing_power_are_reported(self):
+        from factorio_companion.contracts.errors import MissionStrategyRequired
+
+        planner, sketch, capabilities = self.planner(
+            [{"op": "place", "id": "a", "entity": "radar", "count": 4}],
+            {"radar": 1, "medium-electric-pole": 50},
+        )
+        with self.assertRaisesRegex(MissionStrategyRequired, "3 more radar"):
+            planner.compile(sketch, capabilities)
+        planner, sketch, capabilities = self.planner(
+            [{"op": "place", "id": "a", "entity": "radar"}],
+            {"radar": 1, "medium-electric-pole": 50},
+            power_poles=False,
+        )
+        with self.assertRaisesRegex(MissionStrategyRequired, "no power pole"):
+            planner.compile(sketch, capabilities)
+
+
+if __name__ == "__main__":
+    unittest.main()

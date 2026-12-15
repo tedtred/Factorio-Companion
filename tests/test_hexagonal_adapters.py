@@ -205,6 +205,25 @@ class HexagonalAdapterTests(unittest.TestCase):
             )
             store.close()
 
+    def test_phase_step_without_a_package_reports_the_requested_package(self):
+        class PhaseBridge(FakeBridge):
+            def request(self, operation, payload=None, **kwargs):
+                if operation == "work_package_step":
+                    self.execution["phase"] = "reserve"
+                    return {"ok": True, "execution": self.execution}
+                return super().request(operation, payload, **kwargs)
+
+        bridge = PhaseBridge()
+        staged = StagePlan(RconPlanAdapter(bridge)).execute(make_plan())
+
+        advanced, package = RconExecutionAdapter(bridge).step_package(
+            staged.execution.id,
+            "package-1",
+        )
+
+        self.assertEqual(advanced.phase.value, "reserve")
+        self.assertEqual(package.id, "package-1")
+
     def test_world_adapter_returns_typed_identity_and_metrics(self):
         bridge = FakeBridge()
         world = RconWorldAdapter(bridge)

@@ -10,6 +10,7 @@ from factorio_companion.compact_layout import (
     CompactLayoutSearch,
     PackedCandidate,
     PackFlow,
+    layout_deadline_seconds,
 )
 from factorio_companion.domain.gameplay import (
     FluidEndpoint,
@@ -232,7 +233,7 @@ class CompactSolidProductionCompiler:
         )
         search = CompactLayoutSearch(
             maximum_candidates=256,
-            deadline_seconds=max(0.1, 10.0 - (time.monotonic() - started)),
+            deadline_seconds=max(0.1, layout_deadline_seconds() - (time.monotonic() - started)),
         ).search(
             pack_blocks,
             pack_flows,
@@ -364,9 +365,9 @@ class CompactSolidProductionCompiler:
                     errors.append(f"[{scope}] {exc}")
                     if scope == "internal":
                         internally_invalid.add(candidate.id)
-                    if time.monotonic() - started >= 10:
+                    if time.monotonic() - started >= layout_deadline_seconds():
                         break
-            if time.monotonic() - started >= 10:
+            if time.monotonic() - started >= layout_deadline_seconds():
                 break
         detail = "; ".join(dict.fromkeys(errors[-8:]))
         raise CompactLayoutError(

@@ -143,31 +143,34 @@ class CompanionRuntime:
             if execution.terminal:
                 self._active.pop(execution_id, None)
                 continue
-            package = next(
-                (
-                    value
-                    for value in execution.packages
-                    if value.status
-                    in {
-                        PackageStatus.PENDING,
-                        PackageStatus.QUEUED,
-                        PackageStatus.ACTIVE,
-                        PackageStatus.WORKING,
-                        PackageStatus.WAITING,
-                        PackageStatus.WAITING_SUPPLY,
-                    }
-                ),
-                execution.packages[0] if execution.packages else None,
-            )
-            if package is None:
+            # Step every unfinished package, not just the first: packages run
+            # on separate workers and one may be waiting on another's action.
+            packages = [
+                value
+                for value in execution.packages
+                if value.status
+                in {
+                    PackageStatus.PENDING,
+                    PackageStatus.QUEUED,
+                    PackageStatus.ACTIVE,
+                    PackageStatus.WORKING,
+                    PackageStatus.WAITING,
+                    PackageStatus.WAITING_SUPPLY,
+                }
+            ] or list(execution.packages[:1])
+            if not packages:
                 self._telemetry.increment("execution.missing_package")
                 continue
-            canonical, _ = self._executions.step_package(
-                execution.id,
-                package.id,
-                self._actions_per_step,
-            )
-            advanced += 1
+            canonical = execution
+            for package in packages:
+                canonical, _ = self._executions.step_package(
+                    execution.id,
+                    package.id,
+                    self._actions_per_step,
+                )
+                advanced += 1
+                if canonical.terminal:
+                    break
             if canonical.terminal:
                 self._active.pop(execution_id, None)
             else:
