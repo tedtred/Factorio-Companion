@@ -43,6 +43,14 @@ from .models import BridgeEvent, Position, WorldSnapshot
 from .planning.catalog import PrototypeCatalog
 from .reasoners import ReasonerDecision
 from .toolbox.operations import parse_operations
+from .toolbox.steam import (
+    BOILER_TYPE,
+    ENGINE_TYPE,
+    MAX_PIPE_RUN,
+    PUMP_TYPE,
+    STEAM_TYPES,
+    steam_counts,
+)
 
 RAIL_OUTPOST_TECHNOLOGIES = (
     "railway",
@@ -845,9 +853,32 @@ class MissionBlueprintCompiler:
                 )
                 for entity in catalog.get("entities", [])
             }
+            types_by_entity = {
+                str(entity.get("name", "")): str(entity.get("type", ""))
+                for entity in catalog.get("entities", [])
+            }
+            steam: dict[str, int] = {}
             for operation in parse_operations(list(decision.operations)):
                 item = items_by_entity.get(operation.entity, operation.entity)
                 source[item] = source.get(item, 0) + operation.count
+                kind = types_by_entity.get(operation.entity, "")
+                if kind in STEAM_TYPES:
+                    steam[kind] = steam.get(kind, 0) + operation.count
+            if steam:
+                # A steam block is one machine: the planner adds whichever of
+                # boilers, engines, pump and water pipe the steps left out.
+                engines, boilers = steam_counts(steam)
+                allowance = {
+                    ENGINE_TYPE: engines,
+                    BOILER_TYPE: boilers,
+                    PUMP_TYPE: 1,
+                    "pipe": MAX_PIPE_RUN,
+                }
+                for entity in catalog.get("entities", []):
+                    count = allowance.get(str(entity.get("type", "")), 0)
+                    item = str(entity.get("item") or entity.get("name", ""))
+                    if count and item:
+                        source[item] = max(source.get(item, 0), count)
         elif decision.mission_kind == "rail_outpost":
             source = {
                 **ROCKET_MATERIAL_BUDGET,
@@ -886,6 +917,8 @@ class MissionBlueprintCompiler:
             return ["rocket-silo"]
         if decision.mission_kind == "rail_outpost":
             return [name for name in RAIL_OUTPOST_TECHNOLOGIES if name in known]
+        if decision.mission_kind == "technology_progression":
+            return [resolve_technology_target(decision.completion_target, technologies)]
         normalized = decision.completion_target.replace(" ", "-")
         return [normalized] if normalized in known else []
 
@@ -898,11 +931,9 @@ class MissionBlueprintCompiler:
         if decision.mission_kind == "rocket_launch":
             return self._rocket_stages(mission_id, technologies)
         if decision.mission_kind == "technology_progression":
-            target = decision.completion_target.replace(" ", "-")
-            if not target:
-                raise MissionEngineError(
-                    "a technology-progression mission needs a completion target"
-                )
+            target = resolve_technology_target(
+                decision.completion_target, technologies
+            )
             return (
                 MissionStage(
                     id="stage-010-research",
@@ -1024,6 +1055,48 @@ class MissionBlueprintCompiler:
     ) -> tuple[MissionStage, ...]:
         return rocket_campaign_stages(mission_id, technologies)
 
+
+
+def resolve_technology_target(
+    value: str,
+    technologies: Iterable[TechnologySpec],
+) -> str:
+    """The live technology a research target means, or a refusal.
+
+    A model often names the thing it wants (``nuclear-reactor``) rather than
+    the technology that unlocks it (``nuclear-power``). The technology list
+    read from the game is the only authority: a name it lacks is mapped through
+    recipe unlocks when exactly one technology fits, and refused otherwise.
+    """
+
+    target = value.strip().lower().replace(" ", "-").replace("_", "-")
+    if not target:
+        raise MissionEngineError(
+            "a technology-progression mission needs a completion target"
+        )
+    known = tuple(technologies)
+    if not known or any(technology.name == target for technology in known):
+        return target
+    unlocking = sorted(
+        technology.name
+        for technology in known
+        if technology.enabled
+        and any(
+            str(effect.get("type", "")) == "unlock-recipe"
+            and str(effect.get("recipe", "")) == target
+            for effect in technology.effects
+        )
+    )
+    if len(unlocking) == 1:
+        return unlocking[0]
+    if unlocking:
+        raise MissionEngineError(
+            f"{target} is not a technology; it is unlocked by any of "
+            f"{', '.join(unlocking)}, so name the research to aim for"
+        )
+    raise MissionEngineError(
+        f"there is no technology named {target} to research in this game"
+    )
 
 
 def _normalize_target_item(value: str) -> str:

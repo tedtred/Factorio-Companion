@@ -274,7 +274,7 @@ class HonestEndingTests(unittest.TestCase):
 
 
 class ComposedOperationsPlannerTests(unittest.TestCase):
-    def planner(self, operations, inventory, power_poles=True):
+    def planner(self, operations, inventory, power_poles=True, site=None):
         from factorio_companion.capabilities.composed_operations import (
             ComposedOperationsCapabilityPlanner,
         )
@@ -323,6 +323,7 @@ class ComposedOperationsPlannerTests(unittest.TestCase):
                     "power_poles": (
                         [{"position": {"x": 0.5, "y": -10.5}}] if power_poles else []
                     ),
+                    **(site or {}),
                 },
             }
         )
@@ -388,6 +389,202 @@ class ComposedOperationsPlannerTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(MissionStrategyRequired, "no power pole"):
             planner.compile(sketch, capabilities)
+
+    def test_a_large_solar_field_orders_its_poles_without_a_cycle(self):
+        from factorio_companion.capabilities.site_support import (
+            bind_explicit_power_connections,
+        )
+
+        planner, sketch, capabilities = self.planner(
+            [
+                {"op": "place", "id": "panels", "entity": "solar-panel", "count": 119},
+                {
+                    "op": "place",
+                    "id": "storage",
+                    "entity": "accumulator",
+                    "count": 100,
+                    "near": "panels",
+                },
+            ],
+            {"solar-panel": 120, "accumulator": 120, "medium-electric-pole": 200},
+        )
+        plan = planner.compile(sketch, capabilities)
+
+        # Binding the wires used to pick parents that contradicted the pole
+        # chain and fail with "contains an unsatisfied dependency cycle".
+        bound = bind_explicit_power_connections(
+            plan, INDEX.catalog, planner.snapshot.site_context or {}
+        )
+
+        packaged = [
+            action_id
+            for package in bound.work_packages
+            for action_id in package.action_ids
+        ]
+        self.assertCountEqual(packaged, [action.id for action in bound.actions])
+        positions = {
+            action.id: action.payload["position"] for action in bound.actions
+        }
+        for action in bound.actions:
+            parent = action.payload.get("power_parent_action_id")
+            if parent:
+                # Every new pole waits for the pole its wire comes from.
+                self.assertIn(parent, action.depends_on)
+                self.assertEqual(
+                    dict(action.payload["power_parent_position"]),
+                    dict(positions[parent]),
+                )
+
+    SHORE = {
+        # A lake south of y=20; the game reports one pump spot on its north shore.
+        "water_samples": [
+            {"x": x, "y": y} for x in range(20, 41) for y in range(20, 41)
+        ],
+        "offshore_pump_placements": [
+            {
+                "name": "offshore-pump",
+                "position": {"x": 30.5, "y": 19.5},
+                "direction": 8,
+            }
+        ],
+    }
+    STEAM_STOCK = {
+        "steam-engine": 8,
+        "boiler": 4,
+        "offshore-pump": 2,
+        "pipe": 200,
+        "medium-electric-pole": 200,
+    }
+
+    def test_steam_engines_are_built_as_one_block_on_the_shore(self):
+        from factorio_companion.geometry.fluid_routing import fluid_connection_points
+        from factorio_companion.models import Position
+
+        planner, sketch, capabilities = self.planner(
+            [
+                {"op": "place", "id": "engines", "entity": "steam-engine", "count": 4},
+                {
+                    "op": "place",
+                    "id": "boilers",
+                    "entity": "boiler",
+                    "count": 2,
+                    "near": "engines",
+                },
+                {
+                    "op": "place",
+                    "id": "pump",
+                    "entity": "offshore-pump",
+                    "near": "boilers",
+                },
+            ],
+            self.STEAM_STOCK,
+            site=self.SHORE,
+        )
+        plan = planner.compile(sketch, capabilities)
+
+        self.assertEqual(plan.required_items["steam-engine"], 4)
+        self.assertEqual(plan.required_items["boiler"], 2)
+        self.assertEqual(plan.required_items["offshore-pump"], 1)
+        self.assertGreater(plan.required_items["pipe"], 0)
+        self.assertGreater(plan.required_items["medium-electric-pole"], 0)
+
+        by_entity: dict[str, list] = {}
+        for action in plan.actions:
+            by_entity.setdefault(action.payload["entity"], []).append(action.payload)
+        # The pump stands where the game said one can, not on dry land.
+        pump = by_entity["offshore-pump"][0]
+        self.assertEqual(dict(pump["position"]), {"x": 30.5, "y": 19.5})
+        self.assertEqual(pump["direction"], 8)
+
+        def tile(position):
+            return (int(position["x"] // 1), int(position["y"] // 1))
+
+        water = {(x, y) for x in range(20, 41) for y in range(20, 41)}
+        pipes = {tile(value["position"]) for value in by_entity["pipe"]}
+        entities = INDEX.catalog.entities
+
+        def ports(name, production=""):
+            return {
+                (int(point.x // 1), int(point.y // 1))
+                for value in by_entity[name]
+                for point, _ in fluid_connection_points(
+                    entities[name],
+                    Position.from_dict(value["position"]),
+                    direction=value["direction"],
+                    production_type=production,
+                )
+            }
+
+        def body(name):
+            tiles = set()
+            for value in by_entity[name]:
+                spec = entities[name]
+                x, y = value["position"]["x"], value["position"]["y"]
+                tiles |= {
+                    (int((x - spec.width / 2) // 1) + dx, int((y - spec.height / 2) // 1) + dy)
+                    for dx in range(spec.width)
+                    for dy in range(spec.height)
+                }
+            return tiles
+
+        boilers, engines = body("boiler"), body("steam-engine")
+        self.assertFalse((pipes | boilers | engines) & water)
+        self.assertFalse(boilers & engines)
+        self.assertFalse(pipes & (boilers | engines))
+        # Water: pump outlet -> pipe run -> a boiler inlet.
+        self.assertTrue(ports("offshore-pump", "output") & pipes)
+        self.assertTrue(ports("boiler", "input") & pipes)
+        # Steam: every boiler outlet opens into an engine, and no water pipe
+        # touches an engine's open end.
+        self.assertLessEqual(ports("boiler", "output"), engines)
+        self.assertFalse(ports("steam-engine") & pipes)
+
+    def test_engines_alone_get_their_boilers_pump_and_pipe(self):
+        planner, sketch, capabilities = self.planner(
+            [{"op": "place", "id": "engines", "entity": "steam-engine", "count": 4}],
+            self.STEAM_STOCK,
+            power_poles=False,
+            site=self.SHORE,
+        )
+        plan = planner.compile(sketch, capabilities)
+        self.assertEqual(plan.required_items["boiler"], 2)
+        self.assertEqual(plan.required_items["offshore-pump"], 1)
+        # With no grid to join, the block still gets a pole of its own.
+        self.assertGreater(plan.required_items["medium-electric-pole"], 0)
+
+    def test_steam_without_a_shore_is_refused_with_the_reason(self):
+        from factorio_companion.contracts.errors import MissionStrategyRequired
+
+        planner, sketch, capabilities = self.planner(
+            [{"op": "place", "id": "engines", "entity": "steam-engine", "count": 4}],
+            self.STEAM_STOCK,
+        )
+        with self.assertRaisesRegex(MissionStrategyRequired, "no shore"):
+            planner.compile(sketch, capabilities)
+
+
+class TechnologyTargetTests(unittest.TestCase):
+    def test_a_technology_name_is_kept(self):
+        from factorio_companion.mission_blueprint import resolve_technology_target
+
+        self.assertEqual(
+            resolve_technology_target("nuclear power", INDEX.technologies.values()),
+            "nuclear-power",
+        )
+
+    def test_a_recipe_name_becomes_the_technology_that_unlocks_it(self):
+        from factorio_companion.mission_blueprint import resolve_technology_target
+
+        self.assertEqual(
+            resolve_technology_target("nuclear-reactor", INDEX.technologies.values()),
+            "nuclear-power",
+        )
+
+    def test_an_invented_technology_is_refused_by_name(self):
+        from factorio_companion.mission_blueprint import resolve_technology_target
+
+        with self.assertRaisesRegex(MissionEngineError, "no technology named warp"):
+            resolve_technology_target("warp", INDEX.technologies.values())
 
 
 if __name__ == "__main__":

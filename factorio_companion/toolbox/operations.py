@@ -131,7 +131,10 @@ COMPOSE_OPERATIONS_TOOL: dict[str, Any] = {
         "Draft an approval-gated plan as a chain of typed placement steps when no "
         "production planner fits the request. Name entities exactly as "
         "search_catalog returns them. Never give coordinates or directions: "
-        "deterministic code picks every tile, wires power and validates the plan."
+        "deterministic code picks every tile, wires power and validates the plan. "
+        "Steam power is one machine: steps for steam engines and boilers are "
+        "built together on the nearest shore with one offshore pump and the "
+        "water pipe added for you, two engines per boiler unless you say otherwise."
     ),
     "parameters": {
         "type": "object",
