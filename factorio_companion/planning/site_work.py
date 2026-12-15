@@ -12,7 +12,7 @@ import math
 import re
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from factorio_companion.domain.actions import Point
 from factorio_companion.domain.enums import RiskLevel
@@ -44,6 +44,9 @@ DEFAULT_RADIUS = {
     SiteOperation.LOAD_AMMO: 256.0,
     SiteOperation.LOAD_FUEL: 256.0,
 }
+# A removal that names what to remove and finds none of it close by looks this
+# far before giving up. The plan still waits for approval and says the radius.
+WIDER_REMOVE_RADIUS = 32.0
 # What a player drops into an empty turret by hand.
 AMMO_PER_TURRET = 10
 # Fuel items a vehicle is topped up to. The game keeps what does not fit.
@@ -93,6 +96,10 @@ class SiteWorkRefusal(ValueError):
     """A precise, player-readable reason the request cannot be planned."""
 
 
+class NothingInReach(SiteWorkRefusal):
+    """Nothing the request names stands inside the searched radius."""
+
+
 @dataclass(frozen=True, slots=True)
 class AmmoLoad:
     """The ammunition or fuel item and how many of it to add to one entity."""
@@ -129,6 +136,18 @@ class SiteWorkRequest:
     def effective_radius(self) -> float:
         radius = self.radius or DEFAULT_RADIUS[self.operation]
         return min(MAX_SITE_RADIUS, max(1.0, radius))
+
+
+def widened(request: SiteWorkRequest) -> SiteWorkRequest | None:
+    """The same removal over a wider area, when a second look is worth it."""
+
+    if (
+        request.operation != SiteOperation.REMOVE
+        or request.radius
+        or request.target.strip().lower() in _EVERYTHING
+    ):
+        return None
+    return replace(request, radius=WIDER_REMOVE_RADIUS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,9 +265,7 @@ def choose_replacement(
         for step in usable:
             if step.name == wanted:
                 return step
-    matching = [
-        step for step in usable if all(token in step.name for token in tokens)
-    ]
+    matching = [step for step in usable if all(token in step.name for token in tokens)]
     return min(matching, key=lambda step: (len(step.name), step.name), default=None)
 
 
@@ -275,7 +292,7 @@ class SiteWorkPlanner:
         )
         selected, skipped = self._select(request, scan)
         if not selected:
-            raise SiteWorkRefusal(self._nothing_message(request, skipped))
+            raise NothingInReach(self._nothing_message(request, skipped))
         selected.sort(
             key=lambda value: (
                 _distance(value[0].position, request.center),
@@ -469,7 +486,9 @@ class SiteWorkPlanner:
                     selected.append((entity, None))
             elif entity.missing_health > 0.5:
                 selected.append((entity, None))
-        return selected, [f"{count} x {name}" for name, count in sorted(skipped.items())]
+        return selected, [
+            f"{count} x {name}" for name, count in sorted(skipped.items())
+        ]
 
     def _packages(
         self,
@@ -695,7 +714,9 @@ class SiteWorkPlanner:
                 + (f" to {request.upgrade_to}." if request.upgrade_to else ".")
             )
         else:
-            message = f"I found nothing matching {what} to remove within {radius} tiles."
+            message = (
+                f"I found nothing matching {what} to remove within {radius} tiles."
+            )
         if skipped:
             message += " Skipped: " + ", ".join(skipped) + "."
         return message
@@ -768,7 +789,7 @@ def _assign_loads(
     noun: str,
 ) -> tuple[list[Selection], list[str]]:
     stock = {item.name: item.stock for item in items if item.stock > 0}
-    category = {item.name: item.category for item in items}
+    by_name = {item.name: item for item in items}
     chosen: dict[str, list[FactoryEntity]] = {}
     skipped: Counter[str] = Counter()
     for entity, _ in selected:
@@ -776,7 +797,7 @@ def _assign_loads(
         if name:
             fitting = [name] if name in stock else []
         else:
-            fitting = [value for value in stock if category[value] in categories]
+            fitting = [value for value in stock if by_name[value].fits(categories)]
         if not fitting:
             if count == 0:
                 skipped[f"{entity.name} (no {noun} for it in the depot)"] += 1

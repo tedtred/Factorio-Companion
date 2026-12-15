@@ -64,3 +64,16 @@ A supply depot on the surface is required for all of these.
 `python scripts/run_headless_existing_factory.py --factorio-binary <path>`
 creates a save without the companion, builds a small factory, adds the mod,
 and checks the model, discovery, and all three operations end to end.
+
+### Looking further for a named removal
+
+A removal with no radius looks 8 tiles around the player. When it names what to
+remove ("the stone furnaces") and none stands that close, it looks once more at
+32 tiles. The plan says the radius it used and still waits for approval.
+"Remove everything" never widens.
+
+### Fuel categories in 2.1
+
+Factorio 2.1 lists every category an item burns in (`fuel_categories`) where
+2.0 had one `fuel_category`. The vehicle scan reads both and a fuel fits a
+vehicle when any of its categories is accepted.

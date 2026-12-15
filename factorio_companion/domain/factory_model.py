@@ -103,6 +103,13 @@ class AmmoItem:
     name: str
     category: str
     stock: int = 0
+    # Every category the item belongs to, when it has more than one (fuel in
+    # Factorio 2.1). Empty means just ``category``.
+    categories: tuple[str, ...] = ()
+
+    def fits(self, accepted: tuple[str, ...]) -> bool:
+        own = self.categories or (self.category,)
+        return any(value in accepted for value in own)
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,6 +173,7 @@ class FactoryScan:
                     str(_mapping(item).get("name", "")),
                     str(_mapping(item).get("category", "")),
                     _integer(_mapping(item).get("stock")),
+                    _extra_categories(_mapping(item)),
                 )
                 for item in _sequence(data.get(key))
                 if str(_mapping(item).get("name", ""))
@@ -299,12 +307,14 @@ class FactoryModel:
     @classmethod
     def from_wire(cls, data: Mapping[str, object]) -> FactoryModel:
         belts = _mapping(data.get("belts"))
+
         def loadable(key: str) -> tuple[AmmoItem, ...]:
             return tuple(
                 AmmoItem(
                     str(_mapping(item).get("name", "")),
                     str(_mapping(item).get("category", "")),
                     _integer(_mapping(item).get("stock")),
+                    _extra_categories(_mapping(item)),
                 )
                 for item in _sequence(data.get(key))
                 if str(_mapping(item).get("name", ""))
@@ -403,6 +413,10 @@ def _sequence(value: object) -> Sequence[object]:
     if isinstance(value, Sequence) and not isinstance(value, str | bytes):
         return value
     return ()
+
+
+def _extra_categories(item: Mapping[str, object]) -> tuple[str, ...]:
+    return tuple(str(value) for value in _sequence(item.get("categories")) if value)
 
 
 def _point(value: object) -> Point:

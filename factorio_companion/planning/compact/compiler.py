@@ -71,6 +71,10 @@ from .types import (
     SolidLogistics,
 )
 
+# Candidates tried at each further anchor once the first anchors turned out to
+# be occupied ground.
+CANDIDATES_PER_FALLBACK_ANCHOR = 3
+
 
 class CompactSolidProductionCompiler:
     """Compile enabled one-to-three-item recipe graphs through BlueprintIR."""
@@ -340,49 +344,61 @@ class CompactSolidProductionCompiler:
                 or time.monotonic() - started >= layout_deadline_seconds()
             )
 
+        def compose(
+            candidate: Any, evaluation: Any, core_origin: Position
+        ) -> PlanRevision:
+            return self._compose_candidate(
+                goal,
+                snapshot,
+                catalog,
+                tuple(prepared_by_id[value.block_id] for value in candidate.placements),
+                candidate,
+                evaluation,
+                core_origin,
+                district_size,
+                endpoints,
+                allocations,
+                site.existing_power,
+                site.blocked_tiles,
+                revision,
+                verification_targets,
+                risk,
+                capability_fingerprint,
+                logistics,
+                fluid_endpoints,
+                fluid_allocations,
+                compiler_version,
+            )
+
+        def origin_for(offset_x: int, offset_y: int) -> Position | None:
+            core_origin = Position(
+                round(anchor.x) + offset_x + site.coordinate_phase.x,
+                round(anchor.y) + offset_y + site.coordinate_phase.y,
+            )
+            if not core_origin_within_bounds(
+                core_origin,
+                district_size,
+                goal.constraints.get("construction_bounds"),
+            ):
+                return None
+            return core_origin
+
+        scopes: list[str] = []
+        tried_offsets: list[tuple[int, int]] = []
         for offset_x, offset_y in site.anchor_offsets:
+            core_origin = origin_for(offset_x, offset_y)
+            if core_origin is None:
+                continue
+            tried_offsets.append((offset_x, offset_y))
             for candidate, evaluation in search.ranked_candidates:
                 if candidate.id in internally_invalid:
                     continue
-                core_origin = Position(
-                    round(anchor.x) + offset_x + site.coordinate_phase.x,
-                    round(anchor.y) + offset_y + site.coordinate_phase.y,
-                )
-                if not core_origin_within_bounds(
-                    core_origin,
-                    district_size,
-                    goal.constraints.get("construction_bounds"),
-                ):
-                    continue
                 attempts += 1
                 try:
-                    return self._compose_candidate(
-                        goal,
-                        snapshot,
-                        catalog,
-                        tuple(
-                            prepared_by_id[value.block_id]
-                            for value in candidate.placements
-                        ),
-                        candidate,
-                        evaluation,
-                        core_origin,
-                        district_size,
-                        endpoints,
-                        allocations,
-                        site.existing_power,
-                        site.blocked_tiles,
-                        revision,
-                        verification_targets,
-                        risk,
-                        capability_fingerprint,
-                        logistics,
-                        fluid_endpoints,
-                        fluid_allocations,
-                        compiler_version,
-                    )
+                    return compose(candidate, evaluation, core_origin)
                 except (CompactLayoutError, GeometryTemplateError, ValueError) as exc:
                     scope = compact_failure_scope(str(exc), site.endpoint_materials)
+                    scopes.append(scope)
                     errors.append(f"[{scope}] {exc}")
                     if scope == "internal":
                         internally_invalid.add(candidate.id)
@@ -390,11 +406,44 @@ class CompactSolidProductionCompiler:
                         break
             if exhausted():
                 break
+        if scopes.count("site") * 2 > len(scopes):
+            # Most tries ran into something already standing there, such as
+            # the line an earlier stage of the same mission built. The
+            # candidates are not the problem, the ground is: walk the
+            # remaining anchors with the best few candidates each.
+            extra = 0
+            for offset_x, offset_y in site.anchor_offsets:
+                if (offset_x, offset_y) in tried_offsets:
+                    continue
+                core_origin = origin_for(offset_x, offset_y)
+                if core_origin is None:
+                    continue
+                for candidate, evaluation in search.ranked_candidates[
+                    :CANDIDATES_PER_FALLBACK_ANCHOR
+                ]:
+                    if candidate.id in internally_invalid:
+                        continue
+                    if extra >= MAX_COMPOSE_ATTEMPTS:
+                        break
+                    extra += 1
+                    attempts += 1
+                    try:
+                        return compose(candidate, evaluation, core_origin)
+                    except (
+                        CompactLayoutError,
+                        GeometryTemplateError,
+                        ValueError,
+                    ) as exc:
+                        scope = compact_failure_scope(str(exc), site.endpoint_materials)
+                        errors.append(f"[{scope}] {exc}")
+                        if scope == "internal":
+                            internally_invalid.add(candidate.id)
+                if extra >= MAX_COMPOSE_ATTEMPTS:
+                    break
         detail = "; ".join(dict.fromkeys(errors[-8:]))
         raise CompactLayoutError(
             "no compact BlueprintIR candidate routed and validated "
-            f"in {attempts} attempts"
-            + (f": {detail}" if detail else "")
+            f"in {attempts} attempts" + (f": {detail}" if detail else "")
         )
 
     def _prepare_block(

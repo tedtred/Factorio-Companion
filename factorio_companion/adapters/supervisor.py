@@ -349,7 +349,7 @@ _Part = tuple[PlayerOrder, BridgeEvent, WorldSnapshot, ReasonerDecision]
 def _merge_production_lines(parts: list[_Part]) -> list[_Part]:
     """Fold every production line after the first into the first one's mission."""
 
-    parts = _merge_stock_orders(parts)
+    parts = _merge_rail_outposts(_merge_stock_orders(parts))
     lines = [index for index, part in enumerate(parts) if _is_production_line(part[3])]
     if len(lines) < 2:
         return parts
@@ -384,6 +384,27 @@ def _merge_production_lines(parts: list[_Part]) -> list[_Part]:
     ]
     position = kept.index(parts[first])
     kept[position] = (order, event, snapshot, merged)
+    return kept
+
+
+def _merge_rail_outposts(parts: list[_Part]) -> list[_Part]:
+    """Keep one rail outpost when a message was cut into one per ore.
+
+    A rail outpost mission already mines and ships every ore it supports, so
+    a second one asks for the same build again.
+    """
+
+    seen = False
+    kept: list[_Part] = []
+    for part in parts:
+        decision = part[3]
+        if decision.intent == "create_mission" and (
+            decision.mission_kind == "rail_outpost"
+        ):
+            if seen:
+                continue
+            seen = True
+        kept.append(part)
     return kept
 
 

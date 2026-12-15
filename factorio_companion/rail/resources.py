@@ -9,7 +9,7 @@ from factorio_companion.models import Position, WorldSnapshot
 from factorio_companion.planning.catalog import PrototypeCatalog
 
 from .routing import box_tiles
-from .types import RailPlanningError, RailServiceGeometry
+from .types import PatchTooSmall, RailPlanningError, RailServiceGeometry
 
 
 class RailResourcePlanner:
@@ -200,10 +200,7 @@ class RailResourcePlanner:
         minimum = self.minimum_drills(service.item, service.target_rate)
         if len(selected) >= minimum:
             return selected
-        raise RailPlanningError(
-            f"surveyed {service.item} patch cannot fit {minimum} "
-            f"non-overlapping electric mining drills (room for {len(selected)})"
-        )
+        raise PatchTooSmall(service.item, minimum, len(selected))
 
     def minimum_drills(self, item: str, rate: float) -> int:
         """Drills that mine ``rate`` per minute with no margin at all."""

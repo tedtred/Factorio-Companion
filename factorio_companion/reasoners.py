@@ -240,7 +240,9 @@ OPENAI_DECISION_TOOLS = [
             "the parts you settle yourself: answers to questions, and parts you "
             "refuse or need a clarifying question for, go in reply. Never use "
             "this for a single job, or for steps one compose_operations chain "
-            "or one keep_stocked list covers."
+            "or one keep_stocked list covers. One job that names several "
+            "materials is still one job: a rail outpost for iron and copper "
+            "ore is a single rail_outpost mission, never one request per ore."
         ),
         "parameters": {
             "type": "object",

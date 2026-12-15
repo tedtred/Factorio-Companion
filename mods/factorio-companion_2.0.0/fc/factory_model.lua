@@ -202,6 +202,25 @@ local function health_of(entity)
   return health, maximum
 end
 
+-- A prototype reference as its name: the API hands out some of them as plain
+-- strings and others as prototype objects, and that has changed between
+-- game versions.
+local function prototype_name(value)
+  if type(value) == "string" then
+    return value
+  end
+  if value == nil or type(value) == "boolean" or type(value) == "number" then
+    return nil
+  end
+  local ok, name = pcall(function()
+    return value.name
+  end)
+  if ok and type(name) == "string" then
+    return name
+  end
+  return nil
+end
+
 -- The burner of a vehicle, or nil for anything that does not drive on fuel.
 local VEHICLE_TYPES = {
   ["car"] = true,
@@ -276,9 +295,19 @@ local function entity_record(entity, companion_index)
       return burner.fuel_categories
     end)
     if ok_categories and type(accepted) == "table" then
-      for name, allowed in pairs(accepted) do
-        if allowed then
-          table.insert(categories, tostring(name))
+      -- Keyed by category name in 2.x; a list of names or of category
+      -- prototypes is read as well, so a changed API does not hide them.
+      for key, value in pairs(accepted) do
+        local name = nil
+        if type(key) == "string" then
+          if value then
+            name = key
+          end
+        else
+          name = prototype_name(value)
+        end
+        if name ~= nil and name ~= "" then
+          table.insert(categories, name)
         end
       end
     end
@@ -302,17 +331,26 @@ local function fuel_items_in_depots(force, surface)
   local stock = total_supply_items(force.name, surface.name)
   local items = {}
   for name, prototype in pairs(prototypes.item) do
-    local ok, category = pcall(function()
-      return prototype.fuel_category
-    end)
+    -- 2.1 names several categories per item (fuel_categories); 2.0 had one.
+    local categories = item_fuel_categories(prototype)
+    if #categories == 0 then
+      local ok, raw = pcall(function()
+        return prototype.fuel_category
+      end)
+      local single = ok and prototype_name(raw) or nil
+      if single ~= nil and single ~= "" then
+        categories = {single}
+      end
+    end
     local ok_value, value = pcall(function()
       return prototype.fuel_value
     end)
-    if ok and type(category) == "string" and category ~= "" and
-      ok_value and (tonumber(value) or 0) > 0 then
+    local burns = not ok_value or value == nil or (tonumber(value) or 0) > 0
+    if #categories > 0 and burns then
       table.insert(items, {
         name = name,
-        category = category,
+        category = categories[1],
+        categories = categories,
         stock = tonumber(stock[name]) or 0
       })
     end

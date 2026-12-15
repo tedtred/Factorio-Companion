@@ -226,3 +226,16 @@ Two defects kept the real service from finishing any build. Both are fixed:
 - Automatic ammunition resupply, per-machine diagnosis.
 - Model-backed scores. No model key was available, so the recorded benchmark
   score is for the offline interpreter only.
+
+### Rail outposts on real maps
+
+A rail outpost is one mission for both ores; a message split into one request
+per ore is folded back into one. When an ore patch has room for fewer drills
+than the default 900 per minute needs, the service is quoted at what fits (at
+least 4 drills) and the plan summary says so, instead of refusing the outpost.
+
+### A second line beside the first
+
+When most layout attempts fail because the site is already built on (the first
+line of the same mission), the compact compiler walks the remaining anchors
+with its best three candidates each before giving up.

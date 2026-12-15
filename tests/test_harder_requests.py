@@ -39,7 +39,7 @@ from factorio_companion.planning.site_work import (
 )
 from factorio_companion.ports.supervisor import PlayerOrder
 from factorio_companion.rail.resources import RailResourcePlanner
-from factorio_companion.rail.types import RailPlanningError, RailServiceGeometry
+from factorio_companion.rail.types import PatchTooSmall, RailServiceGeometry
 from factorio_companion.reasoners import (
     OPENAI_DECISION_TOOLS,
     OpenAIReasoner,
@@ -403,6 +403,27 @@ class SeveralRequestsSupervisionTests(unittest.TestCase):
         self.assertEqual(len(sites.calls), 4)
         self.assertIn("job 5; job 6", result.reply)
 
+    def test_one_rail_outpost_split_per_ore_is_one_mission(self):
+        def rail(ore: str) -> ReasonerDecision:
+            return ReasonerDecision(
+                "create_mission",
+                f"I'll plan a rail outpost for {ore}.",
+                "",
+                f"{ore} rail outpost",
+                0.9,
+                mission_kind="rail_outpost",
+            )
+
+        result, _, _, missions = supervise(
+            {
+                "everything": several("rail the iron", "rail the copper"),
+                "rail the iron": rail("iron"),
+                "rail the copper": rail("copper"),
+            }
+        )
+        self.assertEqual(len(missions.staged), 1)
+        self.assertNotIn("one mission per message", result.reply)
+
     def test_a_part_that_splits_again_gets_a_question(self):
         result, _, sites, _ = supervise(
             {
@@ -650,6 +671,44 @@ class RefuelTests(unittest.TestCase):
         )
         self.assertEqual(scanned.fuel_items, (AmmoItem("coal", "chemical", 7),))
 
+    def test_a_fuel_in_several_categories_fits_any_of_them(self):
+        # Factorio 2.1 lists every category an item burns in.
+        scanned = FactoryScan.from_wire(
+            {
+                "fuel_items": [
+                    {
+                        "name": "processed-fuel",
+                        "category": "chemical",
+                        "categories": ["chemical", "vehicle-fuel"],
+                        "stock": 40,
+                    }
+                ]
+            },
+            [],
+        )
+        fuel = scanned.fuel_items[0]
+        self.assertTrue(fuel.fits(("vehicle-fuel",)))
+        self.assertFalse(fuel.fits(("nuclear",)))
+        outcome = SiteWorkPlanner().compile(
+            refuel_request(),
+            vehicle_scan(
+                FactoryEntity(
+                    1,
+                    "vehicle-hauler",
+                    "car",
+                    Point(8.5, 0.5),
+                    fuel_categories=("vehicle-fuel",),
+                ),
+                fuel=scanned.fuel_items,
+            ),
+            (DEPOT,),
+        )
+        self.assertEqual(dict(outcome.plan.required_items), {"processed-fuel": 20})
+
+    def test_the_mod_reads_fuel_categories_the_2_1_way(self):
+        model = (MOD / "factory_model.lua").read_text(encoding="utf-8")
+        self.assertIn("item_fuel_categories(prototype)", model)
+
     def test_the_mod_scans_vehicles_and_fills_the_fuel_slot(self):
         model = (MOD / "factory_model.lua").read_text(encoding="utf-8")
         self.assertIn('mode ~= "vehicles"', model)
@@ -664,6 +723,71 @@ class RefuelTests(unittest.TestCase):
         self.assertIn(
             "refuel", tool["parameters"]["properties"]["operation"]["enum"]
         )
+
+
+class FarRemovalTests(unittest.TestCase):
+    def _stage(self, target: str, radius: float = 0.0):
+        class Bridge:
+            def __init__(self):
+                self.radii: list[float] = []
+                self.staged: list[Any] = []
+
+            def factory_scan(self, surface, force, center, radius, *, mode="all"):
+                self.radii.append(radius)
+                furnace = FactoryEntity(
+                    unit_number=5,
+                    name="stone-furnace",
+                    type="furnace",
+                    position=Point(15.0, 0.0),
+                    minable=True,
+                )
+                return FactoryScan(
+                    surface="nauvis",
+                    force="player",
+                    center=Point(0.0, 0.0),
+                    radius=radius,
+                    tick=1,
+                    entities=(furnace,) if radius >= 15 else (),
+                )
+
+            def factory_model(self, surface, force, center, radius=96):
+                return FactoryModel(
+                    surface=surface,
+                    force=force,
+                    center=Point(center["x"], center["y"]),
+                    radius=radius,
+                    tick=1,
+                    supply_depots=(DEPOT,),
+                )
+
+            def stage_plan(self, plan):
+                self.staged.append(plan)
+                return {"plan": {"id": plan.plan_id}}
+
+        bridge = Bridge()
+        reply = SiteWorkStager(bridge).stage(
+            PlayerOrder("Clear them", 1, "player", "nauvis", order_id=4),
+            operation="remove",
+            target=target,
+            radius=radius,
+        )
+        return bridge, str(reply)
+
+    def test_a_named_removal_looks_further_when_nothing_is_close(self):
+        bridge, reply = self._stage("stone-furnace")
+        self.assertEqual(bridge.radii, [8.0, 32.0])
+        self.assertEqual(len(bridge.staged), 1)
+        self.assertIn("within 32 tiles", reply)
+
+    def test_removing_everything_never_widens(self):
+        bridge, _ = self._stage("everything")
+        self.assertEqual(bridge.radii, [8.0])
+        self.assertEqual(bridge.staged, [])
+
+    def test_a_radius_the_player_gave_is_kept(self):
+        bridge, _ = self._stage("stone-furnace", radius=10.0)
+        self.assertEqual(bridge.radii, [10.0])
+        self.assertEqual(bridge.staged, [])
 
 
 class CombatWithVehiclesTests(unittest.TestCase):
@@ -803,9 +927,11 @@ class RailPatchWithNoRoomToSpareTests(unittest.TestCase):
     def test_a_patch_too_small_for_the_rate_is_refused_with_the_room_it_has(self):
         blocked = {(column, row) for column in range(16) for row in range(4)}
         with self.assertRaisesRegex(
-            RailPlanningError, r"cannot fit 30 .*\(room for \d+\)"
-        ):
+            PatchTooSmall, r"cannot fit 30 .*\(room for \d+\)"
+        ) as raised:
             _fit_drills(blocked)
+        self.assertEqual(raised.exception.needed, 30)
+        self.assertLess(raised.exception.room, 30)
 
 
 if __name__ == "__main__":
