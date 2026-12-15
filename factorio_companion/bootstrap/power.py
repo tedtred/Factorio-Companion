@@ -32,6 +32,7 @@ from factorio_companion.bootstrap.power_geometry import (
 from factorio_companion.bootstrap.types import (
     DEFAULT_DEPOT_STOCK,
     FRESH_BOOTSTRAP_PLANNER_VERSION,
+    STEAM_FUEL_DELIVERY_STEP,
     STEAM_FUEL_OPERATING_TARGET,
     STEAM_FUEL_PRIME,
     STEAM_FUEL_RESERVE,
@@ -1172,6 +1173,60 @@ def compile_power_fuel_delivery(
     for index, fuel_buffer in enumerate(fuel_buffers, 1):
         suffix = "" if index == 1 else f"-{index:02d}"
         buffer_position = Position.from_dict(fuel_buffer.get("position"))
+        # Carry the coal in small loads first. Waiting at the mine for the
+        # whole target takes longer than the priming fuel lasts on maps where
+        # the mine is far from the boilers, and once the boilers go out the
+        # electric drills stop and the wait never ends.
+        for trip in range(1, (target_count - 1) // STEAM_FUEL_DELIVERY_STEP + 1):
+            trip_suffix = f"{suffix}-trip-{trip:02d}"
+            early_withdraw = PlanAction(
+                f"bootstrap-withdraw-operating-coal{trip_suffix}",
+                "transfer_inventory",
+                "Withdraw one load of coal from powered extraction.",
+                {
+                    "bootstrap_id": bootstrap_id,
+                    "bootstrap_phase": "plates",
+                    "position": source_position.to_dict(),
+                    "source_kind": "entity",
+                    "source_unit_number": coal_endpoint.unit_number,
+                    "source_position": source_position.to_dict(),
+                    "source_inventory": "chest",
+                    "destination_kind": "worker",
+                    "items": {"coal": STEAM_FUEL_DELIVERY_STEP},
+                    "wait_for_items": True,
+                    "source_endpoint_id": coal_endpoint.id,
+                },
+                depends_on=(
+                    (previous_delivery_id,) if previous_delivery_id else ()
+                ),
+                idempotency_key=(
+                    f"{mission.spec.id}:{stage.id}:"
+                    f"withdraw-operating-coal{trip_suffix}"
+                ),
+            )
+            early_deliver = PlanAction(
+                f"bootstrap-deliver-operating-coal{trip_suffix}",
+                "transfer_inventory",
+                "Deliver one load of coal to the persistent steam buffer.",
+                {
+                    "bootstrap_id": bootstrap_id,
+                    "bootstrap_phase": "plates",
+                    "position": buffer_position.to_dict(),
+                    "source_kind": "worker",
+                    "destination_kind": "entity",
+                    "destination_entity": "wooden-chest",
+                    "destination_position": buffer_position.to_dict(),
+                    "destination_inventory": "chest",
+                    "items": {"coal": STEAM_FUEL_DELIVERY_STEP},
+                },
+                depends_on=(early_withdraw.id,),
+                idempotency_key=(
+                    f"{mission.spec.id}:{stage.id}:"
+                    f"deliver-operating-coal{trip_suffix}"
+                ),
+            )
+            actions.extend((early_withdraw, early_deliver))
+            previous_delivery_id = early_deliver.id
         withdraw = PlanAction(
             f"bootstrap-withdraw-operating-coal{suffix}",
             "transfer_inventory",

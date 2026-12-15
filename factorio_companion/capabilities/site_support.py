@@ -917,6 +917,9 @@ def dependency_ordered_packages(
     result = []
     for package in package_list:
         package_action_ids = action_ids_by_package[package.id]
+        if package.action_ids and not package_action_ids:
+            # Every action moved to the package that owns its pole chain.
+            continue
         package_ids = set(package_action_ids)
         emitted: set[str] = set()
         remaining = [

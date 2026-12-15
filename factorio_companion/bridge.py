@@ -1085,6 +1085,7 @@ class FactorioBridge:
             "inspect_factory": "overview",
             "inspect_production": "production",
             "inspect_power": "power",
+            "inspect_machines": "machines",
             "inspect_logistics": "logistics",
             "inspect_workers": "workers",
             "inspect_threats": "threats",

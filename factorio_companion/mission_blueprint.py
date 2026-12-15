@@ -43,7 +43,13 @@ from .legacy_catalog import LegacyCatalog, LegacyCatalogError
 from .models import BridgeEvent, Position, WorldSnapshot
 from .planning.catalog import PrototypeCatalog
 from .reasoners import ReasonerDecision
-from .toolbox.operations import parse_operations
+from .toolbox.operations import (
+    CRAFTING_MACHINE_TYPES,
+    AddMachinesOperation,
+    ConnectPowerOperation,
+    PlaceOperation,
+    parse_operations,
+)
 
 RAIL_OUTPOST_TECHNOLOGIES = (
     "railway",
@@ -853,6 +859,16 @@ class MissionBlueprintCompiler:
                 for entity in catalog.get("entities", [])
             }
             for operation in parse_operations(list(decision.operations)):
+                if isinstance(operation, ConnectPowerOperation):
+                    continue  # poles only, and those are budgeted above
+                if isinstance(operation, AddMachinesOperation) and not operation.entity:
+                    # The machine is whichever one already runs the recipe,
+                    # which only the planner sees. Allow the count of any.
+                    for entity in catalog.get("entities", []):
+                        if str(entity.get("type", "")) in CRAFTING_MACHINE_TYPES:
+                            item = items_by_entity[str(entity.get("name", ""))]
+                            source[item] = source.get(item, 0) + operation.count
+                    continue
                 item = items_by_entity.get(operation.entity, operation.entity)
                 source[item] = source.get(item, 0) + operation.count
         elif decision.mission_kind == "rail_outpost":
@@ -927,14 +943,14 @@ class MissionBlueprintCompiler:
             return self._rail_outpost_stages(mission_id, technologies)
         if decision.mission_kind == "composed_operations":
             operations = parse_operations(list(decision.operations))
-            listing = ", ".join(
-                f"{operation.count} x {operation.entity}" for operation in operations
-            )
+            listing = ", ".join(operation.describe() for operation in operations)
             stage = _construction_stage(
                 mission_id,
                 10,
                 "placement",
-                f"Place {listing}.",
+                f"Build {listing}."
+                if any(not isinstance(value, PlaceOperation) for value in operations)
+                else f"Place {listing}.",
                 "composed-operations",
             )
             return (

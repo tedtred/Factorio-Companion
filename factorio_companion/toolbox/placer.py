@@ -163,6 +163,53 @@ def find_site(
     )
 
 
+def extend_site(
+    existing: list[Footprint],
+    count: int,
+    width: int,
+    height: int,
+    blocked: set[Tile],
+    bounds: Bounds,
+    arrangement: str = "row",
+    *,
+    pole_lanes: bool = False,
+) -> BlockLayout | None:
+    """A block that continues the line ``existing`` already forms.
+
+    A row is continued to the right, then to the left; a column downwards,
+    then upwards, each one tile clear of the existing machines. ``None`` when
+    neither end has room, so the caller can fall back to the nearest site.
+    """
+
+    if not existing:
+        return None
+    probe = block_layout(
+        (0, 0), count, width, height, arrangement, pole_lanes=pole_lanes
+    )
+    block_width = probe.bounds[2] + 1
+    block_height = probe.bounds[3] + 1
+    left = min(footprint.left for footprint in existing)
+    top = min(footprint.top for footprint in existing)
+    right = max(footprint.left + footprint.width - 1 for footprint in existing)
+    bottom = max(footprint.top + footprint.height - 1 for footprint in existing)
+    along_row = [(right + 2, top), (left - 1 - block_width, top)]
+    along_column = [(left, bottom + 2), (left, top - 1 - block_height)]
+    origins = (
+        along_column + along_row if arrangement == "column" else along_row + along_column
+    )
+    for origin in origins:
+        layout = block_layout(
+            origin, count, width, height, arrangement, pole_lanes=pole_lanes
+        )
+        tiles = layout.occupied() | set(layout.lane_tiles)
+        if all(
+            bounds[0] <= x <= bounds[2] and bounds[1] <= y <= bounds[3]
+            for x, y in tiles
+        ) and not tiles & blocked:
+            return layout
+    return None
+
+
 def _covers(pole: Tile, footprint: Footprint, supply: float) -> bool:
     center_x, center_y = pole[0] + 0.5, pole[1] + 0.5
     return (
@@ -196,6 +243,70 @@ def cover_with_poles(layout: BlockLayout, supply_area_distance: float) -> list[T
             raise PlacementError("electric poles cannot reach every placed entity")
         chosen.append(best)
         uncovered -= best_cover
+    return chosen
+
+
+def cover_footprints_with_poles(
+    footprints: list[Footprint],
+    blocked: set[Tile],
+    bounds: Bounds,
+    supply_area_distance: float,
+) -> dict[Tile, list[int]]:
+    """Free tiles for poles that reach every existing footprint.
+
+    Returns each chosen tile with the indexes of the footprints it was chosen
+    for. Greedy: the tile reaching the most uncovered footprints wins, then
+    the one closest to them, so a pole lands in the gap between two machines.
+    """
+
+    if supply_area_distance <= 0:
+        raise PlacementError("the available electric pole has no supply area")
+    left, top, right, bottom = bounds
+    reach = math.ceil(supply_area_distance)
+    candidates: dict[Tile, set[int]] = {}
+    for index, footprint in enumerate(footprints):
+        for x in range(footprint.left - reach, footprint.left + footprint.width + reach):
+            for y in range(
+                footprint.top - reach, footprint.top + footprint.height + reach
+            ):
+                tile = (x, y)
+                if (
+                    tile in blocked
+                    or not (left <= x <= right and top <= y <= bottom)
+                    or not _covers(tile, footprint, supply_area_distance)
+                ):
+                    continue
+                candidates.setdefault(tile, set()).add(index)
+
+    def spread(tile: Tile, cover: set[int]) -> float:
+        return sum(
+            math.hypot(
+                tile[0] + 0.5 - footprints[index].center[0],
+                tile[1] + 0.5 - footprints[index].center[1],
+            )
+            for index in cover
+        )
+
+    uncovered = set(range(len(footprints)))
+    chosen: dict[Tile, list[int]] = {}
+    while uncovered:
+        best: Tile | None = None
+        best_key: tuple[float, float, int, int] | None = None
+        for tile, reachable in candidates.items():
+            cover = reachable & uncovered
+            if not cover or tile in chosen:
+                continue
+            key = (-len(cover), spread(tile, cover), tile[1], tile[0])
+            if best_key is None or key < best_key:
+                best, best_key = tile, key
+        if best is None:
+            raise PlacementError(
+                "there is no free tile where an electric pole could reach "
+                "every machine without power"
+            )
+        cover = candidates[best] & uncovered
+        chosen[best] = sorted(cover)
+        uncovered -= cover
     return chosen
 
 
