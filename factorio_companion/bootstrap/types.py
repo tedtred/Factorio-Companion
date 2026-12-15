@@ -33,7 +33,7 @@ BOOTSTRAP_MATERIAL_BUDGET = {
     "long-handed-inserter": 24,
     "offshore-pump": 1,
     "pipe": 64,
-    "small-electric-pole": 80,
+    "small-electric-pole": 120,
     "steam-engine": 2,
     "stone-furnace": 24,
     "transport-belt": 600,

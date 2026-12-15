@@ -352,7 +352,7 @@ class FreshBootstrapTests(unittest.TestCase):
         self.assertEqual(plans[0].revision_hash, plans[1].revision_hash)
         self.assertEqual(
             plans[0].revision_hash,
-            "95c58985099b2c826a8b03c8256c9895afc040d94ac233109a98908ba3699f29",
+            "e6ac4d01c73f930471199bbdb75ab9fb75b278a4698a3a2439e2b1e3b6c8648e",
         )
         self.assertEqual(len(plans[0].actions), 106)
         self.assertEqual(
@@ -546,7 +546,7 @@ class FreshBootstrapTests(unittest.TestCase):
         self.assertEqual(len(plan.actions), 5)
         self.assertEqual(
             plan.revision_hash,
-            "a24784c05b402c34267398f47e76c310c63d5cb006f7189f4ca695ebc7775fa7",
+            "6cfc485a76ddbaaf6847654dabdf659fcb46a5b9011d5824dba152a5f34e8849",
         )
         clear_actions = [
             action
@@ -781,7 +781,7 @@ class FreshBootstrapTests(unittest.TestCase):
         self.assertEqual(len(plan.actions), 2)
         self.assertEqual(
             plan.revision_hash,
-            "12e8705b43490772210a852d0e3685bceec5d6aea89dfc2cddbab806a6ba9490",
+            "69432d8d4e849b223ed634412d9a13004b5fc5247382dcfa7f518ccd2ee6e7eb",
         )
         self.assertEqual(plan.revision_schema, 6)
         self.assertEqual(
@@ -1044,7 +1044,7 @@ class FreshBootstrapTests(unittest.TestCase):
         self.assertEqual(len(repair.actions), 3)
         self.assertEqual(
             repair.revision_hash,
-            "ad324f41efb08dd0940890b37ea9c76d0b44d70b7df74841adae114d0f35342d",
+            "1697699c5acd9fc01fd9c3f659de056c9c15137b6ebacaafaf96729330b2147d",
         )
         by_id = {action.id: action for action in repair.actions}
         self.assertEqual(
@@ -1133,7 +1133,7 @@ class FreshBootstrapTests(unittest.TestCase):
         self.assertEqual(len(plan.actions), 14)
         self.assertEqual(
             plan.revision_hash,
-            "8c96e3bacfed502bee2e5b89dfc80e4520bc37762cc2be9fc471aeaa4d44be62",
+            "86698d6891e936b0e3e292cc7b836ca8fac92b0458718d1507032b16b8fe15bd",
         )
         early = plan.actions[:12]
         self.assertTrue(
@@ -1148,7 +1148,9 @@ class FreshBootstrapTests(unittest.TestCase):
         self.assertTrue(
             all(value.payload["wait_for_items"] for value in early[0::2])
         )
-        for previous, current in zip(plan.actions, plan.actions[1:]):
+        for previous, current in zip(
+            plan.actions, plan.actions[1:], strict=False
+        ):
             self.assertEqual(current.depends_on, (previous.id,))
         withdraw, deliver = plan.actions[12:]
         self.assertEqual(withdraw.payload["items"], {"coal": 700})
@@ -1210,7 +1212,7 @@ class FreshBootstrapTests(unittest.TestCase):
         self.assertEqual(len(plan.actions), 19)
         self.assertEqual(
             plan.revision_hash,
-            "67c3d5cb43e88024e01c49434662e0ff3b1c314f73daf91cb5d729d775fe0a08",
+            "2810d5605acae6fa2a5f81ad0a6fa9261c4ef1ece8cc0541b4a626cc80a499c9",
         )
         action_ids = [action.id for action in plan.actions]
         load_second = (
@@ -1282,7 +1284,7 @@ class FreshBootstrapTests(unittest.TestCase):
         self.assertEqual(len(plan.actions), 10)
         self.assertEqual(
             plan.revision_hash,
-            "87708b3591dc4e4a5a81f1443a18ab54465a3eae75a923c9c733afc4b8d7d280",
+            "6121e8b7fdf532257a798e9d0eed1d5ff4ddee9277ced7174cf530c199440533",
         )
         iron_actions = [
             action
