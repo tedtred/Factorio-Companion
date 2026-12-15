@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 from factorio_companion.adapters.mission_coordinator import (
@@ -94,6 +95,26 @@ class ReadableBlockerTests(unittest.TestCase):
             readable_blocker("no path to fc-build-00012-inserter"),
             "no path to a planned inserter",
         )
+
+
+class StuckWorkerTests(unittest.TestCase):
+    def test_the_mod_replans_from_a_free_spot_before_giving_up(self):
+        # Seen on a generated map: the worker stopped in the half-tile gap
+        # between a chest and an inserter it had built, and the pathfinder
+        # refused every path that started there.
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "mods"
+            / "factorio-companion_2.0.0"
+            / "fc"
+            / "worker_supply.lua"
+        ).read_text(encoding="utf-8")
+        self.assertIn("mission_api.worker_free_position = function(entity)", source)
+        self.assertIn("find_non_colliding_position", source)
+        give_up = source.index('"no physical path found after two attempts"')
+        retry = source.index("record.path_start_override = position_to_table(free)")
+        self.assertLess(retry, give_up)
+        self.assertIn("start = start,", source)
 
 
 if __name__ == "__main__":

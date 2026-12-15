@@ -641,11 +641,18 @@ function request_worker_path(record, entity, destination)
   if record.path_request_id ~= nil then
     state.path_requests[record.path_request_id] = nil
   end
+  local start = table_to_position(record.path_start_override)
+  if start ~= nil and distance(start, entity.position) > 4 then
+    -- The worker has walked on since; its own position is the start again.
+    record.path_start_override = nil
+    start = nil
+  end
+  start = start or entity.position
   local ok, request_id = pcall(function()
     return entity.surface.request_path({
       bounding_box = entity.prototype.collision_box,
       collision_mask = entity.prototype.collision_mask,
-      start = entity.position,
+      start = start,
       goal = destination,
       force = entity.force,
       radius = 0.25,
@@ -679,6 +686,26 @@ function request_worker_path(record, entity, destination)
     direction = direction_toward(entity.position, destination)
   }
   return true, nil
+end
+
+-- The nearest spot within a few tiles where the worker overlaps nothing, or
+-- nil when it already stands free or there is none.
+mission_api.worker_free_position = function(entity)
+  local ok, free = pcall(function()
+    return entity.surface.find_non_colliding_position(
+      entity.name,
+      entity.position,
+      3,
+      0.25
+    )
+  end)
+  if not ok or free == nil then
+    return nil
+  end
+  if distance(free, entity.position) < 0.05 then
+    return nil
+  end
+  return free
 end
 
 function worker_retry_destination(record, fallback)
@@ -720,6 +747,8 @@ function set_worker_destination(
     record.repath_count = 0
     record.path_uses_approach_alternates =
       use_approach_alternates == true
+    record.path_start_override = nil
+    record.path_unstuck_tried = false
     return request_worker_path(record, entity, destination)
   end
   if record.path_status == "failed" then
@@ -734,6 +763,29 @@ function set_worker_destination(
     if (record.repath_count or 0) < 1 then
       record.repath_count = (record.repath_count or 0) + 1
       return request_worker_path(record, entity, destination)
+    end
+    -- A worker can come to rest overlapping something it built, such as the
+    -- half-tile gap between a chest and an inserter. The game's pathfinder
+    -- then rejects every path that starts there, although the worker can
+    -- simply walk out. Before giving up, plan once more from the nearest
+    -- spot where it stands free, starting again with the first approach.
+    if not record.path_unstuck_tried then
+      record.path_unstuck_tried = true
+      local free = mission_api.worker_free_position(entity)
+      if free ~= nil then
+        local first = table_to_position(
+          (record.approach_destinations or {})[1]
+        )
+        if record.path_uses_approach_alternates and first ~= nil then
+          record.approach_index = 1
+        else
+          first = destination
+        end
+        record.destination = position_to_table(first)
+        record.repath_count = 0
+        record.path_start_override = position_to_table(free)
+        return request_worker_path(record, entity, first)
+      end
     end
     return false,
       record.path_error or "no physical path found after two attempts"
@@ -752,6 +804,8 @@ mission_api.finish_worker_movement = function(record, worker, status)
   record.path_index = 1
   record.path_status = "complete"
   record.path_uses_approach_alternates = false
+  record.path_start_override = nil
+  record.path_unstuck_tried = false
   record.repath_count = 0
   record.last_progress_tick = game.tick
   record.last_position = position_to_table(worker.position)
