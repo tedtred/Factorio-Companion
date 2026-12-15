@@ -15,6 +15,8 @@ class Settings:
     openai_model: str = "gpt-5.6-terra"
     openai_reasoning_effort: str = "medium"
     openai_store: bool = False
+    anthropic_api_key: str = ""
+    anthropic_model: str = "claude-opus-5-5"
     poll_seconds: float = 2.0
     log_level: str = "INFO"
     snapshot_radius: int = 128
@@ -38,6 +40,8 @@ class Settings:
             openai_model=os.getenv("OPENAI_MODEL", cls.openai_model),
             openai_reasoning_effort=os.getenv("FC_REASONING_EFFORT", cls.openai_reasoning_effort),
             openai_store=_env_bool("FC_OPENAI_STORE", cls.openai_store),
+            anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", cls.anthropic_api_key),
+            anthropic_model=os.getenv("ANTHROPIC_MODEL", cls.anthropic_model),
             poll_seconds=float(os.getenv("FC_POLL_SECONDS", str(cls.poll_seconds))),
             log_level=os.getenv("FC_LOG_LEVEL", cls.log_level),
             snapshot_radius=int(os.getenv("FC_SNAPSHOT_RADIUS", str(cls.snapshot_radius))),

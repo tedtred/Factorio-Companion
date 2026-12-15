@@ -1,4 +1,4 @@
-"""Stage remove, upgrade, and repair plans against the live factory."""
+"""Stage remove, upgrade, repair, and ammunition plans against the live factory."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ _SCAN_MODES = {
     SiteOperation.REMOVE: "all",
     SiteOperation.UPGRADE: "upgradeable",
     SiteOperation.REPAIR: "damaged",
+    SiteOperation.LOAD_AMMO: "turrets",
 }
 
 
@@ -76,8 +77,8 @@ class SiteWorkStager:
             site_operation = SiteOperation(operation.strip().lower())
         except ValueError:
             return (
-                "I can remove, upgrade, or repair what is already built. "
-                "Which of those do you want?"
+                "I can remove, upgrade, repair, or load ammunition into what is "
+                "already built. Which of those do you want?"
             )
         request = SiteWorkRequest(
             operation=site_operation,

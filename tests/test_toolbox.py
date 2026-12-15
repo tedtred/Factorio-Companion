@@ -1,5 +1,7 @@
+import copy
 import json
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from factorio_companion.adapters import ReasonerSupervisorAdapter
@@ -99,7 +101,7 @@ class InterpreterTests(unittest.TestCase):
         self.assertEqual(decision.intent, "refuse")
         self.assertIn("locked recipe", decision.missing_capability)
 
-    def test_fluid_recipe_is_refused_offline(self):
+    def test_fluid_recipe_is_planned_offline(self):
         data = json.loads(FIXTURE.read_text(encoding="utf-8"))
         for recipe in data["catalog"]["recipes"]:
             if recipe["name"] == "sulfur":
@@ -114,8 +116,9 @@ class InterpreterTests(unittest.TestCase):
         decision = CatalogReasoner(source).decide(
             event, WorldSnapshot.from_dict({}), []
         )
-        self.assertEqual(decision.intent, "refuse")
-        self.assertIn("fluid recipe", decision.missing_capability)
+        self.assertEqual(decision.intent, "create_mission")
+        self.assertEqual(decision.completion_target, "sulfur")
+        self.assertEqual(decision.completion_amount, 30)
 
     def test_placement_becomes_operations_without_geometry(self):
         decision = decide("Put up a radar", {"radar": 2})
@@ -125,6 +128,44 @@ class InterpreterTests(unittest.TestCase):
         self.assertEqual(operation["count"], 1)
         self.assertNotIn("position", operation)
         parse_operations(list(decision.operations))
+
+    def test_a_side_of_the_base_becomes_one_fortify_step(self):
+        decision = decide(
+            "Wall and turret the west side of my base",
+            {"stone-wall": 400, "gun-turret": 20},
+        )
+        self.assertEqual(decision.mission_kind, "composed_operations")
+        self.assertEqual(
+            decision.operations,
+            (
+                {
+                    "op": "fortify",
+                    "id": "west-line",
+                    "side": "west",
+                    "wall": "stone-wall",
+                    "turret": "gun-turret",
+                },
+            ),
+        )
+        parse_operations(list(decision.operations))
+        walls_only = decide("Wall off the north side", {"stone-wall": 50})
+        self.assertEqual(walls_only.operations[0]["turret"], "")
+
+    def test_fortify_without_stock_names_the_missing_material(self):
+        decision = decide("Wall and turret the west side of my base", {})
+        self.assertEqual(decision.intent, "refuse")
+        self.assertIn("missing material", decision.missing_capability)
+
+    def test_other_orders_that_name_a_side_keep_their_route(self):
+        self.assertEqual(decide("Repair the west walls").intent, "site_work")
+        self.assertEqual(
+            decide("kill the biters to the west").missing_capability,
+            "autonomous combat",
+        )
+        ammo = decide("Put ammunition in my gun turrets")
+        self.assertEqual(
+            (ammo.intent, ammo.site_operation), ("site_work", "load_ammo")
+        )
 
     def test_placement_without_stock_names_the_missing_material(self):
         decision = decide("Put up a radar", {})
@@ -185,6 +226,8 @@ class OperationTests(unittest.TestCase):
     def test_decision_tools_offer_compose_and_refuse(self):
         names = {tool["name"] for tool in OPENAI_DECISION_TOOLS}
         self.assertLessEqual({"compose_operations", "refuse"}, names)
+        # A fixed skill with no planner behind it always ended in a refusal.
+        self.assertNotIn("choose_factory_skill", names)
 
 
 class PlacerTests(unittest.TestCase):
@@ -274,7 +317,15 @@ class HonestEndingTests(unittest.TestCase):
 
 
 class ComposedOperationsPlannerTests(unittest.TestCase):
-    def planner(self, operations, inventory, power_poles=True, site=None):
+    def planner(
+        self,
+        operations,
+        inventory,
+        power_poles=True,
+        blockers=None,
+        catalog=None,
+        site=None,
+    ):
         from factorio_companion.capabilities.composed_operations import (
             ComposedOperationsCapabilityPlanner,
         )
@@ -319,7 +370,8 @@ class ComposedOperationsPlannerTests(unittest.TestCase):
                     ]
                 },
                 "site_context": {
-                    "blockers": [{"position": {"x": -7.5, "y": -17.5}}],
+                    "blockers": blockers
+                    or [{"position": {"x": -7.5, "y": -17.5}}],
                     "power_poles": (
                         [{"position": {"x": 0.5, "y": -10.5}}] if power_poles else []
                     ),
@@ -339,9 +391,148 @@ class ComposedOperationsPlannerTests(unittest.TestCase):
             "player", 0, entities=list(INDEX.catalog.entities)
         )
         planner = ComposedOperationsCapabilityPlanner(
-            mission, stage, snapshot, INDEX.catalog
+            mission, stage, snapshot, catalog or INDEX.catalog
         )
         return planner, sketch, capabilities
+
+    def fortify(self, inventory, side="west", blockers=None):
+        catalog = copy.copy(INDEX.catalog)
+        catalog.entities = {
+            **catalog.entities,
+            "gun-turret": replace(
+                catalog.entities["gun-turret"], ammo_categories=("bullet",)
+            ),
+        }
+        catalog.items = {
+            **catalog.items,
+            "firearm-magazine": replace(
+                catalog.items["firearm-magazine"], ammo_category="bullet"
+            ),
+        }
+        base = [
+            {"force": "player", "type": "container", "position": {"x": x, "y": y}}
+            for x, y in ((-20.5, -10.5), (10.5, 20.5))
+        ]
+        return self.planner(
+            [
+                {
+                    "op": "fortify",
+                    "id": "line",
+                    "side": side,
+                    "wall": "stone-wall",
+                    "turret": "gun-turret",
+                }
+            ],
+            inventory,
+            blockers=[
+                *base,
+                # Trees and enemy buildings are not the base.
+                {"force": "neutral", "type": "tree", "position": {"x": -50.5, "y": 0.5}},
+                *(blockers or []),
+            ],
+            catalog=catalog,
+        )
+
+    def test_a_west_line_spans_the_base_with_loaded_turrets_behind_the_wall(self):
+        planner, sketch, capabilities = self.fortify(
+            {"stone-wall": 400, "gun-turret": 20, "firearm-magazine": 200}
+        )
+        self.assertEqual(planner.supports(sketch, capabilities), (True, ()))
+        plan = planner.compile(sketch, capabilities)
+
+        walls = [a for a in plan.actions if a.payload.get("entity") == "stone-wall"]
+        turrets = [
+            a
+            for a in plan.actions
+            if a.type == "build" and a.payload["entity"] == "gun-turret"
+        ]
+        loads = [a for a in plan.actions if a.type == "load_ammo"]
+        # The depot chest at y -17.5 is part of the base: -18..20 plus 3 each end.
+        self.assertEqual(len(walls), 45)
+        self.assertEqual({a.payload["position"]["x"] for a in walls}, {-27.5})
+        self.assertEqual(
+            (walls[0].payload["position"]["y"], walls[-1].payload["position"]["y"]),
+            (-20.5, 23.5),
+        )
+        self.assertEqual(len(turrets), 5)
+        # Behind the wall, on the base side, with walking room left.
+        self.assertEqual({a.payload["position"]["x"] for a in turrets}, {-25.0})
+        self.assertEqual(
+            [(a.depends_on, a.payload["item"], a.payload["count"]) for a in loads],
+            [((t.id,), "firearm-magazine", 10) for t in turrets],
+        )
+        self.assertEqual(
+            plan.required_items,
+            {"stone-wall": 45, "gun-turret": 5, "firearm-magazine": 50},
+        )
+        positions = [
+            (preview["position"]["x"], preview["position"]["y"])
+            for preview in plan.entity_previews
+        ]
+        self.assertEqual(len(positions), len(set(positions)))
+        packaged = {
+            action_id
+            for package in plan.work_packages
+            for action_id in package.action_ids
+        }
+        self.assertEqual(packaged, {action.id for action in plan.actions})
+
+    def test_each_side_puts_the_wall_outside_the_turrets(self):
+        stock = {"stone-wall": 400, "gun-turret": 20, "firearm-magazine": 200}
+        for side, axis, wall_at, turret_at in (
+            ("east", "x", 17.5, 15.0),
+            ("north", "y", -24.5, -22.0),
+            ("south", "y", 27.5, 25.0),
+        ):
+            with self.subTest(side=side):
+                planner, sketch, capabilities = self.fortify(stock, side=side)
+                plan = planner.compile(sketch, capabilities)
+                builds = [a for a in plan.actions if a.type == "build"]
+                self.assertEqual(
+                    {
+                        a.payload["position"][axis]
+                        for a in builds
+                        if a.payload["entity"] == "stone-wall"
+                    },
+                    {wall_at},
+                )
+                self.assertEqual(
+                    {
+                        a.payload["position"][axis]
+                        for a in builds
+                        if a.payload["entity"] == "gun-turret"
+                    },
+                    {turret_at},
+                )
+
+    def test_a_short_depot_covers_the_middle_and_says_so(self):
+        planner, sketch, capabilities = self.fortify(
+            {"stone-wall": 20, "gun-turret": 1}
+        )
+        plan = planner.compile(sketch, capabilities)
+        self.assertEqual(plan.required_items, {"stone-wall": 20, "gun-turret": 1})
+        self.assertIn("cover 20 of the 45 tiles", plan.summary)
+        self.assertIn("built empty", plan.summary)
+        self.assertFalse([a for a in plan.actions if a.type == "load_ammo"])
+
+    def test_occupied_tiles_are_left_as_gaps_in_the_line(self):
+        belt = {
+            "force": "player",
+            "type": "wall",
+            "position": {"x": -27.5, "y": 0.5},
+        }
+        planner, sketch, capabilities = self.fortify(
+            {"stone-wall": 400, "gun-turret": 20}, blockers=[belt]
+        )
+        plan = planner.compile(sketch, capabilities)
+        self.assertEqual(plan.required_items["stone-wall"], 44)
+
+    def test_fortify_needs_a_base_and_stock(self):
+        from factorio_companion.contracts.errors import MissionStrategyRequired
+
+        planner, sketch, capabilities = self.fortify({"gun-turret": 2})
+        with self.assertRaisesRegex(MissionStrategyRequired, "needs stone-wall"):
+            planner.compile(sketch, capabilities)
 
     def test_radars_are_placed_powered_and_never_overlap(self):
         planner, sketch, capabilities = self.planner(
@@ -562,6 +753,153 @@ class ComposedOperationsPlannerTests(unittest.TestCase):
         with self.assertRaisesRegex(MissionStrategyRequired, "no shore"):
             planner.compile(sketch, capabilities)
 
+    @staticmethod
+    def machine(x, recipe="", no_power=False):
+        return {
+            "name": "assembling-machine-2",
+            "type": "assembling-machine",
+            "force": "player",
+            "position": {"x": x, "y": 20.5},
+            "bounding_box": {
+                "left_top": {"x": x - 1.2, "y": 19.3},
+                "right_bottom": {"x": x + 1.2, "y": 21.7},
+            },
+            "recipe": recipe,
+            "no_power": no_power or None,
+        }
+
+    def site(self, machines, producers=True):
+        return {
+            "blockers": machines,
+            "power_poles": [
+                {"position": {"x": 0.5, "y": -10.5}, "electric_network_id": 1},
+                # A pole nobody feeds must not be mistaken for power.
+                {"position": {"x": 30.5, "y": 25.5}, "electric_network_id": 2},
+            ],
+            "power_producers": (
+                [{"name": "steam-engine", "electric_network_id": 1}]
+                if producers
+                else []
+            ),
+        }
+
+    def test_connect_power_runs_poles_from_live_power_to_dark_machines(self):
+        machines = [self.machine(x, "iron-gear-wheel", True) for x in (20.5, 24.5)]
+        planner, sketch, capabilities = self.planner(
+            [{"op": "connect_power", "id": "east"}],
+            {"medium-electric-pole": 50},
+            site=self.site(machines),
+        )
+        self.assertEqual(planner.supports(sketch, capabilities), (True, ()))
+
+        plan = planner.compile(sketch, capabilities)
+
+        self.assertEqual(set(plan.required_items), {"medium-electric-pole"})
+        covering = [a for a in plan.actions if a.payload.get("must_power")]
+        promised = {
+            target["position"]["x"]
+            for action in covering
+            for target in action.payload["must_power"]
+        }
+        self.assertEqual(promised, {20.5, 24.5})
+        # Every pole is within wire reach of the one before it, back to power.
+        tiles = [(0, -11)] + [
+            (int(a.payload["position"]["x"] - 0.5), int(a.payload["position"]["y"] - 0.5))
+            for a in plan.actions
+        ]
+        for tile in tiles[1:]:
+            self.assertTrue(
+                any(
+                    0 < (tile[0] - other[0]) ** 2 + (tile[1] - other[1]) ** 2 <= 81
+                    for other in tiles
+                )
+            )
+        self.assertNotIn((30, 25), tiles[1:])
+
+    def test_connect_power_plan_survives_pole_binding_without_empty_packages(self):
+        from factorio_companion.capabilities.site_support import (
+            bind_explicit_power_connections,
+        )
+        from factorio_companion.contracts.compiled_execution import (
+            encode_compiled_execution,
+        )
+
+        machines = [
+            self.machine(x, "iron-gear-wheel", True) for x in (20.5, 24.5, 28.5, 32.5)
+        ]
+        site = self.site(machines)
+        planner, sketch, capabilities = self.planner(
+            [{"op": "connect_power", "id": "east"}],
+            {"medium-electric-pole": 50},
+            site=site,
+        )
+        plan = planner.compile(sketch, capabilities)
+        self.assertGreater(len(plan.work_packages), 1)
+
+        bound = bind_explicit_power_connections(plan, planner.catalog, site)
+
+        # One pole chain belongs to one package; nothing empty is left behind.
+        self.assertTrue(bound.work_packages)
+        self.assertTrue(all(package.action_ids for package in bound.work_packages))
+        self.assertEqual(
+            sorted(a for package in bound.work_packages for a in package.action_ids),
+            sorted(action.id for action in bound.actions),
+        )
+        encode_compiled_execution(bound.to_dict())
+
+    def test_connect_power_is_refused_without_a_source_or_a_dark_machine(self):
+        from factorio_companion.contracts.errors import MissionStrategyRequired
+
+        dark = [self.machine(20.5, "iron-gear-wheel", True)]
+        planner, sketch, capabilities = self.planner(
+            [{"op": "connect_power", "id": "a"}],
+            {"medium-electric-pole": 50},
+            site=self.site(dark, producers=False),
+        )
+        with self.assertRaisesRegex(MissionStrategyRequired, "no working power source"):
+            planner.compile(sketch, capabilities)
+        planner, sketch, capabilities = self.planner(
+            [{"op": "connect_power", "id": "a"}],
+            {"medium-electric-pole": 50},
+            site=self.site([self.machine(20.5, "iron-gear-wheel")]),
+        )
+        with self.assertRaisesRegex(MissionStrategyRequired, "without power"):
+            planner.compile(sketch, capabilities)
+
+    def test_add_machines_copies_the_existing_machine_and_recipe(self):
+        planner, sketch, capabilities = self.planner(
+            [{"op": "add_machines", "id": "more", "recipe": "copper-cable", "count": 4}],
+            {"assembling-machine-2": 4, "medium-electric-pole": 50},
+            site=self.site([self.machine(20.5, "copper-cable")]),
+        )
+        self.assertEqual(planner.supports(sketch, capabilities), (True, ()))
+
+        plan = planner.compile(sketch, capabilities)
+
+        machines = [
+            a for a in plan.actions if a.payload["entity"] == "assembling-machine-2"
+        ]
+        self.assertEqual(len(machines), 4)
+        self.assertEqual({a.payload["recipe"] for a in machines}, {"copper-cable"})
+        self.assertTrue(all(a.payload["requires_power"] for a in machines))
+        self.assertTrue(all(a.depends_on for a in machines))
+        # Beside the existing machine, in one row, never on top of it.
+        xs = sorted(a.payload["position"]["x"] for a in machines)
+        self.assertEqual(len({a.payload["position"]["y"] for a in machines}), 1)
+        self.assertEqual({a.payload["position"]["y"] for a in machines}, {20.5})
+        self.assertEqual(xs, [24.5, 27.5, 30.5, 33.5])
+
+    def test_add_machines_needs_an_existing_machine_on_that_recipe(self):
+        from factorio_companion.contracts.errors import MissionStrategyRequired
+
+        planner, sketch, capabilities = self.planner(
+            [{"op": "add_machines", "id": "a", "recipe": "copper-cable", "count": 2}],
+            {"assembling-machine-2": 4, "medium-electric-pole": 50},
+            site=self.site([self.machine(20.5, "iron-gear-wheel")]),
+        )
+        with self.assertRaisesRegex(MissionStrategyRequired, "nothing to add to"):
+            planner.compile(sketch, capabilities)
+
 
 class TechnologyTargetTests(unittest.TestCase):
     TECHNOLOGIES = tuple(
@@ -599,6 +937,20 @@ class TechnologyTargetTests(unittest.TestCase):
     def test_research_behind_a_world_trigger_is_refused_up_front(self):
         with self.assertRaisesRegex(MissionEngineError, "oil-processing requires"):
             self.resolve("plastics")
+
+
+class StepVocabularyTests(unittest.TestCase):
+    def test_new_kinds_parse_and_describe_themselves(self):
+        power, more = parse_operations(
+            [
+                {"op": "connect_power", "id": "p", "entity": "", "count": 0},
+                {"op": "add_machines", "id": "m", "recipe": "copper-cable", "count": 4},
+            ]
+        )
+        self.assertIn("without power", power.describe())
+        self.assertEqual(more.describe(), "4 more machines making copper-cable")
+        with self.assertRaises(OperationError):
+            parse_operations([{"op": "add_machines", "id": "m", "count": 4}])
 
 
 if __name__ == "__main__":

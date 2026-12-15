@@ -534,6 +534,21 @@ function verify_structure(plan, surface, force)
             )
           end
         end
+        if payload.requires_power == true and
+          entity.status == defines.entity_status.no_power then
+          table.insert(unpowered, tostring(payload.entity) .. " has no usable power")
+        end
+        if type(payload.must_power) == "table" then
+          for _, target in ipairs(payload.must_power) do
+            local target_position = table_to_position(target.position)
+            local target_entity = target_position and
+              surface.find_entity(tostring(target.name), target_position) or nil
+            if target_entity ~= nil and target_entity.valid and
+              target_entity.status == defines.entity_status.no_power then
+              table.insert(unpowered, tostring(target.name) .. " has no usable power")
+            end
+          end
+        end
         if payload.recipe ~= nil then
           local ok_recipe, recipe = pcall(function()
             return entity.get_recipe()
@@ -1606,6 +1621,10 @@ function verify_task_plan(state, task, surface, force)
       return "working", structure_error
     end
     return "blocked", structure_error
+  end
+  local loaded, ammo_error = mission_api.verify_loaded_ammo(plan, surface, force)
+  if loaded == nil then
+    return "blocked", ammo_error
   end
   local spec = task.verification or plan.verification or {}
   local contract_status, contract_message =

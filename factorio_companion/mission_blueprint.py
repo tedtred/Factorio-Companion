@@ -33,6 +33,7 @@ from .capabilities.rocket_campaign_phases import (
 from .capabilities.rocket_campaign_phases import (
     rocket_campaign_stages,
 )
+from .capability_coverage import GENERIC_PRODUCTION_CAPABILITY
 from .contracts.errors import MissionEngineError
 from .factory_architecture import (
     ArchitecturePlanningError,
@@ -42,7 +43,16 @@ from .legacy_catalog import LegacyCatalog, LegacyCatalogError
 from .models import BridgeEvent, Position, WorldSnapshot
 from .planning.catalog import PrototypeCatalog
 from .reasoners import ReasonerDecision
-from .toolbox.operations import parse_operations
+from .toolbox.operations import (
+    AMMO_PER_TURRET,
+    CRAFTING_MACHINE_TYPES,
+    MAX_FORTIFY_TURRETS,
+    AddMachinesOperation,
+    ConnectPowerOperation,
+    FortifyOperation,
+    PlaceOperation,
+    parse_operations,
+)
 from .toolbox.steam import (
     BOILER_TYPE,
     ENGINE_TYPE,
@@ -186,7 +196,13 @@ class MissionBlueprintCompiler:
             allow_military=False,
             allow_cross_surface=False,
         )
-        stages = self._stages(decision, mission_id, technologies)
+        stages = self._stages(
+            decision,
+            mission_id,
+            technologies,
+            catalog=catalog,
+            snapshot=snapshot,
+        )
         return MissionState(
             spec=spec,
             envelope=envelope,
@@ -858,7 +874,23 @@ class MissionBlueprintCompiler:
                 for entity in catalog.get("entities", [])
             }
             steam: dict[str, int] = {}
-            for operation in parse_operations(list(decision.operations)):
+            operations = parse_operations(list(decision.operations))
+            for operation in operations:
+                if isinstance(operation, ConnectPowerOperation):
+                    continue  # poles only, and those are budgeted above
+                if isinstance(operation, AddMachinesOperation) and not operation.entity:
+                    # The machine is whichever one already runs the recipe,
+                    # which only the planner sees. Allow the count of any.
+                    for entity in catalog.get("entities", []):
+                        if str(entity.get("type", "")) in CRAFTING_MACHINE_TYPES:
+                            item = items_by_entity[str(entity.get("name", ""))]
+                            source[item] = source.get(item, 0) + operation.count
+                    continue
+                if isinstance(operation, FortifyOperation):
+                    for entity, count in operation.material_budget().items():
+                        item = items_by_entity.get(entity, entity)
+                        source[item] = source.get(item, 0) + count
+                    continue
                 item = items_by_entity.get(operation.entity, operation.entity)
                 source[item] = source.get(item, 0) + operation.count
                 kind = types_by_entity.get(operation.entity, "")
@@ -879,6 +911,13 @@ class MissionBlueprintCompiler:
                     item = str(entity.get("item") or entity.get("name", ""))
                     if count and item:
                         source[item] = max(source.get(item, 0), count)
+            if any(isinstance(value, FortifyOperation) for value in operations):
+                # Turrets are loaded with whichever ammunition this game has.
+                for item in catalog.get("items", []):
+                    if item.get("ammo_category") and item.get("name"):
+                        source[str(item["name"])] = (
+                            MAX_FORTIFY_TURRETS * AMMO_PER_TURRET
+                        )
         elif decision.mission_kind == "rail_outpost":
             source = {
                 **ROCKET_MATERIAL_BUDGET,
@@ -927,6 +966,9 @@ class MissionBlueprintCompiler:
         decision: ReasonerDecision,
         mission_id: str,
         technologies: Iterable[TechnologySpec],
+        *,
+        catalog: dict[str, Any] | None = None,
+        snapshot: WorldSnapshot | None = None,
     ) -> tuple[MissionStage, ...]:
         if decision.mission_kind == "rocket_launch":
             return self._rocket_stages(mission_id, technologies)
@@ -948,14 +990,14 @@ class MissionBlueprintCompiler:
             return self._rail_outpost_stages(mission_id, technologies)
         if decision.mission_kind == "composed_operations":
             operations = parse_operations(list(decision.operations))
-            listing = ", ".join(
-                f"{operation.count} x {operation.entity}" for operation in operations
-            )
+            listing = ", ".join(operation.describe() for operation in operations)
             stage = _construction_stage(
                 mission_id,
                 10,
                 "placement",
-                f"Place {listing}.",
+                f"Build {listing}."
+                if any(not isinstance(value, PlaceOperation) for value in operations)
+                else f"Place {listing}.",
                 "composed-operations",
             )
             return (
@@ -983,11 +1025,49 @@ class MissionBlueprintCompiler:
                 10,
                 "production",
                 f"Produce {target} at {rate:g} per minute.",
-                "solid-assembly",
+                self._production_domain(target, catalog, snapshot),
                 target_item=target,
                 target_rate=rate,
             ),
         )
+
+    @staticmethod
+    def _production_domain(
+        target: str,
+        catalog: dict[str, Any] | None,
+        snapshot: WorldSnapshot | None,
+    ) -> str:
+        """Pick the planner family for one production target.
+
+        A recipe tree made only of items goes to the solid assembly planner.
+        As soon as any recipe on the way down takes a fluid, the mixed
+        item-and-fluid planner takes the whole tree, because only it pipes a
+        registered fluid supply into the machines. Items the player already
+        registered as inputs are not expanded further.
+        """
+        if not catalog or not catalog.get("recipes"):
+            return "solid-assembly"
+        prototypes = PrototypeCatalog.from_dict(catalog)
+        registered = {
+            str(endpoint.get("item", ""))
+            for endpoint in (snapshot.input_endpoints if snapshot else ())
+            if endpoint.get("item")
+        } - {target}
+        pending = [target]
+        seen: set[str] = set()
+        while pending:
+            item = pending.pop()
+            if item in seen or item in registered:
+                continue
+            seen.add(item)
+            recipe = prototypes.recipe_for_product(item)
+            if recipe is None:
+                continue
+            for ingredient in recipe.ingredients:
+                if ingredient.type == "fluid":
+                    return GENERIC_PRODUCTION_CAPABILITY
+                pending.append(ingredient.name)
+        return "solid-assembly"
 
     @staticmethod
     def _rail_outpost_stages(

@@ -380,6 +380,7 @@ function bridge_catalog(payload)
           0
         )) or 0) / 1000,
         fuel_categories = item_fuel_categories(prototype),
+        ammo_category = mission_api.item_ammo_category(prototype),
         burnt_result = prototype_name_of(
           mission_api.safe_property(prototype, "burnt_result", nil)
         ),
@@ -484,6 +485,8 @@ function bridge_catalog(payload)
          hidden = mission_api.safe_property(prototype, "hidden", false),
          fluid_capacity = mission_api.safe_property(prototype, "fluid_capacity", nil),
          fluidboxes = serialize_fluidboxes(prototype),
+         ammo_categories = prototype.type == "ammo-turret" and
+           mission_api.entity_ammo_categories(prototype) or nil,
          collision_box = {
           left_top = position_to_table(collision_box.left_top or collision_box[1]),
           right_bottom = position_to_table(collision_box.right_bottom or collision_box[2])
@@ -871,14 +874,31 @@ function bridge_observe(payload)
   elseif category == "production" then
     data = production_summary(force, surface)
   elseif category == "power" then
-    local center = player and player.position or {x = 0, y = 0}
+    local center = player and player.position or
+      table_to_position(payload.center) or {x = 0, y = 0}
+    local radius = tonumber(payload.radius) or 128
     local machines, power = machine_and_power_summary(
+      force,
+      surface,
+      center,
+      radius
+    )
+    local groups = machine_groups_summary(force, surface, center, radius)
+    -- generated_watts only counts generators; an energy interface or an
+    -- idle network still is a source poles can connect machines to.
+    power.sources = groups.power_sources
+    power.live_networks = groups.live_power_networks
+    power.electric_poles = groups.electric_poles
+    data = {power = power, machine_status = machines}
+  elseif category == "machines" then
+    local center = player and player.position or
+      table_to_position(payload.center) or {x = 0, y = 0}
+    data = machine_groups_summary(
       force,
       surface,
       center,
       tonumber(payload.radius) or 128
     )
-    data = {power = power, machine_status = machines}
   elseif category == "logistics" then
     data = {
       supply_chests = supply_summaries(),
