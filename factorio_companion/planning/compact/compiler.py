@@ -44,6 +44,7 @@ from .block_geometry import (
 )
 from .candidate import compose_candidate
 from .contracts import (
+    enclosed_output_buffer,
     find_source_port,
     material_input_port,
     pack_block,
@@ -601,7 +602,7 @@ class CompactSolidProductionCompiler:
         fluid_allocations: tuple[FluidAllocation, ...],
         compiler_version: str,
     ) -> PlanRevision:
-        return compose_candidate(
+        plan = compose_candidate(
             self.registry,
             goal,
             snapshot,
@@ -624,3 +625,29 @@ class CompactSolidProductionCompiler:
             fluid_allocations,
             compiler_version,
         )
+        if goal.constraints.get("require_output_egress"):
+            # A route may pass right beside the finished product's buffer.
+            # That layout builds, but nothing can ever take the product out,
+            # so the next candidate is tried instead.
+            final_actions = {
+                action_id
+                for block in plan.production_blocks
+                if block.recipe == goal.target_item
+                for action_id in block.action_ids
+            }
+            buffers = {
+                action.id
+                for action in plan.actions
+                if action.id in final_actions
+                and action.type == "build"
+                and action.payload.get("template_role") == "output-buffer"
+            }
+            enclosed = enclosed_output_buffer(
+                plan.actions, buffers, catalog, site_blocked
+            )
+            if enclosed is not None:
+                raise CompactLayoutError(
+                    f"the {goal.target_item} output buffer endpoint at "
+                    f"{enclosed.x:g},{enclosed.y:g} has no clear extraction run"
+                )
+        return plan

@@ -291,6 +291,12 @@ class SolidAssemblyCapabilityPlanner:
                 "allow_deconstruction": False,
                 "cross_surface": False,
                 "require_input_endpoints": True,
+                # The finished product's buffer is registered as an output
+                # below, which needs a free run of tiles beside it.
+                "require_output_egress": not (
+                    self.stage.verification.get("defer_output_registration", False)
+                    or self.stage.verification.get("batch_production", False)
+                ),
                 "site_blockers": list(
                     (
                         *fixed_blockers,

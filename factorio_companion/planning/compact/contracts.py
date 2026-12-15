@@ -692,6 +692,58 @@ def reserved_endpoint_egress_tiles(
     return positions
 
 
+OUTPUT_EGRESS_TILES = 6
+
+
+def enclosed_output_buffer(
+    actions: Iterable[Any],
+    buffer_action_ids: set[str],
+    catalog: PrototypeCatalog,
+    site_blocked: Iterable[tuple[int, int]],
+) -> Position | None:
+    """The first output buffer with no straight run of free tiles beside it.
+
+    A later line takes a finished product out of its buffer with an inserter
+    and a belt, and the mod wants six clear tiles in one direction for that.
+    Each buffer needs a run of its own. Returns ``None`` when all have one.
+    """
+
+    occupied = set(site_blocked)
+    buffers: list[Position] = []
+    for action in actions:
+        if action.type != "build" or not action.payload.get("position"):
+            continue
+        position = Position.from_dict(action.payload["position"])
+        entity = catalog.entities.get(str(action.payload.get("entity", "")))
+        width = entity.width if entity is not None else 1
+        height = entity.height if entity is not None else 1
+        if int(action.payload.get("direction", Direction.NORTH)) in {
+            Direction.EAST,
+            Direction.WEST,
+        }:
+            width, height = height, width
+        center_x, center_y = position_tile(position)
+        left = center_x - width // 2
+        top = center_y - height // 2
+        occupied.update(
+            (x, y) for x in range(left, left + width) for y in range(top, top + height)
+        )
+        if action.id in buffer_action_ids:
+            buffers.append(position)
+    for position in sorted(buffers, key=lambda value: (value.y, value.x)):
+        for delta_x, delta_y in ((1, 0), (0, 1), (-1, 0), (0, -1)):
+            run = {
+                position_tile(position.offset(delta_x * distance, delta_y * distance))
+                for distance in range(1, OUTPUT_EGRESS_TILES + 1)
+            }
+            if not run & occupied:
+                occupied.update(run)
+                break
+        else:
+            return position
+    return None
+
+
 def safe_id(value: str) -> str:
     return "".join(
         character if character.isalnum() or character == "-" else "-"
