@@ -1067,7 +1067,7 @@
       ],
       "setup": [
         {
-          "research": ["burner-mechanics", "automation-science-pack", "fuel-processing", "electricity", "basic-logistics", "logistics", "automation"]
+          "research": ["burner-mechanics", "automation-science-pack", "fuel-processing", "electricity", "basic-logistics", "logistics", "automation", "medium-electric-pole"]
         }
       ],
       "checks": [
@@ -1090,7 +1090,7 @@
       ],
       "setup": [
         {
-          "research": ["burner-mechanics", "automation-science-pack", "fuel-processing", "electricity", "basic-logistics", "logistics", "automation"]
+          "research": ["burner-mechanics", "automation-science-pack", "fuel-processing", "electricity", "basic-logistics", "logistics", "automation", "medium-electric-pole"]
         }
       ],
       "checks": [
@@ -1160,7 +1160,7 @@
       ],
       "setup": [
         {
-          "research": ["burner-mechanics", "automation-science-pack", "fuel-processing", "electricity", "basic-logistics", "logistics", "automation"]
+          "research": ["burner-mechanics", "automation-science-pack", "fuel-processing", "electricity", "basic-logistics", "logistics", "automation", "medium-electric-pole"]
         }
       ],
       "checks": [
