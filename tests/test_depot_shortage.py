@@ -5,7 +5,10 @@ from __future__ import annotations
 import unittest
 from types import SimpleNamespace
 
-from factorio_companion.adapters.mission_coordinator import depot_shortages
+from factorio_companion.adapters.mission_coordinator import (
+    depot_shortages,
+    readable_blocker,
+)
 
 
 def plan(required: dict[str, int], *modes: str) -> SimpleNamespace:
@@ -68,6 +71,28 @@ class DepotShortageTests(unittest.TestCase):
                 {"nauvis"},
             ),
             {"transport-belt": (600, 0)},
+        )
+
+
+class ReadableBlockerTests(unittest.TestCase):
+    def test_internal_action_ids_become_what_they_build(self):
+        self.assertEqual(
+            readable_blocker(
+                "worker could not path to rail-build-01847-transport-belt after "
+                "exhausting physical approaches: no physical path found"
+            ),
+            "I could not walk to a planned transport belt because nothing "
+            "I can walk on leads there",
+        )
+
+    def test_other_blockers_are_kept_as_they_are(self):
+        self.assertEqual(
+            readable_blocker("stone-furnace at 3.0,4.0 was not removed."),
+            "stone-furnace at 3.0,4.0 was not removed",
+        )
+        self.assertEqual(
+            readable_blocker("no path to fc-build-00012-inserter"),
+            "no path to a planned inserter",
         )
 
 
