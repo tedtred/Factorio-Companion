@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from .claude_reasoner import DEFAULT_CLAUDE_MODEL, ClaudeTransport
 from .domain.orders import choose_skill, parse_site_order
 from .foreman_tools import (
     ForemanToolRegistry,
@@ -608,6 +609,36 @@ class OpenAIReasoner:
             raise RuntimeError(f"OpenAI Responses API error {exc.code}: {detail}") from exc
 
 
+class ClaudeReasoner(OpenAIReasoner):
+    """``OpenAIReasoner`` with the model call swapped for Claude."""
+
+    def __init__(
+        self,
+        api_key: str = "",
+        model: str = DEFAULT_CLAUDE_MODEL,
+        timeout: float = 120.0,
+        reasoning_effort: str = "medium",
+        tool_executor: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+        tool_registry: ForemanToolRegistry | None = None,
+        state_store: CompanionStateStore | None = None,
+        max_tool_rounds: int = 6,
+        transport: ClaudeTransport | None = None,
+    ):
+        self.api_key = api_key
+        self.model = model or DEFAULT_CLAUDE_MODEL
+        self.timeout = timeout
+        self.reasoning_effort = reasoning_effort
+        self.store_responses = False
+        self.tool_executor = tool_executor
+        self.tool_registry = tool_registry
+        self.state_store = state_store
+        self.max_tool_rounds = max_tool_rounds
+        self.transport = transport or ClaudeTransport(api_key, timeout=timeout)
+
+    def _post_response(self, payload: dict) -> dict:
+        return self.transport.post(payload)
+
+
 class UnconfiguredExternalReasoner:
     def __init__(self, provider_name: str):
         self.provider_name = provider_name
@@ -689,8 +720,6 @@ def create_reasoner(
             offline,
         )
     if normalized in {"claude", "anthropic"}:
-        from .claude_reasoner import DEFAULT_CLAUDE_MODEL, ClaudeReasoner
-
         return ResilientReasoner(
             ClaudeReasoner(
                 api_key=anthropic_api_key or os.getenv("ANTHROPIC_API_KEY", ""),

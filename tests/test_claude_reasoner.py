@@ -7,13 +7,16 @@ from typing import Any
 
 from factorio_companion.claude_reasoner import (
     ASSISTANT_TURN,
-    ClaudeReasoner,
     ClaudeTransport,
     build_request,
     parse_response,
 )
 from factorio_companion.foreman_tools import ResponsesToolLoop
-from factorio_companion.reasoners import ResilientReasoner, create_reasoner
+from factorio_companion.reasoners import (
+    ClaudeReasoner,
+    ResilientReasoner,
+    create_reasoner,
+)
 
 TOOLS = [
     {

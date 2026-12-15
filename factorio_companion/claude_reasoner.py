@@ -1,4 +1,4 @@
-"""Claude reasoner: the same tools, prompt and tool loop as the OpenAI one.
+"""Claude transport: the same tools, prompt and tool loop as the OpenAI reasoner.
 
 The conversation loop (``ResponsesToolLoop``) and the decision parsing speak
 the OpenAI Responses shape. ``ClaudeTransport`` translates one request into
@@ -8,12 +8,7 @@ the Claude Messages API and its answer back, so nothing else has to change.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
 from typing import Any
-
-from .foreman_tools import ForemanToolRegistry
-from .persistence.store import CompanionStateStore
-from .reasoners import OpenAIReasoner
 
 DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -232,33 +227,3 @@ def _messages(items: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
             )
     flush()
     return "\n\n".join(system), messages
-
-
-class ClaudeReasoner(OpenAIReasoner):
-    """``OpenAIReasoner`` with the model call swapped for Claude."""
-
-    def __init__(
-        self,
-        api_key: str = "",
-        model: str = DEFAULT_CLAUDE_MODEL,
-        timeout: float = 120.0,
-        reasoning_effort: str = "medium",
-        tool_executor: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
-        tool_registry: ForemanToolRegistry | None = None,
-        state_store: CompanionStateStore | None = None,
-        max_tool_rounds: int = 6,
-        transport: ClaudeTransport | None = None,
-    ) -> None:
-        self.api_key = api_key
-        self.model = model or DEFAULT_CLAUDE_MODEL
-        self.timeout = timeout
-        self.reasoning_effort = reasoning_effort
-        self.store_responses = False
-        self.tool_executor = tool_executor
-        self.tool_registry = tool_registry
-        self.state_store = state_store
-        self.max_tool_rounds = max_tool_rounds
-        self.transport = transport or ClaudeTransport(api_key, timeout=timeout)
-
-    def _post_response(self, payload: dict) -> dict:
-        return self.transport.post(payload)
