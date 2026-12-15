@@ -1144,7 +1144,8 @@ class FactorioBridge:
         self._request_body_bytes += len(command.encode("utf-8"))
         try:
             raw = self.rcon.execute(command)
-        except RconError as exc:
+        except (RconError, OSError) as exc:
+            # A refused or dropped connection is an OSError, not an RconError.
             self._errors += 1
             raise BridgeError(str(exc)) from exc
         self._response_body_bytes += len(raw.encode("utf-8"))

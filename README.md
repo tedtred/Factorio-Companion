@@ -1,7 +1,8 @@
 # Factorio Companion 2.0
 
-Factorio Companion is an approval-gated AI foreman for Factorio 2.1 dedicated
-servers. Factorio 2.1.25 is the pinned acceptance runtime; Factorio 2.0 is no
+Factorio Companion is an approval-gated AI foreman for Factorio 2.1, for a save
+you host from your own computer or a dedicated
+server. Factorio 2.1.25 is the pinned acceptance runtime; Factorio 2.0 is no
 longer supported. Space Age is supported as an optional catalog. "Companion
 2.0" below is the mod's own version, not the game's.
 
@@ -40,51 +41,104 @@ The model can interpret goals and explain tradeoffs, but it cannot emit Lua or m
 - Use an event-driven model supervisor that may propose typed strategy sketches
   but cannot choose coordinates or mutate the game.
 - Raise throttled alerts for power, threats, idle research, and machine starvation.
-- Fall back to the original deterministic skills when the OpenAI API is unavailable.
+- Fall back to the original deterministic skills when no model key is set or the model API is unavailable.
 
-## Quick Start
+## Install
 
-Companion 2.0 requires a newly generated Factorio save and a new SQLite file.
-It deliberately leaves 1.x saves and databases untouched and becomes inert with
-a clear error if either legacy state format is detected.
+You need Factorio 2.1 and Python 3.11 or newer. Docker is not needed to play
+on your own computer.
 
-1. Copy `.env.example` to `.env`.
-2. Set `FACTORIO_RCON_PASSWORD` and use the same value in `server/config/rconpw`.
-3. For the smart copilot, set:
+1. **Run the installer.** Close Factorio, then double-click `install.bat`
+   (Windows) or run `./install.sh` (Linux, macOS). It builds a private Python
+   environment in `.venv`, copies the mod into Factorio's mods folder, turns
+   on Factorio's local RCON socket with a random password, and writes the
+   service's config file to match.
+2. **Start the service.** Double-click `start.bat` (or run `./start.sh`) and
+   leave the window open while you play. It waits until Factorio is ready, so
+   the order you start things in does not matter.
+3. **Host your save.** In Factorio choose Multiplayer, then Host saved game
+   (or Host new game). Hosting is what opens the connection the companion
+   uses; you can keep the game private and play alone. A save loaded through
+   Single player cannot be reached.
+4. **Set your model key in game.** Type `/fc setup`, pick Claude or OpenAI,
+   paste your API key, and press Save. The service checks the key, stores it
+   on your computer, and starts using it straight away. Without a key the
+   companion still works with its built-in rules.
+
+Then register a supply chest (`/fc supply add` with the chest selected), open
+the panel with `/fc`, and ask for something, such as
+`build 60 logistic science per minute`. Inspect the private preview and
+approve the exact revision from the Plans tab.
+
+If something does not connect, the Setup button in the panel says whether the
+service is reachable, and this prints the same from the service's side:
 
 ```text
-FC_REASONER=openai
-OPENAI_API_KEY=sk-...
+.venv\Scripts\python -m factorio_companion check
 ```
 
-   Or use Claude (needs `pip install 'factorio-companion[claude]'`):
+### What the installer changes
+
+- `mods/factorio-companion_2.0.0.zip` in Factorio's user folder. Older zips of
+  the mod are replaced; an unpacked folder is left alone and reported.
+- `local-rcon-socket` and `local-rcon-password` in Factorio's
+  `config/config.ini`. The socket is bound to `127.0.0.1`, because RCON gives
+  full console control. A port or password you already set is kept, and the
+  original file is copied to `config.ini.before-companion` first.
+- The service config, `%APPDATA%\FactorioCompanion\companion.env` on Windows
+  or `~/.config/factorio-companion/companion.env` elsewhere. Conversations
+  and plans are stored next to it. Set `FC_CONFIG_FILE` to use another file.
+
+Running the installer again is safe and is how you update the mod after
+pulling a new version. Pass `--factorio-dir <folder>` if Factorio keeps its
+user data somewhere unusual.
+
+### The API key
+
+The key typed into `/fc setup` is held by the mod only until the service
+collects it a moment later, and is then saved in the service config file,
+not in the save. Only administrators can set it, and the service must be
+connected. In multiplayer every connected player's game receives what is
+typed, so with players you do not trust, put the key in the config file
+yourself instead:
 
 ```text
 FC_REASONER=claude
 ANTHROPIC_API_KEY=sk-ant-...
 ```
 
-4. Start the pinned Factorio server and companion:
+or `FC_REASONER=openai` with `OPENAI_API_KEY=sk-...`. Values in the config
+file win over environment variables.
 
-```powershell
-docker compose up --build
-```
+### Dedicated server with Docker
 
-5. Join the server and register the construction depot. Then select each production
-   input chest and register its contract:
+The compose file runs a pinned headless Factorio 2.1.25 server with the
+companion beside it.
+
+1. Copy `.env.example` to `.env` and `server/config/rconpw.example` to
+   `server/config/rconpw`, and set the same password in both.
+2. Create a save and start the stack as described in
+   [docs/server-setup.md](docs/server-setup.md), then `docker compose up --build`.
+3. Join the server and use `/fc setup` as above, or put the key in `.env`. A
+   key set from the game is saved in `companion-state/companion.env`.
+
+Companion 2.0 does not read Companion 1.x saves or databases. It leaves them
+untouched and stays inert with a clear message if it finds either.
+
+### First steps in game
+
+Select each production input chest and register what it supplies:
 
 ```text
 /fc supply add
-/fc input add iron-plate 120
-/fc input add iron-plate 120
 /fc input add iron-plate 120
 /fc input add copper-plate 90
 /fc
 ```
 
-Select a different chest before each input command. `/fc` opens the in-game panel.
-Enter a goal such as `build 60 logistic science per minute`, inspect its private
-preview, then approve the exact revision from the Plans tab.
+Select a different chest before each command. Chests and tanks that already
+hold one material are also discovered on their own; see
+[Existing Factories](#existing-factories).
 
 ## Task Benchmark
 
@@ -109,6 +163,7 @@ deterministic code picks every tile. See [docs/toolbox.md](docs/toolbox.md).
 ```text
 /fc                              Open or close the companion panel
 /fc <message>                    Send a factory request
+/fc setup                        Connection status and model API key
 /fc status                       Show bridge, execution, and plan status
 /fc plans                        List your plans
 /fc preview <plan-id>            Render a private plan preview
