@@ -23,6 +23,7 @@ from factorio_companion.reasoners import Reasoner, ReasonerDecision
 from .catalog_index import CatalogIndex, Resolution, display_name
 from .lexicon import NUMBER_WORDS, QUALITY_WORDS
 from .operations import SELF_CONTAINED_TYPES
+from .stock_orders import production_obstacle, resolve_stock_order
 
 _RATE = re.compile(
     r"(?P<count>\d+(?:\.\d+)?)\s*(?:x\s+)?(?P<item>[a-z][a-z0-9 \-]*?)\s*"
@@ -62,6 +63,11 @@ _STOCK = re.compile(
     r"keep\s+(?:my\s+|the\s+)?(?:depot\s+)?(?:stocked\s+with\s+)?(?:at least\s+)?"
     r"(?P<count>\d+)\s+(?P<item>[a-z][a-z0-9 \-]*?)"
     r"(?:\s+(?:in|at)\s+(?:my\s+|the\s+)?depot|\s+in stock|\s+stocked)?\s*[.!]?$"
+)
+
+_MALL_ITEM = re.compile(
+    r"(?P<count>\d+)\s+(?P<item>[a-z][a-z0-9 \-]*?)"
+    r"(?=\s+and\b|,|\s+ready\b|\s+stocked\b|\s+in stock\b|\s+on hand\b|[.!]?$)"
 )
 
 _SIDE = re.compile(r"\b(north|south|east|west)(?:ern)?\b")
@@ -268,7 +274,28 @@ class CatalogReasoner:
                 )
         stock = _STOCK.search(text) if text.startswith("keep") else None
         if stock is not None:
-            return self._stock(stock, index, force)
+            return self._stock(
+                raw, [(stock.group("item"), int(stock.group("count")))], index, force
+            )
+        if re.search(r"\bmall\b", text):
+            wanted = [
+                (match.group("item"), int(match.group("count")))
+                for match in _MALL_ITEM.finditer(text)
+            ]
+            if not wanted:
+                return _ask(
+                    "Which items should the mall keep ready, and how many of "
+                    "each? For example 'a mall that keeps 50 yellow belts and 50 "
+                    "inserters ready'."
+                )
+            return self._stock(
+                raw,
+                wanted,
+                index,
+                force,
+                mall=True,
+                robots=bool(re.search(r"\b(?:ro)?bots?\b|\brobotic\b", text)),
+            )
         rate = _RATE.search(text)
         if rate is not None:
             return self._production(raw, rate, index)
@@ -454,27 +481,9 @@ class CatalogReasoner:
         if not resolution.found:
             return self._unknown(resolution)
         name = display_name(resolution.name)
-        recipes = index.recipes_making(resolution.name)
-        if not recipes:
-            return _refuse(
-                f"No recipe makes {name}, so I can't build a production line for "
-                "it. Mining and pumping raw resources is a different kind of job.",
-                f"no recipe for {resolution.name}",
-            )
-        recipe = recipes[0]
-        if not recipe.enabled:
-            technologies = index.unlocking_technologies(recipe.name)
-            needed = index.missing_research(technologies[0]) if technologies else ()
-            detail = (
-                f"it needs the research {_listing(needed or technologies, 4)}"
-                if technologies
-                else "its recipe is not unlocked"
-            )
-            return _refuse(
-                f"I can't build {name} yet because {detail}. Research that first "
-                "and ask again.",
-                f"locked recipe: {recipe.name}",
-            )
+        obstacle = production_obstacle(index, resolution.name)
+        if obstacle is not None:
+            return obstacle
         # A recipe that takes a fluid is planned like any other. The mission
         # is checked before it is staged, and that check names a missing
         # fluid supply or a machine no layout covers yet.
@@ -636,22 +645,29 @@ class CatalogReasoner:
         )
 
     def _stock(
-        self, match: re.Match[str], index: CatalogIndex, force: str
+        self,
+        raw: str,
+        wanted: list[tuple[str, int]],
+        index: CatalogIndex,
+        force: str,
+        *,
+        mall: bool = False,
+        robots: bool = False,
     ) -> ReasonerDecision:
-        resolution = index.resolve(match.group("item"))
-        if not resolution.found:
-            return self._unknown(resolution)
-        wanted = int(match.group("count"))
-        name = display_name(resolution.name)
-        have = self._source.supply(force).get(resolution.name, 0)
-        if have >= wanted:
-            return _reply(
-                f"The depot already holds {have} {name}, which is enough for the "
-                f"{wanted} you asked for. Nothing needs building."
-            )
-        return _refuse(
-            f"The depot holds {have} {name} and you want {wanted}. I can't keep a "
-            "stock level topped up on my own yet. I can build a line that makes "
-            f"{name} if you give me a rate.",
-            "standing stock orders",
+        return resolve_stock_order(
+            ReasonerDecision(
+                intent="keep_stocked",
+                reply="",
+                skill="",
+                title=raw[:64],
+                confidence=0.9,
+                stock_targets=tuple(
+                    {"item": item.strip(), "count": count} for item, count in wanted
+                ),
+                stock_mall=mall,
+                stock_robots=robots,
+            ),
+            index,
+            self._source.supply(force),
+            raw,
         )

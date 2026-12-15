@@ -118,6 +118,14 @@ class ReasonerSupervisorAdapter:
                 outcome="refusal",
                 missing_capability=decision.missing_capability or "unspecified",
             )
+        if decision.intent == "keep_stocked":
+            # Only the stock resolver may turn this into work or an answer.
+            return SupervisionResult(
+                "I can't keep a stock level topped up in this service: standing "
+                "stock orders are not enabled.",
+                outcome="refusal",
+                missing_capability="standing stock orders",
+            )
         if decision.intent == "ask_clarifying_question":
             return SupervisionResult(reply, outcome="question")
         if decision.intent not in {

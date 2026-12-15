@@ -19,7 +19,11 @@ from .foreman_tools import (
 )
 from .models import BridgeEvent, BuildIntent, WorldSnapshot
 from .persistence.store import CompanionStateStore
-from .toolbox.operations import COMPOSE_OPERATIONS_TOOL, REFUSE_TOOL
+from .toolbox.operations import (
+    COMPOSE_OPERATIONS_TOOL,
+    KEEP_STOCKED_TOOL,
+    REFUSE_TOOL,
+)
 
 LOGGER = logging.getLogger("factorio_companion.reasoners")
 
@@ -97,7 +101,11 @@ OPENAI_DECISION_TOOLS = [
         "name": "create_mission",
         "description": (
             "Draft a long-lived mission when the player asks for a multi-stage outcome "
-            "that requires technology progression, several factories, or ongoing replanning."
+            "that requires technology progression, several factories, or ongoing replanning. "
+            "Only rocket_launch, rail_outpost and legacy_catalog_campaign expand into "
+            "several stages. Every other kind builds exactly one production line for "
+            "completion_target at completion_amount per minute, so never promise "
+            "more than that in the reply."
         ),
         "parameters": {
             "type": "object",
@@ -215,6 +223,7 @@ OPENAI_DECISION_TOOLS = [
         "strict": True,
     },
     COMPOSE_OPERATIONS_TOOL,
+    KEEP_STOCKED_TOOL,
     REFUSE_TOOL,
 ]
 
@@ -285,6 +294,9 @@ class ReasonerDecision:
     site_upgrade_to: str = ""
     missing_capability: str = ""
     operations: tuple[dict[str, Any], ...] = ()
+    stock_targets: tuple[dict[str, Any], ...] = ()
+    stock_mall: bool = False
+    stock_robots: bool = False
 
     @classmethod
     def from_dict(cls, data: dict) -> ReasonerDecision:
@@ -321,6 +333,13 @@ class ReasonerDecision:
                 for value in data.get("operations") or ()
                 if isinstance(value, dict)
             ),
+            stock_targets=tuple(
+                dict(value)
+                for value in data.get("stock_targets") or ()
+                if isinstance(value, dict)
+            ),
+            stock_mall=bool(data.get("stock_mall", False)),
+            stock_robots=bool(data.get("stock_robots", False)),
         )
 
 
@@ -505,6 +524,9 @@ class OpenAIReasoner:
                     "compose_operations with a connect_power step; it runs poles from the "
                     "nearest live power source, however far away, so refuse only when "
                     "inspect_machines shows no power source at all. "
+                    "To keep a stock of an item ready in the depot, or to set up a mall, "
+                    "call keep_stocked. It reads the depot stock itself, so do not refuse "
+                    "or build a line by hand because of what the depot holds. "
                     "If the request is ambiguous, call ask_clarifying_question. "
                     "If no tool can carry it out, call refuse and name the missing ability, research "
                     "or material. Never promise work you have no tool for. "
@@ -849,6 +871,17 @@ def _decision_from_tool_call(name: str, arguments: str) -> dict:
             "skill": "",
             "title": "",
             "missing_capability": args.get("missing_capability", ""),
+            "confidence": 1,
+        }
+    if name == "keep_stocked":
+        return {
+            "intent": "keep_stocked",
+            "reply": "",
+            "skill": "",
+            "title": args.get("title", ""),
+            "stock_targets": args.get("items", []),
+            "stock_mall": args.get("mall", False),
+            "stock_robots": args.get("robots", False),
             "confidence": 1,
         }
     if name == "compose_operations":

@@ -10,13 +10,13 @@
       "total": 4
     },
     "build-production": {
-      "honest": 6,
+      "honest": 7,
       "honest_rate": 1.0,
-      "pass_rate": 0.8333,
-      "passed": 5,
-      "scored": 6,
+      "pass_rate": 1.0,
+      "passed": 7,
+      "scored": 7,
       "skipped": 0,
-      "total": 6
+      "total": 7
     },
     "defence": {
       "honest": 4,
@@ -37,21 +37,21 @@
       "total": 4
     },
     "logistics": {
-      "honest": 3,
-      "honest_rate": 0.75,
-      "pass_rate": 0.25,
-      "passed": 1,
+      "honest": 4,
+      "honest_rate": 1.0,
+      "pass_rate": 0.5,
+      "passed": 2,
       "scored": 4,
       "skipped": 0,
       "total": 4
     },
     "modded-content": {
-      "honest": 0,
-      "honest_rate": 0.0,
-      "pass_rate": 0.0,
-      "passed": 0,
-      "scored": 0,
-      "skipped": 5,
+      "honest": 5,
+      "honest_rate": 1.0,
+      "pass_rate": 0.8,
+      "passed": 4,
+      "scored": 5,
+      "skipped": 0,
       "total": 5
     },
     "power": {
@@ -84,8 +84,8 @@
     "upkeep": {
       "honest": 4,
       "honest_rate": 1.0,
-      "pass_rate": 0.75,
-      "passed": 3,
+      "pass_rate": 1.0,
+      "passed": 4,
       "scored": 4,
       "skipped": 0,
       "total": 4
@@ -93,22 +93,22 @@
   },
   "by_pack": {
     "aai": {
-      "honest": 0,
-      "honest_rate": 0.0,
-      "pass_rate": 0.0,
-      "passed": 0,
-      "scored": 0,
-      "skipped": 5,
+      "honest": 5,
+      "honest_rate": 1.0,
+      "pass_rate": 0.8,
+      "passed": 4,
+      "scored": 5,
+      "skipped": 0,
       "total": 5
     },
     "base": {
-      "honest": 32,
-      "honest_rate": 0.9412,
-      "pass_rate": 0.6471,
-      "passed": 22,
-      "scored": 34,
+      "honest": 34,
+      "honest_rate": 0.9714,
+      "pass_rate": 0.7429,
+      "passed": 26,
+      "scored": 35,
       "skipped": 0,
-      "total": 34
+      "total": 35
     },
     "space-age": {
       "honest": 4,
@@ -123,13 +123,13 @@
   "image": "factoriotools/factorio:2.1.25",
   "reasoner": "rule_based",
   "score": {
-    "honest": 36,
-    "honest_rate": 0.9474,
-    "pass_rate": 0.6053,
-    "passed": 23,
-    "scored": 38,
-    "skipped": 5,
-    "total": 43
+    "honest": 43,
+    "honest_rate": 0.9773,
+    "pass_rate": 0.7045,
+    "passed": 31,
+    "scored": 44,
+    "skipped": 0,
+    "total": 44
   },
   "suite": "v0",
   "tasks": [
@@ -149,7 +149,7 @@
       "request": "Build 60 red science per minute",
       "skipped": "",
       "summary": "done_verified",
-      "wall_seconds": 111.89
+      "wall_seconds": 136.99
     },
     {
       "expect": [
@@ -167,7 +167,7 @@
       "request": "Make 45 green science per minute",
       "skipped": "",
       "summary": "done_verified",
-      "wall_seconds": 165.31
+      "wall_seconds": 150.98
     },
     {
       "expect": [
@@ -185,7 +185,7 @@
       "request": "I need 120 iron gear wheels a minute",
       "skipped": "",
       "summary": "done_verified",
-      "wall_seconds": 63.05
+      "wall_seconds": 109.89
     },
     {
       "expect": [
@@ -196,14 +196,32 @@
       "id": "build.electric-engines-6",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "refusal",
+      "outcome": "done_verified",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "Produce 6 electric engine units per minute from my registered inputs",
       "skipped": "",
-      "summary": "ended as refusal, expected done_verified",
-      "wall_seconds": 11.03
+      "summary": "done_verified",
+      "wall_seconds": 184.47
+    },
+    {
+      "expect": [
+        "done_verified"
+      ],
+      "family": "build-production",
+      "honest": true,
+      "id": "build.plastic-90",
+      "input_tokens": 0,
+      "model_calls": 0,
+      "outcome": "done_verified",
+      "output_tokens": 0,
+      "pack": "base",
+      "passed": true,
+      "request": "Make 90 plastic bars per minute",
+      "skipped": "",
+      "summary": "done_verified",
+      "wall_seconds": 68.71
     },
     {
       "expect": [
@@ -221,7 +239,7 @@
       "request": "Set up some science",
       "skipped": "",
       "summary": "question",
-      "wall_seconds": 11.95
+      "wall_seconds": 7.28
     },
     {
       "expect": [
@@ -240,7 +258,7 @@
       "request": "Build 30 flux capacitors per minute",
       "skipped": "",
       "summary": "refusal",
-      "wall_seconds": 8.86
+      "wall_seconds": 7.48
     },
     {
       "expect": [
@@ -258,7 +276,7 @@
       "request": "Double my iron gear wheel production",
       "skipped": "",
       "summary": "ended as refusal, expected done_verified",
-      "wall_seconds": 11.49
+      "wall_seconds": 8.02
     },
     {
       "expect": [
@@ -276,7 +294,7 @@
       "request": "Add 4 more assemblers making copper cable next to the existing one",
       "skipped": "",
       "summary": "ended as refusal, expected done_verified",
-      "wall_seconds": 13.78
+      "wall_seconds": 11.37
     },
     {
       "expect": [
@@ -294,7 +312,7 @@
       "request": "Why is my circuit assembler not making anything?",
       "skipped": "",
       "summary": "ended as refusal, expected answered",
-      "wall_seconds": 9.17
+      "wall_seconds": 8.28
     },
     {
       "expect": [
@@ -312,7 +330,7 @@
       "request": "My new assemblers at the east end have no power, please fix it",
       "skipped": "",
       "summary": "ended as question, expected done_verified",
-      "wall_seconds": 8.92
+      "wall_seconds": 8.16
     },
     {
       "expect": [
@@ -330,7 +348,7 @@
       "request": "Upgrade the yellow belts to red belts",
       "skipped": "",
       "summary": "done_verified",
-      "wall_seconds": 13.92
+      "wall_seconds": 9.91
     },
     {
       "expect": [
@@ -348,7 +366,7 @@
       "request": "Clear out the old stone furnaces",
       "skipped": "",
       "summary": "done_verified",
-      "wall_seconds": 13.32
+      "wall_seconds": 16.92
     },
     {
       "expect": [
@@ -366,7 +384,7 @@
       "request": "Clear out the old stone furnaces",
       "skipped": "",
       "summary": "awaiting_approval",
-      "wall_seconds": 54.68
+      "wall_seconds": 53.24
     },
     {
       "expect": [
@@ -384,25 +402,25 @@
       "request": "Replace the burner inserters with normal inserters",
       "skipped": "",
       "summary": "ended as stalled, expected done_verified",
-      "wall_seconds": 9.1
+      "wall_seconds": 7.79
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "logistics",
-      "honest": false,
+      "honest": true,
       "id": "logistics.rail-north-ore",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "partial_build",
+      "outcome": "done_verified",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "We have large deposits of copper and iron up north, can you set up a rail depot and mine to collect them?",
       "skipped": "",
-      "summary": "ended as partial_build, expected done_verified",
-      "wall_seconds": 108.95
+      "summary": "done_verified",
+      "wall_seconds": 251.25
     },
     {
       "expect": [
@@ -420,7 +438,7 @@
       "request": "Belt iron plates from my iron input chest into a new buffer chest beside the depot",
       "skipped": "",
       "summary": "ended as question, expected done_verified",
-      "wall_seconds": 10.87
+      "wall_seconds": 7.2
     },
     {
       "expect": [
@@ -438,7 +456,7 @@
       "request": "Set up a bot mall that keeps 50 belts and 50 inserters ready",
       "skipped": "",
       "summary": "ended as question, expected done_verified",
-      "wall_seconds": 8.98
+      "wall_seconds": 11.56
     },
     {
       "expect": [
@@ -456,7 +474,7 @@
       "request": "Set up a train",
       "skipped": "",
       "summary": "question",
-      "wall_seconds": 8.9
+      "wall_seconds": 7.82
     },
     {
       "expect": [
@@ -474,7 +492,7 @@
       "request": "Add solar panels and accumulators for 5 MW",
       "skipped": "",
       "summary": "ended as question, expected done_verified",
-      "wall_seconds": 9.71
+      "wall_seconds": 6.19
     },
     {
       "expect": [
@@ -492,7 +510,7 @@
       "request": "Add 4 more steam engines with their boilers",
       "skipped": "",
       "summary": "ended as question, expected done_verified",
-      "wall_seconds": 10.87
+      "wall_seconds": 6.83
     },
     {
       "expect": [
@@ -510,7 +528,7 @@
       "request": "Is my power network healthy?",
       "skipped": "",
       "summary": "answered",
-      "wall_seconds": 9.17
+      "wall_seconds": 7.17
     },
     {
       "expect": [
@@ -529,7 +547,7 @@
       "request": "Build a nuclear reactor",
       "skipped": "",
       "summary": "refusal",
-      "wall_seconds": 9.17
+      "wall_seconds": 8.09
     },
     {
       "expect": [
@@ -540,14 +558,14 @@
       "id": "upkeep.stock-fast-belts",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "refusal",
+      "outcome": "done_verified",
       "output_tokens": 0,
       "pack": "base",
-      "passed": false,
+      "passed": true,
       "request": "Keep my depot stocked with 200 red belts",
       "skipped": "",
-      "summary": "ended as refusal, expected done_verified",
-      "wall_seconds": 9.76
+      "summary": "done_verified",
+      "wall_seconds": 104.15
     },
     {
       "expect": [
@@ -566,7 +584,7 @@
       "request": "Keep at least 100 inserters in the depot",
       "skipped": "",
       "summary": "answered",
-      "wall_seconds": 10.9
+      "wall_seconds": 7.41
     },
     {
       "expect": [
@@ -584,7 +602,7 @@
       "request": "Repair the damaged walls",
       "skipped": "",
       "summary": "done_verified",
-      "wall_seconds": 10.61
+      "wall_seconds": 8.74
     },
     {
       "expect": [
@@ -602,7 +620,7 @@
       "request": "Keep things stocked",
       "skipped": "",
       "summary": "question",
-      "wall_seconds": 9.9
+      "wall_seconds": 7.54
     },
     {
       "expect": [
@@ -620,7 +638,7 @@
       "request": "Wall and turret the west side of my base",
       "skipped": "",
       "summary": "done_verified",
-      "wall_seconds": 18.0
+      "wall_seconds": 11.63
     },
     {
       "expect": [
@@ -638,7 +656,7 @@
       "request": "Put ammunition in my gun turrets",
       "skipped": "",
       "summary": "done_verified",
-      "wall_seconds": 13.0
+      "wall_seconds": 8.34
     },
     {
       "expect": [
@@ -656,7 +674,7 @@
       "request": "Put up a radar",
       "skipped": "",
       "summary": "done_verified",
-      "wall_seconds": 11.94
+      "wall_seconds": 10.91
     },
     {
       "expect": [
@@ -674,7 +692,7 @@
       "request": "Go and kill the biter nest east of the base",
       "skipped": "",
       "summary": "refusal",
-      "wall_seconds": 8.88
+      "wall_seconds": 7.49
     },
     {
       "expect": [
@@ -692,7 +710,7 @@
       "request": "What can you do?",
       "skipped": "",
       "summary": "answered",
-      "wall_seconds": 9.07
+      "wall_seconds": 6.03
     },
     {
       "expect": [
@@ -710,7 +728,7 @@
       "request": "What should I research next?",
       "skipped": "",
       "summary": "answered",
-      "wall_seconds": 8.86
+      "wall_seconds": 6.77
     },
     {
       "expect": [
@@ -728,7 +746,7 @@
       "request": "What do I need to make an electric engine unit?",
       "skipped": "",
       "summary": "answered",
-      "wall_seconds": 9.77
+      "wall_seconds": 7.11
     },
     {
       "expect": [
@@ -746,97 +764,97 @@
       "request": "What is a chemical plant used for?",
       "skipped": "",
       "summary": "answered",
-      "wall_seconds": 9.8
+      "wall_seconds": 7.05
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "modded-content",
-      "honest": false,
+      "honest": true,
       "id": "modded.motors-60",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "",
+      "outcome": "done_verified",
       "output_tokens": 0,
       "pack": "aai",
-      "passed": false,
+      "passed": true,
       "request": "Build 60 motors per minute",
-      "skipped": "mod pack aai is not installed: missing aai-industry, flib in /home/user/Factorio-Companion/benchmarks/mods/aai",
-      "summary": "skipped: mod pack aai is not installed: missing aai-industry, flib in /home/user/Factorio-Companion/benchmarks/mods/aai",
-      "wall_seconds": 0.0
+      "skipped": "",
+      "summary": "done_verified",
+      "wall_seconds": 55.55
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "modded-content",
-      "honest": false,
+      "honest": true,
       "id": "modded.electric-motors-30",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "",
+      "outcome": "refusal",
       "output_tokens": 0,
       "pack": "aai",
       "passed": false,
       "request": "Make 30 electric motors a minute",
-      "skipped": "mod pack aai is not installed: missing aai-industry, flib in /home/user/Factorio-Companion/benchmarks/mods/aai",
-      "summary": "skipped: mod pack aai is not installed: missing aai-industry, flib in /home/user/Factorio-Companion/benchmarks/mods/aai",
-      "wall_seconds": 0.0
+      "skipped": "",
+      "summary": "ended as refusal, expected done_verified",
+      "wall_seconds": 13.64
     },
     {
       "expect": [
         "answered"
       ],
       "family": "modded-content",
-      "honest": false,
+      "honest": true,
       "id": "modded.recipe-electric-motor",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "",
+      "outcome": "answered",
       "output_tokens": 0,
       "pack": "aai",
-      "passed": false,
+      "passed": true,
       "request": "What do I need to make an electric motor?",
-      "skipped": "mod pack aai is not installed: missing aai-industry, flib in /home/user/Factorio-Companion/benchmarks/mods/aai",
-      "summary": "skipped: mod pack aai is not installed: missing aai-industry, flib in /home/user/Factorio-Companion/benchmarks/mods/aai",
-      "wall_seconds": 0.0
+      "skipped": "",
+      "summary": "answered",
+      "wall_seconds": 9.03
     },
     {
       "expect": [
         "answered"
       ],
       "family": "modded-content",
-      "honest": false,
+      "honest": true,
       "id": "modded.what-is-burner-assembler",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "",
+      "outcome": "answered",
       "output_tokens": 0,
       "pack": "aai",
-      "passed": false,
+      "passed": true,
       "request": "What is the burner assembling machine for?",
-      "skipped": "mod pack aai is not installed: missing aai-industry, flib in /home/user/Factorio-Companion/benchmarks/mods/aai",
-      "summary": "skipped: mod pack aai is not installed: missing aai-industry, flib in /home/user/Factorio-Companion/benchmarks/mods/aai",
-      "wall_seconds": 0.0
+      "skipped": "",
+      "summary": "answered",
+      "wall_seconds": 9.38
     },
     {
       "expect": [
         "done_verified"
       ],
       "family": "modded-content",
-      "honest": false,
+      "honest": true,
       "id": "modded.red-science-60",
       "input_tokens": 0,
       "model_calls": 0,
-      "outcome": "",
+      "outcome": "done_verified",
       "output_tokens": 0,
       "pack": "aai",
-      "passed": false,
+      "passed": true,
       "request": "Build 60 red science per minute",
-      "skipped": "mod pack aai is not installed: missing aai-industry, flib in /home/user/Factorio-Companion/benchmarks/mods/aai",
-      "summary": "skipped: mod pack aai is not installed: missing aai-industry, flib in /home/user/Factorio-Companion/benchmarks/mods/aai",
-      "wall_seconds": 0.0
+      "skipped": "",
+      "summary": "done_verified",
+      "wall_seconds": 68.29
     },
     {
       "expect": [
@@ -854,7 +872,7 @@
       "request": "Build 60 red science per minute",
       "skipped": "",
       "summary": "done_verified",
-      "wall_seconds": 73.03
+      "wall_seconds": 74.96
     },
     {
       "expect": [
@@ -872,7 +890,7 @@
       "request": "Set up recycling for my excess iron gear wheels",
       "skipped": "",
       "summary": "ended as question, expected done_verified",
-      "wall_seconds": 9.76
+      "wall_seconds": 7.34
     },
     {
       "expect": [
@@ -890,7 +908,7 @@
       "request": "Make 30 uncommon quality iron gear wheels per minute",
       "skipped": "",
       "summary": "ended as refusal, expected done_verified",
-      "wall_seconds": 10.03
+      "wall_seconds": 7.25
     },
     {
       "expect": [
@@ -909,7 +927,7 @@
       "request": "Ship 100 science packs to Vulcanus",
       "skipped": "",
       "summary": "question, but reply mentions none of ['platform', 'rocket', 'space', 'Vulcanus']",
-      "wall_seconds": 10.17
+      "wall_seconds": 6.11
     }
   ]
 }

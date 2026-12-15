@@ -1601,6 +1601,34 @@ mission_api.verify_observation_contract = function(state, task, spec, surface, f
   return "complete", "verified powered depot anchor and electrical producer"
 end
 
+function verification_buffers_filling(targets, measured_rates)
+  local final_ratio = nil
+  for _, target in ipairs(targets) do
+    local target_rate = tonumber(target.target_rate_per_minute) or 0
+    if tostring(target.role or "final") == "final" and target_rate > 0 then
+      local ratio = (tonumber(measured_rates[tostring(target.item)]) or 0) /
+        target_rate
+      if final_ratio == nil or ratio < final_ratio then
+        final_ratio = ratio
+      end
+    end
+  end
+  if final_ratio == nil then
+    return false
+  end
+  for _, target in ipairs(targets) do
+    local target_rate = tonumber(target.target_rate_per_minute) or 0
+    if tostring(target.role or "final") ~= "final" and target_rate > 0 then
+      local ratio = (tonumber(measured_rates[tostring(target.item)]) or 0) /
+        target_rate
+      if ratio > final_ratio * 1.1 + 0.05 then
+        return true
+      end
+    end
+  end
+  return false
+end
+
 function verify_task_plan(state, task, surface, force)
   local plan = state.plans[task.plan_id]
   if plan == nil then
@@ -1756,6 +1784,15 @@ function verify_task_plan(state, task, surface, force)
       supply_count < minimum_supply_count then
       return "blocked", "registered supply deadline: " .. supply_item .. "=" ..
         tostring(supply_count) .. "/" .. tostring(minimum_supply_count)
+    end
+    -- A new line is not at steady state while an intermediate is made faster
+    -- than the final product uses it: the surplus is filling belts and
+    -- machines, and until they back up it draws shared ingredients away from
+    -- the final product. Keep measuring through that, up to three deadlines.
+    if not all_satisfied and elapsed_total < deadline_ticks * 3 and
+      verification_buffers_filling(targets, verification.measured_rates) then
+      return "working", "intermediate buffers are still filling; measuring " ..
+        table.concat(rate_messages, ", ")
     end
     local diagnostics = verification_diagnostics(plan, surface, force)
     local deficient = first_deficient or {

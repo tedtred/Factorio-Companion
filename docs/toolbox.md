@@ -49,6 +49,7 @@ phrasings it can parse exactly:
 - Remove, upgrade, repair and turret ammunition orders are passed to the
   site-work planner.
 - Rocket, rail and campaign requests are passed to the mission reasoner.
+- "Keep 200 red belts stocked" and mall requests become stock orders.
 - Everything else gets one clarifying question or a named refusal.
 
 A recipe that takes a fluid is planned like any other. The mission is checked
@@ -96,6 +97,34 @@ Only prototype types that work once placed and powered are allowed on their
 own (radar, lamp, solar panel, accumulator, roboport, beacon, chest, wall,
 gate, turret, pole). A lone assembler or furnace is refused, because it needs
 belts or pipes that only a production planner lays.
+
+## Stock orders and malls
+
+"Keep 200 red belts in the depot" and "set up a mall" are standing stock
+orders. A reasoner only names the items and the level, with the `keep_stocked`
+decision tool or the interpreter's own parser. `toolbox/stock_orders.py`
+decides the rest from live data:
+
+- The depot is counted. An item already at its level ends the request with an
+  answer and nothing is built. A mall builds every line regardless.
+- Each item to build becomes one mission stage: a production line whose output
+  chest is registered as depot supply. The rate comes from the level (a tenth
+  of it per minute, between 10 and 30), and the stage is verified only once
+  the stock reaches the level.
+- A robot mall adds a stage that places a roboport from the depot, so the
+  mission cannot complete without one. Loading robots and logistic chests is
+  left to the player.
+
+`StockOrderReasoner` wraps whichever reasoner the service runs, so a model's
+stock order is resolved the same way as the interpreter's.
+
+## Steady-state verification
+
+A new line with a shared intermediate is not at steady state at first. While
+a surplus intermediate fills its belts it draws shared ingredients away from
+the final product. When the verification deadline arrives with the final
+product short and an intermediate still made faster than the final product
+uses it, the mod keeps measuring for up to three deadlines before it blocks.
 
 ## Runtime fixes found by the benchmark
 
