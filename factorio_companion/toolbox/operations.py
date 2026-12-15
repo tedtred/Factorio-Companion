@@ -279,8 +279,11 @@ COMPOSE_OPERATIONS_TOOL: dict[str, Any] = {
         "status is no_power; entity narrows it to one machine name, empty means "
         "all of them. fortify runs a defensive line of walls, ammunition turrets "
         "or both along one side of the base; deterministic code measures the "
-        "base, sizes the line to the depot's stock and loads the turrets. Fill "
-        "fields a kind does not use with an empty string or 0."
+        "base, sizes the line to the depot's stock and loads the turrets. Steam "
+        "power is one machine: place steps for steam engines and boilers are "
+        "built together on the nearest shore with one offshore pump and the "
+        "water pipe added for you, two engines per boiler unless you say "
+        "otherwise. Fill fields a kind does not use with an empty string or 0."
     ),
     "parameters": {
         "type": "object",

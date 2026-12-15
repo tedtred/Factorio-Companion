@@ -55,6 +55,7 @@ from factorio_companion.toolbox.operations import (
     parse_operations,
 )
 from factorio_companion.toolbox.placer import (
+    BlockLayout,
     Footprint,
     PlacementError,
     Tile,
@@ -63,6 +64,14 @@ from factorio_companion.toolbox.placer import (
     extend_site,
     find_site,
     tile_distance,
+)
+from factorio_companion.toolbox.steam import (
+    BOILER_TYPE,
+    ENGINE_TYPE,
+    PUMP_TYPE,
+    STEAM_TYPES,
+    plan_steam_block,
+    steam_counts,
 )
 
 DOMAIN = "composed-operations"
@@ -120,6 +129,9 @@ class _Draft:
     previews: list[dict[str, Any]] = field(default_factory=list)
     required: Counter[str] = field(default_factory=Counter)
     pole_spec: EntitySpec | None = None
+    # The build action of each new pole, by tile, so a wire's child can wait
+    # for the pole it really hangs from.
+    pole_actions: dict[Tile, str] = field(default_factory=dict)
 
 
 class ComposedOperationsCapabilityPlanner:
@@ -237,6 +249,14 @@ class ComposedOperationsCapabilityPlanner:
         surface = sketch.surfaces[0]
         draft = self._draft(surface, capabilities)
         notes: list[str] = []
+        steam_operations = [
+            operation
+            for operation in operations
+            if isinstance(operation, PlaceOperation)
+            and operation.entity in self.catalog.entities
+            and self.catalog.entities[operation.entity].type in STEAM_TYPES
+        ]
+        steam_centre: Tile | None = None
         for operation in operations:
             if isinstance(operation, FortifyOperation):
                 draft.anchors[operation.id] = self._fortify(
@@ -244,6 +264,14 @@ class ComposedOperationsCapabilityPlanner:
                 )
             elif isinstance(operation, ConnectPowerOperation):
                 self._connect_power(draft, operation)
+            elif operation in steam_operations:
+                # Boilers, engines and their pump are one connected machine,
+                # so every steam step is laid out together at the first one.
+                if steam_centre is None:
+                    steam_centre = self._steam(
+                        draft, steam_operations, draft.anchors[operation.near]
+                    )
+                draft.anchors[operation.id] = steam_centre
             else:
                 self._place_block(draft, operation)
 
@@ -642,6 +670,118 @@ class ComposedOperationsCapabilityPlanner:
             max(y for _, y in tiles),
         )
 
+    def _steam(
+        self,
+        draft: _Draft,
+        operations: list[PlaceOperation],
+        near: Tile,
+    ) -> Tile:
+        """Place a whole steam block on a shore and return its centre tile."""
+
+        context = self.snapshot.site_context or {}
+        capabilities = draft.capabilities
+        supply = draft.supply
+        network = draft.network
+        blocked = draft.blocked
+        bounds = draft.bounds
+        operation = operations[0]
+        requested: Counter[str] = Counter()
+        named: dict[str, EntitySpec] = {}
+        for value in operations:
+            spec = self.catalog.entities[value.entity]
+            named.setdefault(spec.type, spec)
+            if spec.name != named[spec.type].name:
+                raise PlacementError(
+                    f"one steam block cannot mix {named[spec.type].name} and "
+                    f"{spec.name}"
+                )
+            requested[spec.type] += value.count
+        engines, boilers = steam_counts(requested)
+        block = plan_steam_block(
+            boiler=named.get(BOILER_TYPE)
+            or self._of_type(BOILER_TYPE, capabilities, supply),
+            engine=named.get(ENGINE_TYPE)
+            or self._of_type(ENGINE_TYPE, capabilities, supply),
+            pump=named.get(PUMP_TYPE)
+            or self._of_type(PUMP_TYPE, capabilities, supply),
+            pipe=self._of_type("pipe", capabilities, supply),
+            engines=engines,
+            boilers=boilers,
+            pump_sites=context.get("offshore_pump_placements", []),
+            near=near,
+            blocked=blocked,
+            water=site_water_tiles(context),
+            bounds=bounds,
+        )
+        for placement in block.placements:
+            self._add(
+                draft,
+                placement.entity,
+                placement.position,
+                operation.id,
+                role=placement.role,
+                direction=placement.direction,
+                extra={
+                    "footprint": {
+                        "width": placement.width,
+                        "height": placement.height,
+                    }
+                },
+            )
+        blocked |= block.occupied
+        layout = BlockLayout(
+            tuple(Footprint(*footprint) for footprint in block.engine_footprints),
+            frozenset(block.pole_tiles - blocked),
+            block.bounds,
+        )
+        pole_spec = self._pole(draft)
+        if not network:
+            # No grid to join yet: the first pole beside the engines starts one.
+            seed = cover_with_poles(layout, pole_spec.supply_area_distance)[0]
+            draft.pole_actions[seed] = self._add(
+                draft,
+                pole_spec.name,
+                Position(seed[0] + 0.5, seed[1] + 0.5),
+                operation.id,
+                role="power",
+            )
+            network.append(seed)
+            blocked.add(seed)
+        self._wire(
+            draft,
+            cover_with_poles(layout, pole_spec.supply_area_distance),
+            operation.id,
+            operation.entity,
+        )
+        left, top, right, bottom = block.bounds
+        blocked |= {
+            (x, y) for x in range(left, right + 1) for y in range(top, bottom + 1)
+        }
+        blocked |= block.guard_tiles
+        return ((left + right) // 2, (top + bottom) // 2)
+
+    def _of_type(
+        self,
+        prototype_type: str,
+        capabilities: CapabilitySnapshot,
+        supply: dict[str, int],
+    ) -> EntitySpec:
+        """The placeable prototype of a type, preferring what the depot holds."""
+
+        options = [
+            spec
+            for spec in self.catalog.entities.values()
+            if spec.type == prototype_type and spec.name in capabilities.entities
+        ]
+        if not options:
+            raise PlacementError(
+                f"a steam block needs a {prototype_type}, and none is researched yet"
+            )
+        return min(
+            options,
+            key=lambda spec: (supply.get(spec.item or spec.name, 0) <= 0, spec.name),
+        )
+
     def _connect_power(self, draft: _Draft, operation: ConnectPowerOperation) -> None:
         targets = [
             value
@@ -755,15 +895,32 @@ class ComposedOperationsCapabilityPlanner:
                 operation.id,
                 entity,
             )
-        for footprint in layout.footprints:
+        # Build from the far side back toward the depot, one after the
+        # other, so the worker always has open ground behind it and never
+        # walls itself into the middle of a dense block.
+        depot = draft.anchors["depot"]
+        previous = tuple(pole_ids[-1:])
+        for footprint in sorted(
+            layout.footprints,
+            key=lambda value: (
+                -tile_distance(
+                    (math.floor(value.center[0]), math.floor(value.center[1])),
+                    depot,
+                ),
+                value.top,
+                value.left,
+            ),
+        ):
             center_x, center_y = footprint.center
-            self._add(
-                draft,
-                entity,
-                Position(center_x, center_y),
-                operation.id,
-                depends_on=tuple(pole_ids[-1:]),
-                extra=extra,
+            previous = (
+                self._add(
+                    draft,
+                    entity,
+                    Position(center_x, center_y),
+                    operation.id,
+                    depends_on=previous,
+                    extra=extra,
+                ),
             )
 
     def _machines_to_extend(
@@ -834,6 +991,8 @@ class ComposedOperationsCapabilityPlanner:
                 ),
             )
             pending.remove(target)
+            if target in network:
+                continue
             source = min(
                 network,
                 key=lambda tile: (tile_distance(tile, target), tile[1], tile[0]),
@@ -847,22 +1006,34 @@ class ComposedOperationsCapabilityPlanner:
                     f"no clear run for electric poles reaches the {label} "
                     "site from the existing power network"
                 )
+            previous = source
             for tile in path[1:]:
                 if tile in network:
+                    previous = tile
                     continue
-                pole_ids.append(
-                    self._add(
-                        draft,
-                        pole_spec.name,
-                        Position(tile[0] + 0.5, tile[1] + 0.5),
-                        block_id,
-                        role="power",
-                        depends_on=tuple(pole_ids[-1:]),
-                        extra=(extras or {}).get(tile),
-                    )
+                # Each pole depends on the pole its wire really comes from.
+                # Chaining poles in creation order instead can contradict the
+                # wiring and leave the work packages with a dependency cycle.
+                parent_id = draft.pole_actions.get(previous, "")
+                action_id = self._add(
+                    draft,
+                    pole_spec.name,
+                    Position(tile[0] + 0.5, tile[1] + 0.5),
+                    block_id,
+                    role="power",
+                    depends_on=(parent_id,) if parent_id else (),
+                    extra={
+                        "power_parent_position": Position(
+                            previous[0] + 0.5, previous[1] + 0.5
+                        ).to_dict(),
+                        **((extras or {}).get(tile) or {}),
+                    },
                 )
+                draft.pole_actions[tile] = action_id
+                pole_ids.append(action_id)
                 network.append(tile)
                 draft.blocked.add(tile)
+                previous = tile
         return pole_ids
 
     def _add(
@@ -875,13 +1046,14 @@ class ComposedOperationsCapabilityPlanner:
         role: str = "placement",
         depends_on: tuple[str, ...] = (),
         extra: dict[str, Any] | None = None,
+        direction: int = Direction.NORTH,
     ) -> str:
         action_id = f"build-{len(draft.actions):04d}-{entity}"
         spec = self.catalog.entities.get(entity)
         item = spec.item if spec is not None and spec.item else entity
         common = {
             "position": position.to_dict(),
-            "direction": Direction.NORTH,
+            "direction": int(direction),
             "role": role,
             "block_id": block_id,
         }

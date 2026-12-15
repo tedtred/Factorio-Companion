@@ -7,7 +7,7 @@ import json
 import math
 import zlib
 from collections import OrderedDict
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Generic, TypeVar
 
@@ -885,6 +885,13 @@ class PlanBlueprintCompiler:
             prototype = _catalog_entity(catalog, name)
             width = prototype.width if prototype is not None else 1
             height = prototype.height if prototype is not None else 1
+            footprint = payload.get("footprint")
+            if isinstance(footprint, Mapping):
+                # A planner that knows the facing states the tiles it really
+                # takes: a turned boiler is not as wide as it is tall, and an
+                # offshore pump reaches out over the water, not onto its pipe.
+                width = max(1, int(footprint.get("width", width)))
+                height = max(1, int(footprint.get("height", height)))
             entity_type = (
                 str(
                     getattr(

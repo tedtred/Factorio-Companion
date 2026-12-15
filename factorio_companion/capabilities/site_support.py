@@ -792,6 +792,10 @@ def bind_explicit_power_connections(
                     + 1e-6
                 ):
                     continue
+                if _depends_on(enriched_by_id, parent_id, child_id):
+                    # Wiring the child to a pole that already waits for it
+                    # would make the build order circular.
+                    continue
                 options.append(
                     (
                         distance,
@@ -835,6 +839,28 @@ def bind_explicit_power_connections(
             catalog,
         ),
     )
+
+
+def _depends_on(
+    actions: dict[str, PlanAction],
+    action_id: str,
+    target_id: str,
+) -> bool:
+    """Whether ``action_id`` waits, directly or not, for ``target_id``."""
+
+    pending = [action_id]
+    seen: set[str] = set()
+    while pending:
+        current = pending.pop()
+        if current == target_id:
+            return True
+        if current in seen:
+            continue
+        seen.add(current)
+        action = actions.get(current)
+        if action is not None:
+            pending.extend(action.depends_on)
+    return False
 
 
 def dependency_ordered_packages(
