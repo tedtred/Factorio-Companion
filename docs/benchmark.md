@@ -71,6 +71,18 @@ $env:OPENAI_API_KEY = "sk-..."
 python scripts/run_benchmark.py --reasoner openai --output artifacts/benchmark-openai
 ```
 
+Claude works the same way (`pip install anthropic` first). The model is
+`ANTHROPIC_MODEL`, `claude-opus-5-5` unless set:
+
+```powershell
+$env:ANTHROPIC_API_KEY = "sk-ant-..."
+python scripts/run_benchmark.py --reasoner claude --output artifacts/benchmark-claude
+```
+
+A model call that fails is answered by the rule-based fallback in the shipped
+service. The benchmark scores that task as `error`, so a model score never
+contains fallback answers.
+
 ## Writing a task
 
 Tasks live in `benchmarks/<suite>.json`. One task:
@@ -132,8 +144,7 @@ the server image. A pack with `"bundled": false` needs its mod archives in
 enabled. When the archives are missing, the pack's tasks are reported as
 skipped and are left out of the score.
 
-The `aai` pack is the AAI suite: AAI Industry plus the Factorio Library at the
-least, and any of AAI Containers, Loaders, Signals, Signal Transmission,
+The `aai` pack is the AAI suite: AAI Industry at the least, and any of AAI Containers, Loaders, Signals, Signal Transmission,
 Programmable Structures, Programmable Vehicles, the AAI Vehicles, Zones,
 Informatron, Merging Chests and Shield Projector that are in the folder. Its
 item names in `v0.json` were written without the mods at hand and must be
