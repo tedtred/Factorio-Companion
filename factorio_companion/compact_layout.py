@@ -10,7 +10,13 @@ from concurrent.futures import ProcessPoolExecutor, TimeoutError
 from dataclasses import dataclass
 
 MAX_LAYOUT_CANDIDATES = 256
-DEFAULT_LAYOUT_DEADLINE_SECONDS = 10.0
+# The layout search is bounded by counts, so the same request gives the same
+# plan on a fast and a slow machine: at most MAX_LAYOUT_CANDIDATES packings are
+# scored and at most MAX_COMPOSE_ATTEMPTS of them are routed. The wall-clock
+# deadline is only a backstop against a hung search and must stay far above
+# the time those counts need.
+MAX_COMPOSE_ATTEMPTS = 48
+DEFAULT_LAYOUT_DEADLINE_SECONDS = 120.0
 
 
 class CompactLayoutError(ValueError):

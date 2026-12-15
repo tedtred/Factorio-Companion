@@ -6,6 +6,8 @@ from collections import defaultdict
 from typing import Any
 
 from factorio_companion.compact_layout import (
+    DEFAULT_LAYOUT_DEADLINE_SECONDS,
+    MAX_COMPOSE_ATTEMPTS,
     CompactLayoutError,
     CompactLayoutSearch,
     PackedCandidate,
@@ -232,7 +234,10 @@ class CompactSolidProductionCompiler:
         )
         search = CompactLayoutSearch(
             maximum_candidates=256,
-            deadline_seconds=max(0.1, 10.0 - (time.monotonic() - started)),
+            deadline_seconds=max(
+                0.1,
+                DEFAULT_LAYOUT_DEADLINE_SECONDS - (time.monotonic() - started),
+            ),
         ).search(
             pack_blocks,
             pack_flows,
@@ -319,6 +324,15 @@ class CompactSolidProductionCompiler:
         prepared_by_id = {value.id: value for value in prepared}
         internally_invalid: set[str] = set()
         errors: list[str] = []
+        attempts = 0
+
+        def exhausted() -> bool:
+            # Counted, not timed, so a slow host tries the same candidates.
+            return (
+                attempts >= MAX_COMPOSE_ATTEMPTS
+                or time.monotonic() - started >= DEFAULT_LAYOUT_DEADLINE_SECONDS
+            )
+
         for offset_x, offset_y in site.anchor_offsets:
             for candidate, evaluation in search.ranked_candidates:
                 if candidate.id in internally_invalid:
@@ -333,6 +347,7 @@ class CompactSolidProductionCompiler:
                     goal.constraints.get("construction_bounds"),
                 ):
                     continue
+                attempts += 1
                 try:
                     return self._compose_candidate(
                         goal,
@@ -364,13 +379,14 @@ class CompactSolidProductionCompiler:
                     errors.append(f"[{scope}] {exc}")
                     if scope == "internal":
                         internally_invalid.add(candidate.id)
-                    if time.monotonic() - started >= 10:
+                    if exhausted():
                         break
-            if time.monotonic() - started >= 10:
+            if exhausted():
                 break
         detail = "; ".join(dict.fromkeys(errors[-8:]))
         raise CompactLayoutError(
-            "no compact BlueprintIR candidate routed and validated"
+            "no compact BlueprintIR candidate routed and validated "
+            f"in {attempts} attempts"
             + (f": {detail}" if detail else "")
         )
 

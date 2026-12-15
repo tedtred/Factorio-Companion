@@ -1963,6 +1963,21 @@ class ProceduralPlannerTests(unittest.TestCase):
         self.assertLess(first_elapsed, 20)
         self.assertLess(second_elapsed, 20)
         self.assertEqual(first.to_dict(), second.to_dict())
+        # A host where every clock reading is two seconds later than the last
+        # used to hit the ten second cutoff before a candidate routed. The
+        # search is counted now, so it must return the same plan.
+        slow_clock = iter(range(0, 10_000, 2))
+
+        class SlowTime:
+            @staticmethod
+            def monotonic() -> float:
+                return float(next(slow_clock))
+
+        with patch(
+            "factorio_companion.planning.compact.compiler.time", SlowTime
+        ):
+            slow = planner.plan(goal, snapshot)
+        self.assertEqual(first.to_dict(), slow.to_dict())
         self.assertEqual(first.planner_version, "blueprint-modular-v1")
         self.assertEqual(first.revision_schema, 6)
         core = first.layout_contract.production_core_bounds
