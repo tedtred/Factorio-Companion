@@ -311,7 +311,7 @@ class FreshBootstrapTests(unittest.TestCase):
         )
         self.assertEqual(
             mission.envelope.material_budget["transport-belt"],
-            520,
+            800,
         )
 
     def test_compact_power_layout_compiles_deterministically(self):
@@ -352,7 +352,7 @@ class FreshBootstrapTests(unittest.TestCase):
         self.assertEqual(plans[0].revision_hash, plans[1].revision_hash)
         self.assertEqual(
             plans[0].revision_hash,
-            "be40e91b567283643c9f209cc22cef8669593814c402ab80692b67b6fd436c39",
+            "95c58985099b2c826a8b03c8256c9895afc040d94ac233109a98908ba3699f29",
         )
         self.assertEqual(len(plans[0].actions), 106)
         self.assertEqual(
@@ -546,7 +546,7 @@ class FreshBootstrapTests(unittest.TestCase):
         self.assertEqual(len(plan.actions), 5)
         self.assertEqual(
             plan.revision_hash,
-            "e69ba6a4fb05c41586305230eac533d335addc9742f0c85e7de8670b79a0c571",
+            "a24784c05b402c34267398f47e76c310c63d5cb006f7189f4ca695ebc7775fa7",
         )
         clear_actions = [
             action
@@ -781,7 +781,7 @@ class FreshBootstrapTests(unittest.TestCase):
         self.assertEqual(len(plan.actions), 2)
         self.assertEqual(
             plan.revision_hash,
-            "30ecabcc194e72817c1589a06f74c98199806e7fbef205940aab65a7003d4a89",
+            "12e8705b43490772210a852d0e3685bceec5d6aea89dfc2cddbab806a6ba9490",
         )
         self.assertEqual(plan.revision_schema, 6)
         self.assertEqual(
@@ -1044,7 +1044,7 @@ class FreshBootstrapTests(unittest.TestCase):
         self.assertEqual(len(repair.actions), 3)
         self.assertEqual(
             repair.revision_hash,
-            "5f7434d5934afd443cd54c39eba4572b085a79ed7f04f102993543a0961bfc0f",
+            "ad324f41efb08dd0940890b37ea9c76d0b44d70b7df74841adae114d0f35342d",
         )
         by_id = {action.id: action for action in repair.actions}
         self.assertEqual(
@@ -1128,12 +1128,30 @@ class FreshBootstrapTests(unittest.TestCase):
         )
 
         self.assertEqual(plan.required_items, {})
-        self.assertEqual(len(plan.actions), 2)
+        # Six early 100-coal loads keep the boilers lit, then one top-up
+        # brings the buffer to the 700 operating target.
+        self.assertEqual(len(plan.actions), 14)
         self.assertEqual(
             plan.revision_hash,
-            "0e6c432dab63032c9a61b181428f7dc348e5e316e16f2af07d0ada8969f15857",
+            "8c96e3bacfed502bee2e5b89dfc80e4520bc37762cc2be9fc471aeaa4d44be62",
         )
-        withdraw, deliver = plan.actions
+        early = plan.actions[:12]
+        self.assertTrue(
+            all(value.payload["items"] == {"coal": 100} for value in early)
+        )
+        self.assertTrue(
+            all(
+                "destination_target_counts" not in value.payload
+                for value in early
+            )
+        )
+        self.assertTrue(
+            all(value.payload["wait_for_items"] for value in early[0::2])
+        )
+        for previous, current in zip(plan.actions, plan.actions[1:]):
+            self.assertEqual(current.depends_on, (previous.id,))
+        withdraw, deliver = plan.actions[12:]
+        self.assertEqual(withdraw.payload["items"], {"coal": 700})
         self.assertEqual(withdraw.payload["source_unit_number"], 123)
         self.assertEqual(
             withdraw.payload["source_endpoint_id"],
@@ -1192,7 +1210,7 @@ class FreshBootstrapTests(unittest.TestCase):
         self.assertEqual(len(plan.actions), 19)
         self.assertEqual(
             plan.revision_hash,
-            "848ecd5d4c46071b27834f50d9a3f0f8826c7f56bd45504385d944c7e4001dc1",
+            "67c3d5cb43e88024e01c49434662e0ff3b1c314f73daf91cb5d729d775fe0a08",
         )
         action_ids = [action.id for action in plan.actions]
         load_second = (
@@ -1264,7 +1282,7 @@ class FreshBootstrapTests(unittest.TestCase):
         self.assertEqual(len(plan.actions), 10)
         self.assertEqual(
             plan.revision_hash,
-            "4f7bc82708542d7353b7d9e8d1a08d6ee0dc74ae5bf9ac12d73787ec2ff6942b",
+            "87708b3591dc4e4a5a81f1443a18ab54465a3eae75a923c9c733afc4b8d7d280",
         )
         iron_actions = [
             action

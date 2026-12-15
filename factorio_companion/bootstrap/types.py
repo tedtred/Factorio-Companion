@@ -12,6 +12,7 @@ TEMPORARY_FURNACE_COUNT = 8
 STEAM_FUEL_RESERVE = 200
 STEAM_FUEL_PRIME = 5
 STEAM_FUEL_OPERATING_TARGET = 700
+STEAM_FUEL_DELIVERY_STEP = 100
 REQUIRED_STARTING_RESOURCES = frozenset({"coal", "copper-ore", "iron-ore", "stone"})
 DEFAULT_DEPOT_STOCK = {
     "electric-mining-drill": 6,
@@ -35,7 +36,7 @@ BOOTSTRAP_MATERIAL_BUDGET = {
     "small-electric-pole": 80,
     "steam-engine": 2,
     "stone-furnace": 24,
-    "transport-belt": 320,
+    "transport-belt": 600,
     "wooden-chest": 32,
 }
 
