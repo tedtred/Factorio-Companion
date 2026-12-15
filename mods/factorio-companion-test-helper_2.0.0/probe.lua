@@ -44,6 +44,7 @@ function probe.run(spec)
   local marked = 0
   local capacity_watts = 0
   local turrets_without_ammo = 0
+  local vehicles_without_fuel = 0
   local stock = {}
   local stock_names = {}
   for _, name in ipairs(names(spec.stock)) do
@@ -72,6 +73,12 @@ function probe.run(spec)
           local ammo = entity.get_inventory(defines.inventory.turret_ammo)
           if ammo == nil or ammo.is_empty() then
             turrets_without_ammo = turrets_without_ammo + 1
+          end
+        end
+        if entity.type == "car" then
+          local fuel = entity.get_fuel_inventory()
+          if fuel ~= nil and fuel.is_empty() then
+            vehicles_without_fuel = vehicles_without_fuel + 1
           end
         end
         local power_ok, watts = pcall(function()
@@ -129,6 +136,7 @@ function probe.run(spec)
     damaged = damaged,
     marked_for_deconstruction = marked,
     turrets_without_ammo = turrets_without_ammo,
+    vehicles_without_fuel = vehicles_without_fuel,
     power_capacity_kw = capacity_watts / 1000,
     stock = stock,
     produced = produced,
