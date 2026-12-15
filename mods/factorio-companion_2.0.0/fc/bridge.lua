@@ -479,6 +479,12 @@ end
 register_bridge_operation("ping", "query", "read", bridge_ping)
 register_bridge_operation("poll", "query", "read", bridge_poll, true)
 register_bridge_operation("ack", "mutation", "read", bridge_ack)
+register_bridge_operation(
+  "service_setup", "mutation", "conversation",
+  function(payload)
+    return bridge_service_setup(payload)
+  end
+)
 register_bridge_operation("snapshot", "query", "read", function(payload)
   return {ok = true, snapshot = build_snapshot(payload)}
 end)

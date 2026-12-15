@@ -439,7 +439,13 @@ refresh_companion_gui = function(player)
   local titlebar = frame.add({type = "flow", direction = "horizontal"})
   titlebar.drag_target = frame
   local title = titlebar.add({type = "label", caption = "Factorio Companion"})
-  title.style.minimal_width = 430
+  title.style.minimal_width = 360
+  titlebar.add({
+    type = "button",
+    name = GUI_SETUP_OPEN,
+    caption = "Setup",
+    tooltip = "Connection status and model API key"
+  })
   titlebar.add({
     type = "sprite-button",
     name = GUI_REFRESH,
@@ -453,6 +459,12 @@ refresh_companion_gui = function(player)
     tooltip = "Close"
   })
   frame.add({type = "label", caption = status_text()})
+  if not service_recently_seen() then
+    frame.add({
+      type = "label",
+      caption = "The companion service is not connected. Press Setup for help."
+    })
+  end
   local pane = frame.add({type = "tabbed-pane"})
   add_conversation_tab(pane, player)
   add_plans_tab(pane, player)
@@ -526,6 +538,9 @@ function handle_gui_click(event)
   end
   local player = find_player(event.player_index)
   if player == nil then
+    return
+  end
+  if handle_setup_click(player, element) then
     return
   end
   if element.name == GUI_TOGGLE then
@@ -640,11 +655,18 @@ function handle_gui_click(event)
 end
 
 function handle_gui_confirmed(event)
-  if event.element ~= nil and event.element.valid and event.element.name == GUI_INPUT then
-    local player = find_player(event.player_index)
-    if player ~= nil then
-      send_gui_order(player)
-    end
+  if event.element == nil or not event.element.valid then
+    return
+  end
+  local player = find_player(event.player_index)
+  if player == nil then
+    return
+  end
+  if handle_setup_confirmed(player, event.element) then
+    return
+  end
+  if event.element.name == GUI_INPUT then
+    send_gui_order(player)
   end
 end
 
@@ -654,7 +676,7 @@ function register_command(name, help, handler)
 end
 
 function register_commands()
-  register_command(COMMAND_NAME, "Factorio Companion. Usage: /fc, /fc <message>, /fc status, /fc diagnostics, /fc missions, /fc mission approve|cancel|status <id>, /fc mission architecture <auto|hybrid-rail|rail-city-block|main-bus> [id], /fc mission catalog [id], /fc bootstrap start [--clear-wrecks] [mission-id]|status|cancel, /fc plans, /fc tasks, /fc approve <id>, /fc preview <plan-id>, /fc cancel <execution-id>, /fc persona <style>, /fc input add|remove|list, /fc fluid add|remove|list, /fc supply add|remove|list, /fc worker status", handle_fc)
+  register_command(COMMAND_NAME, "Factorio Companion. Usage: /fc, /fc <message>, /fc setup, /fc status, /fc diagnostics, /fc missions, /fc mission approve|cancel|status <id>, /fc mission architecture <auto|hybrid-rail|rail-city-block|main-bus> [id], /fc mission catalog [id], /fc bootstrap start [--clear-wrecks] [mission-id]|status|cancel, /fc plans, /fc tasks, /fc approve <id>, /fc preview <plan-id>, /fc cancel <execution-id>, /fc persona <style>, /fc input add|remove|list, /fc fluid add|remove|list, /fc supply add|remove|list, /fc worker status", handle_fc)
   register_command(BRIDGE_COMMAND_NAME, "Private Factorio Companion RCON bridge.", handle_bridge)
 end
 

@@ -18,6 +18,9 @@ services:
     container_name: factorio-companion-service
     env_file:
       - .env
+    environment:
+      # Where a model key set from the in-game setup window is saved.
+      FC_CONFIG_FILE: /state/companion.env
     depends_on:
       - factorio
     volumes:

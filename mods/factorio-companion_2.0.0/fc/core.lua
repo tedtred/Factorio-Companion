@@ -1651,6 +1651,11 @@ function handle_fc(command)
     return
   end
 
+  if action == "setup" and rest == "" then
+    open_setup_gui(player)
+    return
+  end
+
   if action == "persona" then
     if rest == "" then
       print_to_player(player, "Current companion persona: " ..

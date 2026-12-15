@@ -40,6 +40,7 @@
     "resource_patches": {"kind": "query", "permission": "read", "idempotent": true, "paginated": true},
     "say": {"kind": "mutation", "permission": "conversation", "idempotent": true, "paginated": false},
     "select_architecture": {"kind": "mutation", "permission": "mission", "idempotent": true, "paginated": false},
+    "service_setup": {"kind": "mutation", "permission": "conversation", "idempotent": true, "paginated": false},
     "site_context": {"kind": "query", "permission": "read", "idempotent": true, "paginated": true},
     "snapshot": {"kind": "query", "permission": "read", "idempotent": true, "paginated": false},
     "stage_mission": {"kind": "mutation", "permission": "mission", "idempotent": true, "paginated": false},

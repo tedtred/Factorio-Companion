@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 readme = "README.md"
 
 [project.scripts]
-factorio-companion = "factorio_companion.service:main"
+factorio-companion = "factorio_companion.cli:main"
 
 [project.optional-dependencies]
 blueprint = ["factorio-draftsman==4.0.1"]
