@@ -37,6 +37,14 @@ and then three harder groups:
   Shield Projector are in the `aai-full` pack, which is skipped until their
   Factorio 2.1 archives are in `benchmarks/mods/aai/`.
 
+`fresh` is a suite of its own (`--suite fresh`). Every task in it sets
+`"world": "fresh"`: an ordinary generated map with nothing built, nothing
+researched, no depot and no registered chest, which is what a player has in the
+first minute of a new game. The requests walk from hand mining to the rocket,
+in the base game and in the AAI pack. A fresh world takes no `setup`, because
+the test helper refuses every fixture mutation there. The suite has no
+baseline yet; see [fresh start](fresh-start.md) for what it found.
+
 A model score on v0 is on tasks the fixes were written against. Quote the v1
 score when the question is how the companion does on requests it has not seen.
 

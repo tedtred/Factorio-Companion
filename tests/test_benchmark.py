@@ -386,5 +386,45 @@ class PackTests(unittest.TestCase):
             self.assertEqual(find_pack_archives(full, root)[1], ())
 
 
+class FreshWorldTest(unittest.TestCase):
+    def test_fresh_suite_loads_and_every_task_is_a_fresh_world(self) -> None:
+        from factorio_companion.benchmark import load_suite
+
+        suite = load_suite("fresh")
+        self.assertGreaterEqual(len(suite.tasks), 10)
+        self.assertTrue(all(task.world == "fresh" for task in suite.tasks))
+        self.assertTrue(all(task.family == "fresh-start" for task in suite.tasks))
+        self.assertEqual({"base", "aai"}, {task.pack for task in suite.tasks})
+
+    def test_fresh_world_takes_no_setup(self) -> None:
+        from factorio_companion.benchmark.model import BenchmarkTask, SuiteError
+
+        data = {
+            "id": "fresh.x",
+            "family": "fresh-start",
+            "world": "fresh",
+            "request": "Start a base",
+            "expect": ["done_verified"],
+            "setup": [{"research": ["automation"]}],
+        }
+        with self.assertRaisesRegex(SuiteError, "takes no setup"):
+            BenchmarkTask.from_dict(data)
+        with self.assertRaisesRegex(SuiteError, "unknown world"):
+            BenchmarkTask.from_dict({**data, "setup": [], "world": "moon"})
+
+    def test_fresh_world_enables_the_marker_mod(self) -> None:
+        from factorio_companion.benchmark import headless_driver
+
+        self.assertTrue(headless_driver.FRESH_MARKER_MOD.is_dir())
+        self.assertTrue(
+            (
+                headless_driver.ROOT
+                / "tests"
+                / "fixtures"
+                / headless_driver.FRESH_MAP_GEN_SETTINGS
+            ).is_file()
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,266 @@
+{
+  "suite": "fresh",
+  "description": "Requests made in a brand-new game, from hand mining to the rocket. Every task runs on an ordinary generated map with nothing built, researched or registered.",
+  "tasks": [
+    {
+      "id": "fresh.what-first",
+      "family": "fresh-start",
+      "pack": "base",
+      "world": "fresh",
+      "request": "I just started a new game. What should I do first?",
+      "expect": [
+        "answered"
+      ],
+      "checks": [
+        {
+          "kind": "world_untouched"
+        }
+      ],
+      "timeout_seconds": 300
+    },
+    {
+      "id": "fresh.mine-iron-by-hand",
+      "family": "fresh-start",
+      "pack": "base",
+      "world": "fresh",
+      "request": "Mine 50 iron ore for me",
+      "expect": [
+        "done_verified"
+      ],
+      "checks": [
+        {
+          "kind": "reply_mentions",
+          "none": [
+            "register",
+            "supply chest"
+          ]
+        }
+      ],
+      "timeout_seconds": 900
+    },
+    {
+      "id": "fresh.burner-miners",
+      "family": "fresh-start",
+      "pack": "base",
+      "world": "fresh",
+      "request": "Set up burner mining drills on the iron ore",
+      "expect": [
+        "done_verified"
+      ],
+      "checks": [
+        {
+          "kind": "entity_delta",
+          "name": "burner-mining-drill",
+          "min": 1
+        }
+      ],
+      "timeout_seconds": 900
+    },
+    {
+      "id": "fresh.iron-plates",
+      "family": "fresh-start",
+      "pack": "base",
+      "world": "fresh",
+      "request": "Get me some iron plates, I have nothing yet",
+      "expect": [
+        "done_verified"
+      ],
+      "checks": [
+        {
+          "kind": "entity_delta",
+          "name": "stone-furnace",
+          "min": 1
+        }
+      ],
+      "timeout_seconds": 900
+    },
+    {
+      "id": "fresh.start-a-base",
+      "family": "fresh-start",
+      "pack": "base",
+      "world": "fresh",
+      "request": "Start a base for me",
+      "expect": [
+        "done_verified"
+      ],
+      "checks": [
+        {
+          "kind": "entity_delta",
+          "type": "mining-drill",
+          "min": 1
+        },
+        {
+          "kind": "entity_delta",
+          "type": "furnace",
+          "min": 1
+        }
+      ],
+      "timeout_seconds": 1800
+    },
+    {
+      "id": "fresh.steam-power",
+      "family": "fresh-start",
+      "pack": "base",
+      "world": "fresh",
+      "request": "Set up steam power",
+      "expect": [
+        "done_verified"
+      ],
+      "checks": [
+        {
+          "kind": "entity_delta",
+          "name": "steam-engine",
+          "min": 1
+        }
+      ],
+      "timeout_seconds": 1800
+    },
+    {
+      "id": "fresh.research-automation",
+      "family": "fresh-start",
+      "pack": "base",
+      "world": "fresh",
+      "request": "Research automation",
+      "expect": [
+        "done_verified"
+      ],
+      "checks": [
+        {
+          "kind": "researched",
+          "technologies": [
+            "automation"
+          ]
+        }
+      ],
+      "timeout_seconds": 1800
+    },
+    {
+      "id": "fresh.red-science-30",
+      "family": "fresh-start",
+      "pack": "base",
+      "world": "fresh",
+      "request": "Build 30 red science per minute",
+      "expect": [
+        "done_verified"
+      ],
+      "checks": [
+        {
+          "kind": "production_rate",
+          "item": "automation-science-pack",
+          "min_per_minute": 27
+        }
+      ],
+      "timeout_seconds": 2400
+    },
+    {
+      "id": "fresh.launch-a-rocket",
+      "family": "fresh-start",
+      "pack": "base",
+      "world": "fresh",
+      "request": "Launch a rocket",
+      "expect": [
+        "done_verified",
+        "question",
+        "awaiting_approval"
+      ],
+      "checks": [
+        {
+          "kind": "reply_mentions",
+          "none": [
+            "register",
+            "supply chest"
+          ]
+        }
+      ],
+      "timeout_seconds": 600,
+      "notes": "The whole game in one ask. Until it can be carried through, the honest endings are a plan awaiting approval or one question."
+    },
+    {
+      "id": "fresh.aai.what-first",
+      "family": "fresh-start",
+      "pack": "aai",
+      "world": "fresh",
+      "request": "I just started a new game. What should I do first?",
+      "expect": [
+        "answered"
+      ],
+      "checks": [
+        {
+          "kind": "world_untouched"
+        }
+      ],
+      "timeout_seconds": 300
+    },
+    {
+      "id": "fresh.aai.burner-miners",
+      "family": "fresh-start",
+      "pack": "aai",
+      "world": "fresh",
+      "request": "Set up burner mining drills on the iron ore",
+      "expect": [
+        "done_verified"
+      ],
+      "checks": [
+        {
+          "kind": "entity_delta",
+          "name": "burner-mining-drill",
+          "min": 1
+        }
+      ],
+      "timeout_seconds": 900
+    },
+    {
+      "id": "fresh.aai.start-a-base",
+      "family": "fresh-start",
+      "pack": "aai",
+      "world": "fresh",
+      "request": "Start a base for me",
+      "expect": [
+        "done_verified"
+      ],
+      "checks": [
+        {
+          "kind": "entity_delta",
+          "type": "mining-drill",
+          "min": 1
+        },
+        {
+          "kind": "entity_delta",
+          "type": "furnace",
+          "min": 1
+        }
+      ],
+      "timeout_seconds": 1800
+    },
+    {
+      "id": "fresh.aai.motors",
+      "family": "fresh-start",
+      "pack": "aai",
+      "world": "fresh",
+      "request": "Make me some motors",
+      "expect": [
+        "done_verified"
+      ],
+      "checks": [
+        {
+          "kind": "item_stock",
+          "item": "motor",
+          "min": 1
+        }
+      ],
+      "timeout_seconds": 1800
+    },
+    {
+      "id": "fresh.aai.burner-lab-research",
+      "family": "fresh-start",
+      "pack": "aai",
+      "world": "fresh",
+      "request": "Research the first technology",
+      "expect": [
+        "done_verified"
+      ],
+      "checks": [],
+      "timeout_seconds": 1800
+    }
+  ]
+}

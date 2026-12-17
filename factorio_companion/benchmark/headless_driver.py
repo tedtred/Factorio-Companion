@@ -31,6 +31,11 @@ from .worlds import expand_setup
 
 HELPER = "factorio_companion_test_helper"
 COMPANION_MODS = ("factorio-companion", "factorio-companion-test-helper")
+# A fresh world is an ordinary generated map: the marker mod stops the test
+# helper from laying its concrete site, depot and input chests.
+FRESH_MARKER_MOD = ROOT / "mods" / "factorio-companion-fresh-test-marker_2.0.0"
+FRESH_MARKER = "factorio-companion-fresh-test-marker"
+FRESH_MAP_GEN_SETTINGS = "map-gen-settings-fresh.json"
 ORDER_ID = 900_001
 PENDING_MISSION = frozenset({"drafted", "awaiting_approval"})
 TERMINAL_MISSION = frozenset({"complete", "blocked", "cancelled"})
@@ -180,9 +185,17 @@ class HeadlessDriver:
             self.keep_containers,
             container_label=f"bench-{slug(task.id)}"[:48],
             **({"map_gen_seed": task.map_seed} if task.map_seed else {}),
+            **(
+                {
+                    "extra_mods": (FRESH_MARKER_MOD,),
+                    "map_gen_settings_name": FRESH_MAP_GEN_SETTINGS,
+                }
+                if task.world == "fresh"
+                else {}
+            ),
         )
         try:
-            self._prepare(scenario, pack, archives)
+            self._prepare(scenario, pack, archives, fresh=task.world == "fresh")
             scenario.start(scenario.create_save())
             self._run_task(scenario, task, transcript)
         except Exception as exc:  # the benchmark records every failure
@@ -201,6 +214,8 @@ class HeadlessDriver:
         scenario: HeadlessScenario,
         pack: ModPack,
         archives: tuple[Path, ...],
+        *,
+        fresh: bool = False,
     ) -> None:
         scenario.prepare()
         enabled = list(pack.mods)
@@ -209,6 +224,8 @@ class HeadlessDriver:
             if mod_name(archive) not in enabled:
                 enabled.append(mod_name(archive))
         names = ["base", *enabled, *COMPANION_MODS]
+        if fresh:
+            names.append(FRESH_MARKER)
         mod_list = {
             "mods": [
                 {"name": name, "enabled": True} for name in dict.fromkeys(names)
