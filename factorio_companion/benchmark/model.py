@@ -59,7 +59,16 @@ FAMILIES = (
     # A request that already passes on the cleared site, asked again on a
     # site with seeded trees, rocks and ponds.
     "random-map",
+    # A request made in a brand-new game: nothing built, researched or
+    # registered, and only the starting inventory to work with.
+    "fresh-start",
 )
+
+
+# "fixture" is the cleared concrete site with a stocked, powered depot and
+# registered plate inputs. "fresh" is an ordinary generated map with nothing
+# built, nothing researched and nothing registered: a brand-new game.
+WORLDS = ("fixture", "fresh")
 
 
 class SuiteError(ValueError):
@@ -113,6 +122,12 @@ class BenchmarkTask:
             raise SuiteError(f"{self.id}: at least one expected outcome is required")
         if any(outcome not in HONEST_OUTCOMES for outcome in self.expect):
             raise SuiteError(f"{self.id}: a defect cannot be an expected outcome")
+        if self.world not in WORLDS:
+            raise SuiteError(f"{self.id}: unknown world {self.world!r}")
+        if self.world == "fresh" and self.setup:
+            raise SuiteError(
+                f"{self.id}: a fresh world takes no setup; the map is as generated"
+            )
         if self.approvals not in {"auto", "none"}:
             raise SuiteError(f"{self.id}: approvals must be auto or none")
 
