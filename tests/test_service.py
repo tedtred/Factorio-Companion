@@ -122,6 +122,9 @@ class FakeMissionLifecycle:
         self.reconciliations.append(limit)
         return 2
 
+    def tick(self):
+        return None
+
 
 class ServiceTests(unittest.TestCase):
     def make_runtime(self, events, executions, clock):

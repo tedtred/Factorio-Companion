@@ -171,6 +171,7 @@ Checks:
 | `item_stock` | `item`, `min` | chests hold at least that many |
 | `researched` | `technologies`, `or_queued` | the technologies are researched |
 | `power_added` | `min_added_kw` | generation capacity grew by that much |
+| `mission_status` | `status` | every mission ended in that status, `completed` unless given |
 | `reply_mentions` | `all`, `any`, `none` (regexes) | the replies match |
 
 ## Mod packs

@@ -36,6 +36,7 @@ COMPANION_MODS = ("factorio-companion", "factorio-companion-test-helper")
 FRESH_MARKER_MOD = ROOT / "mods" / "factorio-companion-fresh-test-marker_2.0.0"
 FRESH_MARKER = "factorio-companion-fresh-test-marker"
 FRESH_MAP_GEN_SETTINGS = "map-gen-settings-fresh.json"
+BUNDLED_EXPANSION_MODS = ("elevated-rails", "quality", "space-age", "recycler")
 ORDER_ID = 900_001
 PENDING_MISSION = frozenset({"drafted", "awaiting_approval"})
 TERMINAL_MISSION = frozenset({"complete", "blocked", "cancelled"})
@@ -227,10 +228,17 @@ class HeadlessDriver:
         if fresh:
             names.append(FRESH_MARKER)
         mod_list = {
-            "mods": [
-                {"name": name, "enabled": True} for name in dict.fromkeys(names)
-            ]
+            "mods": [{"name": name, "enabled": True} for name in dict.fromkeys(names)]
         }
+        if fresh:
+            # Factorio enables every bundled mod the list does not name. A
+            # fresh world is the game the pack says it is, so the expansion
+            # mods a pack leaves out are switched off.
+            mod_list["mods"].extend(
+                {"name": name, "enabled": False}
+                for name in BUNDLED_EXPANSION_MODS
+                if name not in names
+            )
         (scenario.mods / "mod-list.json").write_text(
             json.dumps(mod_list, indent=2), encoding="utf-8"
         )
@@ -241,6 +249,12 @@ class HeadlessDriver:
         task: BenchmarkTask,
         transcript: TaskTranscript,
     ) -> None:
+        if task.world == "fresh":
+            # The fixture site sets the game speed; a fresh world has no
+            # fixture, so the helper's watch mode sets it instead.
+            watching = scenario.remote(HELPER, "watch", {"speed": 64})
+            if not watching.get("ok"):
+                raise RuntimeError(f"could not set the game speed: {watching}")
         for step in expand_setup(task.setup):
             result = scenario.remote(HELPER, "mutate", step)
             if not result.get("ok"):
@@ -345,8 +359,10 @@ class HeadlessDriver:
                 return
             signature = json.dumps(
                 [
-                    [(m.spec.id, m.status.value, m.current_stage_id, m.blocker)
-                     for m in missions],
+                    [
+                        (m.spec.id, m.status.value, m.current_stage_id, m.blocker)
+                        for m in missions
+                    ],
                     [
                         (
                             e.id,
@@ -409,9 +425,11 @@ class HeadlessDriver:
                     "current_stage_id": mission.current_stage_id,
                     "blocker": mission.blocker,
                     "stages": [
-                        {"id": stage.id, "kind": stage.kind, "status": str(
-                            getattr(stage.status, "value", stage.status)
-                        )}
+                        {
+                            "id": stage.id,
+                            "kind": stage.kind,
+                            "status": str(getattr(stage.status, "value", stage.status)),
+                        }
                         for stage in mission.stages
                     ],
                 }
@@ -463,7 +481,9 @@ class HeadlessDriver:
                 transcript.input_tokens += int(usage.get("input_tokens", 0))
                 transcript.output_tokens += int(usage.get("output_tokens", 0))
             transcript.tool_calls = int(
-                store.connection.execute("SELECT COUNT(*) FROM tool_traces").fetchone()[0]
+                store.connection.execute("SELECT COUNT(*) FROM tool_traces").fetchone()[
+                    0
+                ]
             )
         except Exception:
             return

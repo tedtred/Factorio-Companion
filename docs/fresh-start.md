@@ -59,3 +59,31 @@ Nothing is built on a fresh world through a request.
    then repeats that line every few seconds. It is the one dishonest ending.
 7. **A wrong fact in advice.** On a base-only world Claude's opening advice
    said the world has Space Age planets.
+
+## Start a base from a request
+
+"Start a base for me" (also "get me started", "bootstrap", "start from scratch")
+now stages a mission of kind `fresh_start`. Once approved, the service runs the
+same opening the scripted campaign certifies, one small step per runtime cycle:
+survey, starter site, steam power, research, supply depot, fuel, electric
+mining, smelting. Progress is saved per mission, so a service restart resumes
+at the phase it reached. Each phase tells the player what it finished.
+
+Measured headless on 2.1.25 (`fresh.start-a-base`, rule-based, speed 64):
+mission completed in about 700 s wall, iron plate 75/min, copper plate 37/min.
+
+Honest limits today:
+
+- Base game only. With any other mod active (AAI included) the request is
+  refused by naming the mods, because the opening is not certified for them.
+- In a real game the player must still hold the Freeplay starting items; they
+  are handed to the worker in one transfer.
+- A world that already has a supply depot is not started again.
+- A start that stops on a blocker says why and stays stopped until the service
+  restarts.
+- At normal game speed the opening takes a long time; hand mining is real.
+
+The benchmark gained a `mission_status` check, because finished plans do not
+prove a finished mission. Fresh worlds also disable the bundled expansion mods
+(Space Age, quality, elevated rails), which Factorio otherwise enables on its
+own. Fixture worlds in the `base` pack still run with them enabled.

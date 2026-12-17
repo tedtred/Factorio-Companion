@@ -18,6 +18,11 @@ from factorio_companion.adapters import (
     SQLiteConversationAdapter,
     SQLiteEventJournalAdapter,
 )
+from factorio_companion.adapters.fresh_start import (
+    FreshStartSupervisor,
+    is_fresh_start_mission,
+    owns_execution,
+)
 from factorio_companion.application import CompanionRuntime, HandleOrder, RuntimeCycle
 from factorio_companion.bridge import BridgeError, FactorioBridge
 from factorio_companion.config import Settings, default_config_path
@@ -200,11 +205,16 @@ def build_runtime(
         reasoner = wrap_reasoner(reasoner)
     missions = RconMissionAdapter(bridge)
     telemetry = InMemoryTelemetryAdapter()
-    mission_supervisor = EventDrivenMissionSupervisor(
+    mission_supervisor = FreshStartSupervisor(
         bridge,
-        missions,
         store,
-        telemetry,
+        EventDrivenMissionSupervisor(
+            bridge,
+            missions,
+            store,
+            telemetry,
+            skip_mission=is_fresh_start_mission,
+        ),
     )
     conversations = SQLiteConversationAdapter(store)
     messages = RconMessageAdapter(bridge)
@@ -228,6 +238,7 @@ def build_runtime(
         mission_supervisor,
         reconciliation_seconds=settings.reconciliation_seconds,
         actions_per_step=settings.actions_per_step,
+        driven_elsewhere=owns_execution,
     )
     return orders, runtime
 

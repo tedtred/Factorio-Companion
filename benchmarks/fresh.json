@@ -85,17 +85,32 @@
       ],
       "checks": [
         {
-          "kind": "entity_delta",
-          "type": "mining-drill",
-          "min": 1
+          "kind": "mission_status",
+          "status": "completed"
         },
         {
           "kind": "entity_delta",
-          "type": "furnace",
-          "min": 1
+          "name": "steam-engine",
+          "min": 2
+        },
+        {
+          "kind": "entity_delta",
+          "name": "electric-mining-drill",
+          "min": 4
+        },
+        {
+          "kind": "production_rate",
+          "item": "iron-plate",
+          "min_per_minute": 54
+        },
+        {
+          "kind": "production_rate",
+          "item": "copper-plate",
+          "min_per_minute": 27
         }
       ],
-      "timeout_seconds": 1800
+      "timeout_seconds": 2400,
+      "measure_seconds": 120
     },
     {
       "id": "fresh.steam-power",
