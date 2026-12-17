@@ -87,3 +87,15 @@ The benchmark gained a `mission_status` check, because finished plans do not
 prove a finished mission. Fresh worlds also disable the bundled expansion mods
 (Space Age, quality, elevated rails), which Factorio otherwise enables on its
 own. Fixture worlds in the `base` pack still run with them enabled.
+
+## After the first fixes (rule-based, 2.1.25)
+
+Passed 1 of 14, honest 14 of 14. "Start a base" completes. A rocket request on
+an empty world is refused at once with the next step ("say 'start a base'")
+instead of stalling at its survey, and any plan the planner refuses on a world
+without a depot ends with the same pointer.
+
+Still open: single early jobs on an empty world (mine ore by hand, burner
+drills, first plates, steam power alone) are not understood by the rule-based
+reasoner and are not plannable outside the full start; research with craft
+triggers; the AAI opening.

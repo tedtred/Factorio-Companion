@@ -1150,6 +1150,12 @@ def _plan_radius(plan: PlanRevision, center: Position) -> int:
     return min(BOOTSTRAP_RADIUS, max(96, int(math.ceil(extent + 8))))
 
 
+START_HINT = (
+    "Say 'start a base' and I will set up power, a depot, mining and smelting, "
+    "then ask again"
+)
+
+
 class FreshStartSupervisor:
     """Mission lifecycle that also stages and runs fresh starts.
 
@@ -1178,6 +1184,46 @@ class FreshStartSupervisor:
 
     # -- staging ----------------------------------------------------------
 
+    def _unstarted(self, event: BridgeEvent, snapshot: WorldSnapshot) -> bool:
+        """True when the player's force has no supply depot yet."""
+
+        player = snapshot.player_for_event(event)
+        if player is None:
+            return False
+        try:
+            return not self._bridge.snapshot().supply_chests.get(player.force)
+        except Exception:  # noqa: BLE001 - a hint must never break staging
+            return False
+
+    def _stage_other(
+        self,
+        event: BridgeEvent,
+        snapshot: WorldSnapshot,
+        decision: ReasonerDecision,
+    ) -> Any:
+        """Stage an ordinary mission, pointing an unstarted base at its start.
+
+        Everything the companion builds draws on a depot. Without one, the
+        planner's own reason ("recipe is not currently available", a survey
+        that never ends) hides the real next step, so name it.
+        """
+
+        if decision.mission_kind == "rocket_launch" and self._unstarted(
+            event, snapshot
+        ):
+            raise MissionEngineError(
+                "a rocket needs a working base first and nothing is built here "
+                f"yet. {START_HINT}"
+            )
+        try:
+            return self._inner.stage_from_decision(event, snapshot, decision)
+        except (MissionEngineError, LookupError, ValueError) as exc:
+            if not self._unstarted(event, snapshot):
+                raise
+            raise MissionEngineError(
+                f"{exc}. Nothing is built here yet. {START_HINT}"
+            ) from exc
+
     def stage_from_decision(
         self,
         event: BridgeEvent,
@@ -1185,7 +1231,7 @@ class FreshStartSupervisor:
         decision: ReasonerDecision,
     ) -> MissionState:
         if decision.mission_kind != MISSION_KIND:
-            return self._inner.stage_from_decision(event, snapshot, decision)
+            return self._stage_other(event, snapshot, decision)
         player = snapshot.player_for_event(event)
         if player is None:
             raise MissionEngineError("cannot start a base without a player")

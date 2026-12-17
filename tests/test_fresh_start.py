@@ -143,7 +143,7 @@ class FreshStartTest(unittest.TestCase):
         self.assertEqual(inner.staged, [])
 
     def test_other_missions_go_to_the_ordinary_supervisor(self) -> None:
-        bridge = FakeBridge()
+        bridge = FakeBridge(depot=True)
         supervisor, inner = self.supervisor(bridge)
         decision = ReasonerDecision(
             intent="create_mission",
@@ -157,6 +157,37 @@ class FreshStartTest(unittest.TestCase):
             "inner",
         )
         self.assertEqual(bridge.staged, [])
+
+    def test_a_rocket_on_an_unstarted_base_points_at_the_start(self) -> None:
+        supervisor, inner = self.supervisor(FakeBridge())
+        decision = ReasonerDecision(
+            intent="create_mission",
+            reply="",
+            skill="",
+            title="",
+            mission_kind="rocket_launch",
+        )
+        with self.assertRaisesRegex(MissionEngineError, "start a base"):
+            supervisor.stage_from_decision(*order("launch a rocket"), decision)
+        self.assertEqual(inner.staged, [])
+
+    def test_a_refused_plan_on_an_unstarted_base_names_the_next_step(self) -> None:
+        supervisor, inner = self.supervisor(FakeBridge())
+
+        def refuse(*_args: Any) -> Any:
+            raise MissionEngineError("recipe is not currently available: iron-ore")
+
+        inner.stage_from_decision = refuse  # type: ignore[method-assign]
+        decision = ReasonerDecision(
+            intent="create_mission", reply="", skill="", title="", mission_kind=""
+        )
+        with self.assertRaisesRegex(MissionEngineError, "iron-ore.*start a base"):
+            supervisor.stage_from_decision(*order("mine iron"), decision)
+        started, inner_started = self.supervisor(FakeBridge(depot=True))
+        inner_started.stage_from_decision = refuse  # type: ignore[method-assign]
+        with self.assertRaises(MissionEngineError) as caught:
+            started.stage_from_decision(*order("mine iron"), decision)
+        self.assertNotIn("start a base", str(caught.exception))
 
     def test_a_modded_opening_is_refused_by_name(self) -> None:
         bridge = FakeBridge(mods=("base", "aai-industry", "factorio-companion"))
