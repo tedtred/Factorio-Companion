@@ -11,12 +11,26 @@ function ensure_gui_toggle(player)
   end
 end
 
-function add_conversation_tab(pane, player)
-  local tab = pane.add({type = "tab", caption = "Conversation"})
-  local content = pane.add({type = "flow", direction = "vertical"})
-  local scroll = content.add({type = "scroll-pane"})
-  scroll.style.minimal_width = 520
-  scroll.style.maximal_height = 180
+local GUI_STATUS = "fc_status_label"
+local GUI_OFFLINE = "fc_offline_label"
+local GUI_TABS = "fc_tabs"
+local GUI_TAB_CONVERSATION = "fc_tab_conversation"
+local GUI_CONVERSATION = "fc_conversation_scroll"
+local GUI_TAB_PLANS = "fc_tab_plans"
+local GUI_PLAN_LIST = "fc_plan_list"
+local GUI_ENDPOINT_LIST = "fc_endpoint_list"
+local GUI_FLUID_ENDPOINT_LIST = "fc_fluid_endpoint_list"
+local GUI_TAB_MISSIONS = "fc_tab_missions"
+local GUI_TAB_WORKERS = "fc_tab_workers"
+local GUI_TAB_ALERTS = "fc_tab_alerts"
+
+-- The panel refreshes every couple of seconds while it is open. Each tab is
+-- split into a "fill" function that redraws only the read-only content and a
+-- builder that runs once, so a refresh never destroys a field the player is
+-- typing in, the selected tab, or the place the window was dragged to.
+
+local function fill_conversation(scroll, player)
+  scroll.clear()
   local turns = ensure_storage().conversations[tostring(player.index)] or {}
   local first = math.max(1, #turns - 19)
   if #turns == 0 then
@@ -33,6 +47,26 @@ function add_conversation_tab(pane, player)
       label.style.maximal_width = 500
     end
   end
+  local last = turns[#turns]
+  local signature = tostring(#turns) .. ":" ..
+    string.sub(tostring(last and last.content or ""), 1, 80)
+  if (scroll.tags or {}).signature ~= signature then
+    scroll.tags = {signature = signature}
+    scroll.scroll_to_bottom()
+  end
+end
+
+function add_conversation_tab(pane, player)
+  local tab = pane.add({type = "tab", caption = "Conversation"})
+  local content = pane.add({
+    type = "flow",
+    name = GUI_TAB_CONVERSATION,
+    direction = "vertical"
+  })
+  local scroll = content.add({type = "scroll-pane", name = GUI_CONVERSATION})
+  scroll.style.minimal_width = 520
+  scroll.style.maximal_height = 180
+  fill_conversation(scroll, player)
   local input_flow = content.add({type = "flow", direction = "horizontal"})
   local input = input_flow.add({type = "textfield", name = GUI_INPUT, text = ""})
   input.style.minimal_width = 440
@@ -40,11 +74,8 @@ function add_conversation_tab(pane, player)
   pane.add_tab(tab, content)
 end
 
-function add_plans_tab(pane, player)
-  local tab = pane.add({type = "tab", caption = "Plans"})
-  local content = pane.add({type = "scroll-pane"})
-  content.style.minimal_width = 520
-  content.style.maximal_height = 240
+local function fill_plan_list(content, player)
+  content.clear()
   local count = 0
   local state = ensure_storage()
   for _, plan_id in ipairs(sorted_keys(state.plans)) do
@@ -121,8 +152,10 @@ function add_plans_tab(pane, player)
   if count == 0 then
     content.add({type = "label", caption = "No plans yet."})
   end
-  content.add({type = "line"})
-  content.add({type = "label", caption = "Production inputs"})
+end
+
+local function fill_endpoint_list(content, player)
+  content.clear()
   local endpoints = input_endpoint_summaries(player.force.name, player.surface.name, nil)
   if #endpoints == 0 then
     content.add({type = "label", caption = "No registered inputs on this surface."})
@@ -135,6 +168,52 @@ function add_plans_tab(pane, player)
       })
     end
   end
+end
+
+local function fill_fluid_endpoint_list(content, player)
+  content.clear()
+  local fluid_endpoints =
+    mission_api.fluid_endpoint_summaries(
+      player.force.name,
+      player.surface.name,
+      nil
+    )
+  if #fluid_endpoints == 0 then
+    content.add({
+      type = "label",
+      caption = "No registered fluid inputs on this surface."
+    })
+  else
+    for _, endpoint in ipairs(fluid_endpoints) do
+      content.add({
+        type = "label",
+        caption = tostring(endpoint.fluid) .. "  " ..
+          tostring(endpoint.rate_per_minute) .. "/min  [" ..
+          tostring(endpoint.id) .. "]"
+      })
+    end
+  end
+end
+
+function add_plans_tab(pane, player)
+  local tab = pane.add({type = "tab", caption = "Plans"})
+  local content = pane.add({type = "scroll-pane", name = GUI_TAB_PLANS})
+  content.style.minimal_width = 520
+  content.style.maximal_height = 240
+  fill_plan_list(
+    content.add({type = "flow", name = GUI_PLAN_LIST, direction = "vertical"}),
+    player
+  )
+  content.add({type = "line"})
+  content.add({type = "label", caption = "Production inputs"})
+  fill_endpoint_list(
+    content.add({
+      type = "flow",
+      name = GUI_ENDPOINT_LIST,
+      direction = "vertical"
+    }),
+    player
+  )
   local input_controls = content.add({type = "flow", direction = "horizontal"})
   input_controls.add({
     type = "choose-elem-button",
@@ -164,27 +243,14 @@ function add_plans_tab(pane, player)
     tooltip = "Remove production inputs registered on the selected chest"
   })
   content.add({type = "label", caption = "Fluid inputs"})
-  local fluid_endpoints =
-    mission_api.fluid_endpoint_summaries(
-      player.force.name,
-      player.surface.name,
-      nil
-    )
-  if #fluid_endpoints == 0 then
+  fill_fluid_endpoint_list(
     content.add({
-      type = "label",
-      caption = "No registered fluid inputs on this surface."
-    })
-  else
-    for _, endpoint in ipairs(fluid_endpoints) do
-      content.add({
-        type = "label",
-        caption = tostring(endpoint.fluid) .. "  " ..
-          tostring(endpoint.rate_per_minute) .. "/min  [" ..
-          tostring(endpoint.id) .. "]"
-      })
-    end
-  end
+      type = "flow",
+      name = GUI_FLUID_ENDPOINT_LIST,
+      direction = "vertical"
+    }),
+    player
+  )
   local fluid_controls =
     content.add({type = "flow", direction = "horizontal"})
   fluid_controls.add({
@@ -217,11 +283,18 @@ function add_plans_tab(pane, player)
   pane.add_tab(tab, content)
 end
 
-mission_api.add_tab = function(pane, player)
-  local tab = pane.add({type = "tab", caption = "Missions"})
-  local content = pane.add({type = "scroll-pane"})
-  content.style.minimal_width = 520
-  content.style.maximal_height = 260
+mission_api.fill_tab = function(content, player)
+  -- Keep an architecture the player picked but has not applied yet.
+  local picked = {}
+  for _, child in pairs(content.children) do
+    for _, control in pairs(child.type == "flow" and child.children or {}) do
+      if control.type == "drop-down" and
+        control.selected_index ~= (control.tags or {}).shown then
+        picked[control.name] = control.selected_index
+      end
+    end
+  end
+  content.clear()
   local count = 0
   for _, mission_id in ipairs(sorted_keys(ensure_storage().missions)) do
     local mission = ensure_storage().missions[mission_id]
@@ -348,6 +421,13 @@ mission_api.add_tab = function(pane, player)
           tooltip = "Choose the architecture for a revised mission envelope"
         })
         architecture_select.style.width = 150
+        architecture_select.tags = {
+          shown = architecture_select.selected_index
+        }
+        local kept = picked[architecture_select.name]
+        if kept ~= nil and kept >= 1 and kept <= #architecture_items then
+          architecture_select.selected_index = kept
+        end
         controls.add({
           type = "button",
           name = mission_api.GUI_ARCHITECTURE_APPLY_PREFIX .. mission_id,
@@ -375,14 +455,19 @@ mission_api.add_tab = function(pane, player)
   if count == 0 then
     content.add({type = "label", caption = "No missions yet."})
   end
+end
+
+mission_api.add_tab = function(pane, player)
+  local tab = pane.add({type = "tab", caption = "Missions"})
+  local content = pane.add({type = "scroll-pane", name = GUI_TAB_MISSIONS})
+  content.style.minimal_width = 520
+  content.style.maximal_height = 260
+  mission_api.fill_tab(content, player)
   pane.add_tab(tab, content)
 end
 
-function add_workers_tab(pane, player)
-  local tab = pane.add({type = "tab", caption = "Workers"})
-  local content = pane.add({type = "scroll-pane"})
-  content.style.minimal_width = 520
-  content.style.maximal_height = 220
+local function fill_workers(content, player)
+  content.clear()
   local count = 0
   for _, worker in pairs(ensure_storage().workers) do
     if (worker.owner_player or 0) == player.index or player.admin then
@@ -398,14 +483,19 @@ function add_workers_tab(pane, player)
   if count == 0 then
     content.add({type = "label", caption = "Workers spawn when an approved task needs them."})
   end
+end
+
+function add_workers_tab(pane, player)
+  local tab = pane.add({type = "tab", caption = "Workers"})
+  local content = pane.add({type = "scroll-pane", name = GUI_TAB_WORKERS})
+  content.style.minimal_width = 520
+  content.style.maximal_height = 220
+  fill_workers(content, player)
   pane.add_tab(tab, content)
 end
 
-function add_alerts_tab(pane, player)
-  local tab = pane.add({type = "tab", caption = "Alerts"})
-  local content = pane.add({type = "scroll-pane"})
-  content.style.minimal_width = 520
-  content.style.maximal_height = 220
+local function fill_alerts(content, player)
+  content.clear()
   local count = 0
   for _, alert in pairs(ensure_storage().alerts) do
     if not alert.resolved and
@@ -422,12 +512,60 @@ function add_alerts_tab(pane, player)
   if count == 0 then
     content.add({type = "label", caption = "No active alerts."})
   end
+end
+
+function add_alerts_tab(pane, player)
+  local tab = pane.add({type = "tab", caption = "Alerts"})
+  local content = pane.add({type = "scroll-pane", name = GUI_TAB_ALERTS})
+  content.style.minimal_width = 520
+  content.style.maximal_height = 220
+  fill_alerts(content, player)
   pane.add_tab(tab, content)
+end
+
+local OFFLINE_TEXT =
+  "The companion service is not connected. Press Setup for help."
+
+-- Redraws the open panel without rebuilding it. Returns false when the frame
+-- was built by an older version of the mod and has to be rebuilt once.
+local function update_companion_gui(frame, player)
+  local status = frame[GUI_STATUS]
+  local offline = frame[GUI_OFFLINE]
+  local pane = frame[GUI_TABS]
+  if status == nil or offline == nil or pane == nil then
+    return false
+  end
+  local conversation = pane[GUI_TAB_CONVERSATION]
+  local plans = pane[GUI_TAB_PLANS]
+  local missions = pane[GUI_TAB_MISSIONS]
+  local workers = pane[GUI_TAB_WORKERS]
+  local alerts = pane[GUI_TAB_ALERTS]
+  if conversation == nil or conversation[GUI_CONVERSATION] == nil or
+    plans == nil or plans[GUI_PLAN_LIST] == nil or
+    plans[GUI_ENDPOINT_LIST] == nil or
+    plans[GUI_FLUID_ENDPOINT_LIST] == nil or
+    missions == nil or workers == nil or alerts == nil then
+    return false
+  end
+  status.caption = status_text()
+  offline.visible = not service_recently_seen()
+  fill_conversation(conversation[GUI_CONVERSATION], player)
+  fill_plan_list(plans[GUI_PLAN_LIST], player)
+  fill_endpoint_list(plans[GUI_ENDPOINT_LIST], player)
+  fill_fluid_endpoint_list(plans[GUI_FLUID_ENDPOINT_LIST], player)
+  mission_api.fill_tab(missions, player)
+  fill_workers(workers, player)
+  fill_alerts(alerts, player)
+  return true
 end
 
 refresh_companion_gui = function(player)
   local existing = player.gui.screen[GUI_FRAME]
   if existing ~= nil then
+    if update_companion_gui(existing, player) then
+      ensure_storage().gui_open[tostring(player.index)] = true
+      return
+    end
     existing.destroy()
   end
   local frame = player.gui.screen.add({
@@ -458,14 +596,14 @@ refresh_companion_gui = function(player)
     sprite = "utility/close",
     tooltip = "Close"
   })
-  frame.add({type = "label", caption = status_text()})
-  if not service_recently_seen() then
-    frame.add({
-      type = "label",
-      caption = "The companion service is not connected. Press Setup for help."
-    })
-  end
-  local pane = frame.add({type = "tabbed-pane"})
+  frame.add({type = "label", name = GUI_STATUS, caption = status_text()})
+  local offline = frame.add({
+    type = "label",
+    name = GUI_OFFLINE,
+    caption = OFFLINE_TEXT
+  })
+  offline.visible = not service_recently_seen()
+  local pane = frame.add({type = "tabbed-pane", name = GUI_TABS})
   add_conversation_tab(pane, player)
   add_plans_tab(pane, player)
   mission_api.add_tab(pane, player)
@@ -513,7 +651,11 @@ function send_gui_order(player)
     local text = trim(input.text)
     if text ~= "" then
       queue_order(player, text)
+      input.text = ""
       refresh_companion_gui(player)
+      if input.valid then
+        input.focus()
+      end
     end
   end
 end

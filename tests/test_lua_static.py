@@ -170,6 +170,25 @@ class LuaStaticTests(unittest.TestCase):
         self.assertIn('GUI_FRAME = "fc_companion_frame"', CONTROL)
         self.assertIn("on_gui_click", CONTROL)
 
+    def test_open_panel_refreshes_without_rebuilding_the_chat_field(self):
+        gui = (MOD_ROOT / "fc" / "gui.lua").read_text(encoding="utf-8")
+        refresh = gui[gui.index("refresh_companion_gui = function(player)") :]
+        refresh = refresh[: refresh.index("toggle_companion_gui = function")]
+        # An open panel is updated in place; only a frame left by an older
+        # version of the mod falls through to the rebuild.
+        self.assertLess(
+            refresh.index("if update_companion_gui(existing, player) then"),
+            refresh.index("existing.destroy()"),
+        )
+        # The chat field is created once, by the builder, never by a refill.
+        self.assertEqual(gui.count("name = GUI_INPUT"), 1)
+        builder = gui[gui.index("function add_conversation_tab(pane, player)") :]
+        builder = builder[: builder.index("pane.add_tab(tab, content)")]
+        self.assertIn("name = GUI_INPUT", builder)
+        fill = gui[gui.index("local function fill_conversation(scroll, player)") :]
+        fill = fill[: fill.index("function add_conversation_tab(pane, player)")]
+        self.assertIn("scroll.clear()", fill)
+
     def test_plan_validation_checks_mutual_planned_collisions(self):
         self.assertIn("mission_api.planned_collision_box", CONTROL)
         self.assertIn("mission_api.planned_collision_layers", CONTROL)
