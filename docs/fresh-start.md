@@ -99,3 +99,11 @@ Still open: single early jobs on an empty world (mine ore by hand, burner
 drills, first plates, steam power alone) are not understood by the rule-based
 reasoner and are not plannable outside the full start; research with craft
 triggers; the AAI opening.
+
+## Small early jobs (rule-based, 2.1.25)
+
+"Get me some iron plates, I have nothing yet", "Set up burner mining drills on
+the iron ore" and "Set up steam power" are each the opening run up to a phase
+and held there. All three pass headless (159 s, 159 s, 287 s wall at speed 64).
+The start pauses, tells the player what is done, and carries on when asked to
+"start a base". A start that stopped on a blocker carries on the same way.

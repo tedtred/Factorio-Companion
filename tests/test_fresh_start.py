@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -8,6 +9,7 @@ from factorio_companion.adapters.fresh_start import (
     MISSION_KIND,
     FreshStartBlocked,
     FreshStartCampaign,
+    FreshStartPaused,
     FreshStartProgressStore,
     FreshStartSupervisor,
     is_fresh_start_mission,
@@ -254,6 +256,60 @@ class FreshStartTest(unittest.TestCase):
         self.assertEqual(len(bridge.said), 1)
         self.assertIn("no water within reach", bridge.said[0])
         self.assertEqual(supervisor._running, {})
+
+    def test_an_early_job_is_a_start_that_stops_at_a_phase(self) -> None:
+        for text, phase in (
+            ("Set up steam power", "power"),
+            ("Get me some iron plates, I have nothing yet", "starter"),
+            ("Set up burner mining drills on the iron ore", "starter"),
+        ):
+            decision = RuleBasedReasoner().decide(*order(text), [])
+            self.assertEqual(decision.mission_kind, MISSION_KIND, text)
+            self.assertEqual(decision.completion_target, phase, text)
+        whole = RuleBasedReasoner().decide(*order("Start a base for me"), [])
+        self.assertEqual(whole.completion_target, "")
+        self.assertFalse(
+            mentions_fresh_start("add 4 more steam engines with their boilers")
+        )
+
+    def test_the_stop_phase_is_saved_with_the_staged_start(self) -> None:
+        bridge = FakeBridge()
+        supervisor, _ = self.supervisor(bridge)
+        decision = RuleBasedReasoner().decide(*order("Set up steam power"), [])
+        mission = supervisor.stage_from_decision(*order("Set up steam power"), decision)
+        saved = FreshStartProgressStore(self.store).load(mission.spec.id)
+        self.assertEqual(saved["stop_after"], "power")
+
+    def test_a_start_pauses_at_its_phase_and_carries_on_when_asked(self) -> None:
+        bridge = FakeBridge()
+        mission = bootstrap_mission("1", "caps")
+        mission = replace(mission, grant=object())  # type: ignore[arg-type]
+        bridge.mission_list = [mission]
+        supervisor, _ = self.supervisor(bridge)
+        progress = FreshStartProgressStore(self.store)
+        progress.save(mission.spec.id, {"phase": "power", "stop_after": "power"})
+
+        def paused() -> Any:
+            raise FreshStartPaused("power")
+            yield
+
+        supervisor._known = True
+        supervisor._running[mission.spec.id] = paused()
+        supervisor.tick()
+        self.assertIn("Steam power is running", bridge.said[-1])
+        self.assertIn(mission.spec.id, supervisor._stopped)
+
+        again = RuleBasedReasoner().decide(*order("Set up steam power"), [])
+        with self.assertRaisesRegex(MissionEngineError, "already done"):
+            supervisor.stage_from_decision(*order("Set up steam power"), again)
+
+        whole = RuleBasedReasoner().decide(*order("start a base"), [])
+        resumed = supervisor.stage_from_decision(*order("start a base"), whole)
+        self.assertEqual(resumed.spec.id, mission.spec.id)
+        self.assertEqual(bridge.staged, [])
+        self.assertEqual(progress.load(mission.spec.id)["stop_after"], "")
+        self.assertNotIn(mission.spec.id, supervisor._stopped)
+        self.assertIn("Carrying on", bridge.said[-1])
 
     def test_events_and_reconciliation_of_a_start_stay_with_the_start(self) -> None:
         supervisor, inner = self.supervisor(FakeBridge())

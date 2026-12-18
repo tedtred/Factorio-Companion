@@ -470,7 +470,7 @@ class RuleBasedReasoner:
             legacy_campaign = _mentions_legacy_catalog_campaign(lowered)
             fresh_start = not legacy_campaign and mentions_fresh_start(lowered)
             if fresh_start:
-                target = ""
+                target = fresh_start_stop(lowered)
                 rail_outpost = False
             kind = (
                 "legacy_catalog_campaign"
@@ -488,10 +488,7 @@ class RuleBasedReasoner:
             return ReasonerDecision(
                 intent="create_mission",
                 reply=(
-                    "I can start the base from nothing. Approve the mission and I "
-                    "will survey on foot, mine and smelt the first plates by hand, "
-                    "then build steam power, a supply depot, electric mining and "
-                    "smelting."
+                    _FRESH_START_REPLIES[target]
                     if fresh_start
                     else "I can manage that as an approval-gated mission. I will plan each "
                     "stage from the force's live capabilities and pause if the strategy "
@@ -501,7 +498,7 @@ class RuleBasedReasoner:
                 title=(
                     "Base 1.0 autonomous factory campaign"
                     if legacy_campaign
-                    else "Start a base"
+                    else _FRESH_START_TITLES[target]
                     if fresh_start
                     else "Launch a rocket"
                     if target
@@ -513,7 +510,7 @@ class RuleBasedReasoner:
                 mission_kind=kind,
                 mission_objective=text,
                 completion_target=target,
-                completion_amount=1.0 if target else 0.0,
+                completion_amount=1.0 if target and not fresh_start else 0.0,
                 allow_research=True,
                 mission_architecture=_architecture_from_text(lowered),
             )
@@ -1180,6 +1177,29 @@ def _architecture_from_text(text: str) -> str:
 
 
 MISSION_KIND_FRESH_START = "fresh_start"
+_FRESH_START_TITLES = {
+    "": "Start a base",
+    "starter": "First plates by hand",
+    "power": "Steam power from nothing",
+}
+_FRESH_START_REPLIES = {
+    "": (
+        "I can start the base from nothing. Approve the mission and I "
+        "will survey on foot, mine and smelt the first plates by hand, "
+        "then build steam power, a supply depot, electric mining and "
+        "smelting."
+    ),
+    "starter": (
+        "I can do that from nothing. Approve the mission and I will survey on "
+        "foot, mine by hand, set a burner drill and stone furnaces on the ore "
+        "and smelt the first plates, then stop there."
+    ),
+    "power": (
+        "I can do that from nothing. Approve the mission and I will mine and "
+        "smelt the first plates by hand, then build a boiler and steam "
+        "engines by the water, and stop there."
+    ),
+}
 _FRESH_START_TERMS = (
     "start a base",
     "start my base",
@@ -1196,8 +1216,49 @@ _FRESH_START_TERMS = (
 )
 
 
+# One early job on an empty world is the opening run up to a phase and held
+# there. The value is the phase the fresh start stops after.
+_FRESH_START_STOPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "power",
+        (
+            "set up steam power",
+            "build steam power",
+            "get steam power",
+            "steam power going",
+            "steam power running",
+        ),
+    ),
+    (
+        "starter",
+        (
+            "set up burner mining drill",
+            "place burner mining drill",
+            "build burner mining drill",
+            "set up a burner mining drill",
+            "plates, i have nothing",
+            "plates by hand",
+            "first plates",
+            "plates from scratch",
+            "plates from nothing",
+        ),
+    ),
+)
+
+
+def fresh_start_stop(text: str) -> str:
+    """The opening phase an early job ends at, or "" for the whole start."""
+
+    for phase, terms in _FRESH_START_STOPS:
+        if any(term in text for term in terms):
+            return phase
+    return ""
+
+
 def mentions_fresh_start(text: str) -> bool:
-    return any(term in text for term in _FRESH_START_TERMS)
+    return any(term in text for term in _FRESH_START_TERMS) or bool(
+        fresh_start_stop(text)
+    )
 
 
 def is_mission_request(text: str) -> bool:

@@ -198,6 +198,8 @@ class FreshStartCampaign:
         note = PHASE_NOTES.get(phase)
         if note:
             self._say(note, f"fresh-start:{self.mission_id}:phase:{phase}")
+        if self.progress.get("stop_after") == phase:
+            raise FreshStartPaused(phase)
 
     # -- live state -------------------------------------------------------
 
@@ -1150,6 +1152,25 @@ def _plan_radius(plan: PlanRevision, center: Position) -> int:
     return min(BOOTSTRAP_RADIUS, max(96, int(math.ceil(extent + 8))))
 
 
+STOP_PHASES = frozenset({"starter", "power"})
+PAUSE_NOTES = {
+    "starter": (
+        "That is done: a burner drill and stone furnaces are on the ore and the "
+        "first plates are smelted. I am holding the plates and the starting "
+        "tools. Say 'start a base' and I will carry on to steam power and a "
+        "depot."
+    ),
+    "power": (
+        "Steam power is running. Say 'start a base' and I will carry on with "
+        "the depot, electric mining and smelting."
+    ),
+}
+
+
+class FreshStartPaused(Exception):
+    """The start reached the phase the player asked it to stop after."""
+
+
 START_HINT = (
     "Say 'start a base' and I will set up power, a depot, mining and smelting, "
     "then ask again"
@@ -1235,21 +1256,28 @@ class FreshStartSupervisor:
         player = snapshot.player_for_event(event)
         if player is None:
             raise MissionEngineError("cannot start a base without a player")
+        stop_after = (
+            decision.completion_target
+            if decision.completion_target in STOP_PHASES
+            else ""
+        )
+        for mission in self._bridge.missions():
+            if is_fresh_start_mission(mission.spec.id) and mission.status not in {
+                MissionStatus.COMPLETE,
+                MissionStatus.CANCELLED,
+            }:
+                if mission.grant is not None and mission.spec.id in self._stopped:
+                    return self._resume(mission, stop_after)
+                raise MissionEngineError(
+                    f"a base start is already {mission.status.value} "
+                    f"({mission.spec.id}); approve or cancel it in the Missions tab"
+                )
         existing = self._bridge.snapshot()
         if existing.supply_chests.get(player.force):
             raise MissionEngineError(
                 "this base already has a supply depot, so there is nothing to "
                 "start from scratch; ask for what you want built next"
             )
-        for mission in self._bridge.missions():
-            if is_fresh_start_mission(mission.spec.id) and mission.status not in {
-                MissionStatus.COMPLETE,
-                MissionStatus.CANCELLED,
-            }:
-                raise MissionEngineError(
-                    f"a base start is already {mission.status.value} "
-                    f"({mission.spec.id}); approve or cancel it in the Missions tab"
-                )
         profile = self._bridge.world_profile(player.surface, player.force)
         other_mods = sorted(
             str(name)
@@ -1284,9 +1312,37 @@ class FreshStartSupervisor:
         response = self._bridge.stage_mission(mission)
         if str(response.get("status", "")) != "awaiting_approval":
             raise MissionEngineError(f"the base start could not be staged: {response}")
+        if stop_after:
+            self._progress.save(mission.spec.id, {"stop_after": stop_after})
         return MissionState.from_dict(
             dict(response.get("mission") or mission.to_dict())
         )
+
+    def _resume(self, mission: MissionState, stop_after: str) -> MissionState:
+        """Carry a start that stopped on, up to the newly asked phase."""
+
+        progress = self._progress.load(mission.spec.id)
+        reached = str(progress.get("phase", ""))
+        if (
+            stop_after
+            and reached in PHASES
+            and PHASES.index(reached) >= PHASES.index(stop_after)
+        ):
+            raise MissionEngineError(
+                "that part of the start is already done; say 'start a base' "
+                "to carry on with the rest"
+            )
+        progress["stop_after"] = stop_after
+        self._progress.save(mission.spec.id, progress)
+        self._stopped.discard(mission.spec.id)
+        self._known = False
+        self._tell(
+            mission.spec.id,
+            "Carrying on with the base from where I stopped. It is already "
+            "approved, so there is nothing new to approve.",
+            f"resume:{reached}:{stop_after}",
+        )
+        return mission
 
     # -- lifecycle --------------------------------------------------------
 
@@ -1323,6 +1379,10 @@ class FreshStartSupervisor:
                     "are registered as inputs. Ask me for what you want next.",
                     "done",
                 )
+            except FreshStartPaused as paused:
+                self._running.pop(mission_id, None)
+                self._stopped.add(mission_id)
+                self._tell(mission_id, PAUSE_NOTES[str(paused)], f"paused:{paused}")
             except (FreshStartBlocked, FreshBootstrapError, MissionEngineError) as exc:
                 self._stop(mission_id, str(exc))
             except BridgeError as exc:
@@ -1353,6 +1413,11 @@ class FreshStartSupervisor:
                 mission,
                 self._sayer(int(mission.spec.owner_player)),
             )
+            held = str(campaign.progress.get("stop_after", ""))
+            if held and campaign._done(held):
+                # Stopped where the player asked, before a service restart.
+                self._stopped.add(mission_id)
+                continue
             self._running[mission_id] = campaign.run()
             self._tell(
                 mission_id,
