@@ -131,3 +131,12 @@ Still open: the plan is laid out and routed, but the game refuses the belts
 that stand on trees. Natural clearance is only accepted for a mission that is
 already approved, and placement is validated before approval; execution also
 re-checks placement without clearance. That is the next piece.
+
+Update: the worker now mines the trees and rocks an approved plan lists under
+a build, and a plan is checked before approval with its clearances as
+proposed. With that, red science after a fresh start is planned, validated and
+granted. It then waits honestly on materials: the young depot holds none of
+the 387 belts, 30 poles, 24 underground belts, 18 inserters and 6 assemblers
+the line needs. Stocking building materials on a young base is the next gap.
+The tree clearing itself has not run in a headless test yet, because the
+build never gets its materials.

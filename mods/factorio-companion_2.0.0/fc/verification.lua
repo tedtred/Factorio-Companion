@@ -163,7 +163,7 @@ function validate_execution_preconditions(state, task, surface, force)
     not has_power_anchor(task, plan, surface, force) then
     return false, "no reachable existing electric-pole anchor remains near the approved footprint"
   end
-  local placement_errors = validate_plan_placements(plan)
+  local placement_errors = validate_plan_placements(plan, true)
   if #placement_errors > 0 then
     return false, placement_errors[1] .. "; create a new plan revision"
   end

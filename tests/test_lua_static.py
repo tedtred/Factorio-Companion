@@ -798,12 +798,28 @@ class LuaStaticTests(unittest.TestCase):
             "mission_api.plan_allows_natural_clearance",
             CONTROL,
         )
+        # A plan is checked before approval with its clearances as proposed.
         self.assertIn(
-            "validate_plan_placements(plan, true)",
+            "validate_plan_placements(plan, true, true)",
+            CONTROL,
+        )
+        # Work starts only with the granted clearances, never proposed ones.
+        self.assertIn(
+            "local placement_errors = validate_plan_placements(plan, true)\n",
             CONTROL,
         )
         self.assertIn(
-            "local placement_errors = validate_plan_placements(plan)",
+            "if proposal == true and mission_id ~= \"\" and grant == nil then",
+            CONTROL,
+        )
+        # The worker mines only what the granted plan lists, within reach.
+        self.assertIn("function worker_clear_planned_natural(", CONTROL)
+        self.assertIn(
+            "if plan == nil or not mission_api.plan_allows_natural_clearance(plan) then",
+            CONTROL,
+        )
+        self.assertIn(
+            "if mission_api.natural_clearance_matches(clearance, entity) then",
             CONTROL,
         )
         self.assertIn(

@@ -920,7 +920,8 @@ function bridge_work_package_step(payload)
       worker,
       surface,
       force,
-      action_payload
+      action_payload,
+      ensure_storage().plans[tostring(task.plan_id or "")]
     )
   elseif mission_api.is_site_work_action(action_type) then
     ok_action, action_message, retryable =
