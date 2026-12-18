@@ -426,6 +426,9 @@ class FreshStartCampaign:
             yield from self._survey(mission, bootstrap.id)
         observed, site = self._site()
 
+        if self.progress.get("gather"):
+            yield from self._gather(site, observed)
+
         if not self._done("starter"):
 
             def build_starter() -> PlanRevision:
@@ -549,6 +552,45 @@ class FreshStartCampaign:
             yield from self._power_gate(site, engines)
             yield from self._finalize(bootstrap.id)
             self._finish("plates")
+
+    def _gather(self, site: BootstrapSite, observed: dict[str, Any]) -> Iterator[None]:
+        """Hand-gather the asked raw items on top of what the worker holds."""
+
+        wanted = {
+            str(name): int(count)
+            for name, count in dict(self.progress["gather"]).items()
+            if int(count) > 0
+        }
+        number = int(self.progress.get("gather_count", 0)) + 1
+        reached = str(self.progress.get("phase", ""))
+        suffix = GATHER_STAGE.get(reached, "plates")
+
+        def build() -> PlanRevision:
+            held = self._inventory()
+            return self._inventory_plan(
+                self._mission(),
+                site,
+                self._planning_context(observed, site.center),
+                stage_suffix=suffix,
+                plan_suffix=f"gather-{number}",
+                targets={
+                    name: held.get(name, 0) + count for name, count in wanted.items()
+                },
+                title="Gather by hand",
+                summary="Physically hand-gather the asked raw materials.",
+            )
+
+        yield from self._run_plan(f"gather-{number}", build)
+        self.progress["gather_count"] = number
+        self.progress["gather"] = {}
+        self._save()
+        listed = ", ".join(f"{count} {name}" for name, count in sorted(wanted.items()))
+        self._say(
+            f"Gathered {listed} by hand. I am holding it.",
+            f"fresh-start:{self.mission_id}:gather:{number}",
+        )
+        if self.progress.get("stop_after") == "gather":
+            raise FreshStartPaused("gather")
 
     def _survey(self, mission: MissionState, bootstrap_id: str) -> Iterator[None]:
         centers = survey_sector_centers()
@@ -1152,7 +1194,17 @@ def _plan_radius(plan: PlanRevision, center: Position) -> int:
     return min(BOOTSTRAP_RADIUS, max(96, int(math.ceil(extent + 8))))
 
 
-STOP_PHASES = frozenset({"starter", "power"})
+STOP_PHASES = frozenset({"starter", "power", "gather"})
+GATHERABLE = frozenset({"iron-ore", "copper-ore", "coal", "stone", "wood"})
+# The mission stage a gathering plan belongs to, by the phase reached.
+GATHER_STAGE = {
+    "": "starter",
+    "survey": "starter",
+    "starter": "power",
+    "power-stock": "power",
+    "power": "research",
+    "research": "supply",
+}
 PAUSE_NOTES = {
     "starter": (
         "That is done: a burner drill and stone furnaces are on the ore and the "
@@ -1163,6 +1215,10 @@ PAUSE_NOTES = {
     "power": (
         "Steam power is running. Say 'start a base' and I will carry on with "
         "the depot, electric mining and smelting."
+    ),
+    "gather": (
+        "Say 'start a base' and I will carry on with the first plates, steam "
+        "power and a depot."
     ),
 }
 
@@ -1256,18 +1312,14 @@ class FreshStartSupervisor:
         player = snapshot.player_for_event(event)
         if player is None:
             raise MissionEngineError("cannot start a base without a player")
-        stop_after = (
-            decision.completion_target
-            if decision.completion_target in STOP_PHASES
-            else ""
-        )
+        stop_after, gather = _stop_request(decision)
         for mission in self._bridge.missions():
             if is_fresh_start_mission(mission.spec.id) and mission.status not in {
                 MissionStatus.COMPLETE,
                 MissionStatus.CANCELLED,
             }:
                 if mission.grant is not None and mission.spec.id in self._stopped:
-                    return self._resume(mission, stop_after)
+                    return self._resume(mission, stop_after, gather)
                 raise MissionEngineError(
                     f"a base start is already {mission.status.value} "
                     f"({mission.spec.id}); approve or cancel it in the Missions tab"
@@ -1313,18 +1365,23 @@ class FreshStartSupervisor:
         if str(response.get("status", "")) != "awaiting_approval":
             raise MissionEngineError(f"the base start could not be staged: {response}")
         if stop_after:
-            self._progress.save(mission.spec.id, {"stop_after": stop_after})
+            self._progress.save(
+                mission.spec.id, {"stop_after": stop_after, "gather": gather}
+            )
         return MissionState.from_dict(
             dict(response.get("mission") or mission.to_dict())
         )
 
-    def _resume(self, mission: MissionState, stop_after: str) -> MissionState:
+    def _resume(
+        self, mission: MissionState, stop_after: str, gather: dict[str, int]
+    ) -> MissionState:
         """Carry a start that stopped on, up to the newly asked phase."""
 
         progress = self._progress.load(mission.spec.id)
         reached = str(progress.get("phase", ""))
+        progress["gather"] = gather
         if (
-            stop_after
+            stop_after in PHASES
             and reached in PHASES
             and PHASES.index(reached) >= PHASES.index(stop_after)
         ):
@@ -1414,14 +1471,19 @@ class FreshStartSupervisor:
                 self._sayer(int(mission.spec.owner_player)),
             )
             held = str(campaign.progress.get("stop_after", ""))
-            if held and campaign._done(held):
+            if (held == "gather" and not campaign.progress.get("gather")) or (
+                held in PHASES and campaign._done(held)
+            ):
                 # Stopped where the player asked, before a service restart.
                 self._stopped.add(mission_id)
                 continue
             self._running[mission_id] = campaign.run()
             self._tell(
                 mission_id,
-                "Starting the base. I'll survey on foot, mine and smelt the "
+                "Starting on that. I'll survey on foot first. This takes a "
+                "while at normal game speed."
+                if held
+                else "Starting the base. I'll survey on foot, mine and smelt the "
                 "first plates by hand, then build steam power and a depot. This "
                 "takes a while at normal game speed.",
                 "begin",
@@ -1459,6 +1521,27 @@ class FreshStartSupervisor:
             player_index=owner,
             idempotency_key=f"fresh-start:{mission_id}:{key}",
         )
+
+
+def _stop_request(decision: ReasonerDecision) -> tuple[str, dict[str, int]]:
+    """The phase a start should stop after, and what to gather on the way."""
+
+    target = decision.completion_target
+    if target.startswith("gather:"):
+        item = target.split(":", 1)[1]
+        amount = int(decision.completion_amount)
+        if item not in GATHERABLE or amount <= 0:
+            raise MissionEngineError(f"I cannot gather {item or 'that'} by hand")
+        if amount > MAX_GATHER:
+            raise MissionEngineError(
+                f"{amount} is more than I will mine by hand in one go; ask for "
+                f"{MAX_GATHER} or fewer"
+            )
+        return "gather", {item: amount}
+    return (target if target in STOP_PHASES else ""), {}
+
+
+MAX_GATHER = 400
 
 
 def owns_execution(execution: ExecutionState) -> bool:

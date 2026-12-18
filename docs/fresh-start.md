@@ -107,3 +107,6 @@ the iron ore" and "Set up steam power" are each the opening run up to a phase
 and held there. All three pass headless (159 s, 159 s, 287 s wall at speed 64).
 The start pauses, tells the player what is done, and carries on when asked to
 "start a base". A start that stopped on a blocker carries on the same way.
+
+"Mine 50 iron ore for me" (also copper ore, coal, stone, wood, up to 400) is a
+hand-gathering job: survey, mine, hold, then pause. Passes headless in 92 s.

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -488,7 +489,7 @@ class RuleBasedReasoner:
             return ReasonerDecision(
                 intent="create_mission",
                 reply=(
-                    _FRESH_START_REPLIES[target]
+                    _FRESH_START_REPLIES[target.split(":")[0]]
                     if fresh_start
                     else "I can manage that as an approval-gated mission. I will plan each "
                     "stage from the force's live capabilities and pause if the strategy "
@@ -498,7 +499,7 @@ class RuleBasedReasoner:
                 title=(
                     "Base 1.0 autonomous factory campaign"
                     if legacy_campaign
-                    else _FRESH_START_TITLES[target]
+                    else _FRESH_START_TITLES[target.split(":")[0]]
                     if fresh_start
                     else "Launch a rocket"
                     if target
@@ -510,7 +511,13 @@ class RuleBasedReasoner:
                 mission_kind=kind,
                 mission_objective=text,
                 completion_target=target,
-                completion_amount=1.0 if target and not fresh_start else 0.0,
+                completion_amount=(
+                    float((hand_gather_request(lowered) or ("", 0))[1])
+                    if fresh_start
+                    else 1.0
+                    if target
+                    else 0.0
+                ),
                 allow_research=True,
                 mission_architecture=_architecture_from_text(lowered),
             )
@@ -1181,6 +1188,7 @@ _FRESH_START_TITLES = {
     "": "Start a base",
     "starter": "First plates by hand",
     "power": "Steam power from nothing",
+    "gather": "Gather by hand",
 }
 _FRESH_START_REPLIES = {
     "": (
@@ -1198,6 +1206,10 @@ _FRESH_START_REPLIES = {
         "I can do that from nothing. Approve the mission and I will mine and "
         "smelt the first plates by hand, then build a boiler and steam "
         "engines by the water, and stop there."
+    ),
+    "gather": (
+        "I can gather that by hand. Approve the mission and I will find the "
+        "nearest patch on foot, mine it and hold what I mined."
     ),
 }
 _FRESH_START_TERMS = (
@@ -1246,8 +1258,34 @@ _FRESH_START_STOPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
+_GATHER_ITEMS = {
+    "iron ore": "iron-ore",
+    "copper ore": "copper-ore",
+    "coal": "coal",
+    "stone": "stone",
+    "wood": "wood",
+}
+_GATHER_PATTERN = re.compile(
+    r"\b(?:mine|gather|chop|collect)\s+(?:me\s+)?(\d{1,4})\s+"
+    r"(?:pieces of\s+)?(iron ore|copper ore|coal|stone|wood)\b"
+)
+
+
+def hand_gather_request(text: str) -> tuple[str, int] | None:
+    """A request to hand-gather a count of one raw material, if it is one."""
+
+    match = _GATHER_PATTERN.search(text)
+    if match is None:
+        return None
+    return _GATHER_ITEMS[match.group(2)], int(match.group(1))
+
+
 def fresh_start_stop(text: str) -> str:
     """The opening phase an early job ends at, or "" for the whole start."""
+
+    gather = hand_gather_request(text)
+    if gather is not None:
+        return f"gather:{gather[0]}"
 
     for phase, terms in _FRESH_START_STOPS:
         if any(term in text for term in terms):

@@ -272,6 +272,22 @@ class FreshStartTest(unittest.TestCase):
             mentions_fresh_start("add 4 more steam engines with their boilers")
         )
 
+    def test_a_counted_raw_material_is_gathered_by_hand(self) -> None:
+        bridge = FakeBridge()
+        supervisor, _ = self.supervisor(bridge)
+        text = "Mine 50 iron ore for me"
+        decision = RuleBasedReasoner().decide(*order(text), [])
+        self.assertEqual(decision.completion_target, "gather:iron-ore")
+        mission = supervisor.stage_from_decision(*order(text), decision)
+        saved = FreshStartProgressStore(self.store).load(mission.spec.id)
+        self.assertEqual(saved["stop_after"], "gather")
+        self.assertEqual(saved["gather"], {"iron-ore": 50})
+        too_many = RuleBasedReasoner().decide(*order("mine 5000 coal"), [])
+        with self.assertRaisesRegex(MissionEngineError, "by hand in one go"):
+            self.supervisor(FakeBridge())[0].stage_from_decision(
+                *order("mine 5000 coal"), too_many
+            )
+
     def test_the_stop_phase_is_saved_with_the_staged_start(self) -> None:
         bridge = FakeBridge()
         supervisor, _ = self.supervisor(bridge)

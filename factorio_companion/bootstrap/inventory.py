@@ -265,6 +265,13 @@ def _prepare_inventory_build(
         projection_inventory["burner-mining-drill"] = max(
             0, projection_inventory.get("burner-mining-drill", 0) - 1
         )
+    # Raw ore asked for as ore is mined and kept, never smelted.
+    held = dict(bootstrap_inventory)
+    kept_ore = {
+        name: max(0, int(targets.get(name, 0)) - int(held.get(name, 0)))
+        for name in ("iron-ore", "copper-ore")
+    }
+    targets = {name: count for name, count in targets.items() if name not in kept_ore}
     projection = project_hand_crafting(
         catalog, targets, initial_inventory=projection_inventory
     )
@@ -307,8 +314,8 @@ def _prepare_inventory_build(
     mine_amounts = {
         "iron-plate": iron_plates - iron_ore,
         "copper-plate": copper_plates - copper_ore,
-        "iron-ore": iron_ore,
-        "copper-ore": copper_ore,
+        "iron-ore": iron_ore + kept_ore["iron-ore"],
+        "copper-ore": copper_ore + kept_ore["copper-ore"],
         "stone": projection.boundary_items.get("stone", 0)
         + ((TEMPORARY_FURNACE_COUNT - 1) * 5 if build_temporary_furnaces else 0),
         "coal": projection.boundary_items.get("coal", 0)
