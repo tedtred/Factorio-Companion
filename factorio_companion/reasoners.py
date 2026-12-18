@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -102,8 +103,15 @@ OPENAI_DECISION_TOOLS = [
         "description": (
             "Draft a long-lived mission when the player asks for a multi-stage outcome "
             "that requires technology progression, several factories, or ongoing replanning. "
-            "Only rocket_launch, rail_outpost and legacy_catalog_campaign expand into "
-            "several stages. Every other kind builds exactly one production line for "
+            "Use fresh_start when nothing is built yet (no supply depot) and the "
+            "player wants the game started for them: start a base, mine or smelt "
+            "the first ore by hand, place the first burner drills and furnaces, "
+            "or set up the first steam power. It surveys on foot, mines and "
+            "crafts by hand, satisfies the plate-crafting research triggers, and "
+            "builds steam power, a lab, a supply depot, electric mining and "
+            "smelting; it works in the base game only and needs no depot. "
+            "Only rocket_launch, rail_outpost, legacy_catalog_campaign and "
+            "fresh_start expand into several stages. Every other kind builds exactly one production line for "
             "completion_target at completion_amount per minute, so never promise "
             "more than that in the reply."
         ),
@@ -123,6 +131,7 @@ OPENAI_DECISION_TOOLS = [
                         "production_campaign",
                         "rail_outpost",
                         "legacy_catalog_campaign",
+                        "fresh_start",
                     ],
                 },
                 "architecture": {
@@ -291,8 +300,12 @@ def _observation_tool(name: str, description: str) -> dict[str, Any]:
 
 
 OPENAI_OBSERVATION_TOOLS = [
-    _observation_tool("inspect_factory", "Inspect a bounded overview of the player's current factory."),
-    _observation_tool("inspect_production", "Inspect recent item and fluid production rates."),
+    _observation_tool(
+        "inspect_factory", "Inspect a bounded overview of the player's current factory."
+    ),
+    _observation_tool(
+        "inspect_production", "Inspect recent item and fluid production rates."
+    ),
     _observation_tool(
         "inspect_power",
         "Inspect electric-network health, power sources and machine power status.",
@@ -305,9 +318,16 @@ OPENAI_OBSERVATION_TOOLS = [
         "power sources exist. Call this before answering or acting on any "
         "request about existing machines.",
     ),
-    _observation_tool("inspect_logistics", "Inspect companion supplies and logistic-network availability."),
-    _observation_tool("inspect_workers", "Inspect companion workers, assignments, and blockers."),
-    _observation_tool("inspect_threats", "Inspect pollution and nearby enemy pressure."),
+    _observation_tool(
+        "inspect_logistics",
+        "Inspect companion supplies and logistic-network availability.",
+    ),
+    _observation_tool(
+        "inspect_workers", "Inspect companion workers, assignments, and blockers."
+    ),
+    _observation_tool(
+        "inspect_threats", "Inspect pollution and nearby enemy pressure."
+    ),
 ]
 
 
@@ -367,9 +387,7 @@ class ReasonerDecision:
             mission_surface=str(data.get("mission_surface", "")),
             allow_research=bool(data.get("allow_research", True)),
             mission_architecture=str(
-                data.get("mission_architecture")
-                or data.get("architecture")
-                or "auto"
+                data.get("mission_architecture") or data.get("architecture") or "auto"
             ),
             site_operation=str(data.get("site_operation", "")),
             site_target=str(data.get("site_target", "")),
@@ -402,11 +420,11 @@ class Reasoner(Protocol):
         event: BridgeEvent,
         snapshot: WorldSnapshot,
         active_executions: list,
-    ) -> ReasonerDecision:
-        ...
+    ) -> ReasonerDecision: ...
 
-    def interpret_order(self, event: BridgeEvent, snapshot: WorldSnapshot) -> BuildIntent:
-        ...
+    def interpret_order(
+        self, event: BridgeEvent, snapshot: WorldSnapshot
+    ) -> BuildIntent: ...
 
 
 class RuleBasedReasoner:
@@ -451,9 +469,15 @@ class RuleBasedReasoner:
             target = "rocket-launch" if _mentions_rocket_launch(lowered) else ""
             rail_outpost = _mentions_rail_outpost(lowered)
             legacy_campaign = _mentions_legacy_catalog_campaign(lowered)
+            fresh_start = not legacy_campaign and mentions_fresh_start(lowered)
+            if fresh_start:
+                target = fresh_start_stop(lowered)
+                rail_outpost = False
             kind = (
                 "legacy_catalog_campaign"
                 if legacy_campaign
+                else MISSION_KIND_FRESH_START
+                if fresh_start
                 else "rocket_launch"
                 if target
                 else "rail_outpost"
@@ -465,7 +489,9 @@ class RuleBasedReasoner:
             return ReasonerDecision(
                 intent="create_mission",
                 reply=(
-                    "I can manage that as an approval-gated mission. I will plan each "
+                    _FRESH_START_REPLIES[target.split(":")[0]]
+                    if fresh_start
+                    else "I can manage that as an approval-gated mission. I will plan each "
                     "stage from the force's live capabilities and pause if the strategy "
                     "needs to leave the approved envelope."
                 ),
@@ -473,6 +499,8 @@ class RuleBasedReasoner:
                 title=(
                     "Base 1.0 autonomous factory campaign"
                     if legacy_campaign
+                    else _FRESH_START_TITLES[target.split(":")[0]]
+                    if fresh_start
                     else "Launch a rocket"
                     if target
                     else "North ore rail outpost"
@@ -483,7 +511,13 @@ class RuleBasedReasoner:
                 mission_kind=kind,
                 mission_objective=text,
                 completion_target=target,
-                completion_amount=1.0 if target else 0.0,
+                completion_amount=(
+                    float((hand_gather_request(lowered) or ("", 0))[1])
+                    if fresh_start
+                    else 1.0
+                    if target
+                    else 0.0
+                ),
                 allow_research=True,
                 mission_architecture=_architecture_from_text(lowered),
             )
@@ -498,10 +532,18 @@ class RuleBasedReasoner:
             confidence=0.82,
         )
 
-    def interpret_order(self, event: BridgeEvent, snapshot: WorldSnapshot) -> BuildIntent:
+    def interpret_order(
+        self, event: BridgeEvent, snapshot: WorldSnapshot
+    ) -> BuildIntent:
         decision = self.decide(event, snapshot, [])
-        goal = "blue_science" if decision.skill == "progress_to_blue_science" else decision.skill
-        return BuildIntent(goal=goal, title=decision.title or "Factory task", rationale=decision.reply)
+        goal = (
+            "blue_science"
+            if decision.skill == "progress_to_blue_science"
+            else decision.skill
+        )
+        return BuildIntent(
+            goal=goal, title=decision.title or "Factory task", rationale=decision.reply
+        )
 
 
 class OpenAIReasoner:
@@ -539,13 +581,22 @@ class OpenAIReasoner:
         player_index = int(event.payload.get("player_index", 0))
         player = snapshot.player_for_event(event)
         force = player.force if player else str(event.payload.get("force", "player"))
-        surface = player.surface if player else str(event.payload.get("surface", "nauvis"))
-        conversation = self.state_store.recent_conversation(player_index, 10) if self.state_store else []
+        surface = (
+            player.surface if player else str(event.payload.get("surface", "nauvis"))
+        )
+        conversation = (
+            self.state_store.recent_conversation(player_index, 10)
+            if self.state_store
+            else []
+        )
         if conversation and conversation[-1] == {"role": "user", "content": text}:
             conversation = conversation[:-1]
         memories = self.state_store.memories(player_index) if self.state_store else {}
         observations = (
-            [item.to_dict() for item in self.state_store.latest_observations(player_index, 6)]
+            [
+                item.to_dict()
+                for item in self.state_store.latest_observations(player_index, 6)
+            ]
             if self.state_store
             else []
         )
@@ -644,9 +695,7 @@ class OpenAIReasoner:
             observation_tools = self.tool_registry.schemas(observation_names)
         else:
             observation_tools = list(OPENAI_OBSERVATION_TOOLS)
-            observation_names = tuple(
-                str(tool["name"]) for tool in observation_tools
-            )
+            observation_names = tuple(str(tool["name"]) for tool in observation_tools)
 
         payload = {
             "model": self.model,
@@ -704,18 +753,31 @@ class OpenAIReasoner:
         data = _extract_output_json(raw)
         decision = ReasonerDecision.from_dict(data)
         if decision.intent == "create_task" and not decision.skill:
-            return ReasonerDecision("ask_clarifying_question", "Which factory goal should I work on?", "", "", 0.0)
+            return ReasonerDecision(
+                "ask_clarifying_question",
+                "Which factory goal should I work on?",
+                "",
+                "",
+                0.0,
+            )
         return decision
 
-    def interpret_order(self, event: BridgeEvent, snapshot: WorldSnapshot) -> BuildIntent:
+    def interpret_order(
+        self, event: BridgeEvent, snapshot: WorldSnapshot
+    ) -> BuildIntent:
         decision = self.decide(event, snapshot, [])
-        return BuildIntent(goal=decision.skill, title=decision.title, rationale=decision.reply)
+        return BuildIntent(
+            goal=decision.skill, title=decision.title, rationale=decision.reply
+        )
 
     def _post_response(self, payload: dict) -> dict:
         request = urllib.request.Request(
             "https://api.openai.com/v1/responses",
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+            },
             method="POST",
         )
         try:
@@ -723,7 +785,9 @@ class OpenAIReasoner:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"OpenAI Responses API error {exc.code}: {detail}") from exc
+            raise RuntimeError(
+                f"OpenAI Responses API error {exc.code}: {detail}"
+            ) from exc
 
 
 class ClaudeReasoner(OpenAIReasoner):
@@ -772,8 +836,12 @@ class UnconfiguredExternalReasoner:
             "or FC_REASONER=claude with ANTHROPIC_API_KEY."
         )
 
-    def interpret_order(self, event: BridgeEvent, snapshot: WorldSnapshot) -> BuildIntent:
-        raise RuntimeError(f"Reasoner provider '{self.provider_name}' is not configured.")
+    def interpret_order(
+        self, event: BridgeEvent, snapshot: WorldSnapshot
+    ) -> BuildIntent:
+        raise RuntimeError(
+            f"Reasoner provider '{self.provider_name}' is not configured."
+        )
 
 
 class ResilientReasoner:
@@ -790,14 +858,20 @@ class ResilientReasoner:
         try:
             return self.primary.decide(event, snapshot, active_executions or [])
         except Exception as exc:
-            LOGGER.warning("Primary reasoner failed; using deterministic fallback: %s", exc)
+            LOGGER.warning(
+                "Primary reasoner failed; using deterministic fallback: %s", exc
+            )
             return self.fallback.decide(event, snapshot, active_executions or [])
 
-    def interpret_order(self, event: BridgeEvent, snapshot: WorldSnapshot) -> BuildIntent:
+    def interpret_order(
+        self, event: BridgeEvent, snapshot: WorldSnapshot
+    ) -> BuildIntent:
         try:
             return self.primary.interpret_order(event, snapshot)
         except Exception as exc:
-            LOGGER.warning("Primary reasoner failed; using deterministic fallback: %s", exc)
+            LOGGER.warning(
+                "Primary reasoner failed; using deterministic fallback: %s", exc
+            )
             return self.fallback.interpret_order(event, snapshot)
 
 
@@ -870,7 +944,9 @@ def _title_for_skill(skill: str, text: str) -> str:
 def _extract_output_json(response: dict) -> dict:
     for item in response.get("output", []):
         if item.get("type") == "function_call":
-            return _decision_from_tool_call(item.get("name", ""), item.get("arguments", "{}"))
+            return _decision_from_tool_call(
+                item.get("name", ""), item.get("arguments", "{}")
+            )
     if "output_text" in response:
         return json.loads(response["output_text"])
     for item in response.get("output", []):
@@ -883,7 +959,13 @@ def _extract_output_json(response: dict) -> dict:
 def _decision_from_tool_call(name: str, arguments: str) -> dict:
     args = json.loads(arguments or "{}")
     if name == "reply":
-        return {"intent": "reply", "reply": args.get("reply", ""), "skill": "", "title": "", "confidence": 1}
+        return {
+            "intent": "reply",
+            "reply": args.get("reply", ""),
+            "skill": "",
+            "title": "",
+            "confidence": 1,
+        }
     if name == "site_work":
         return {
             "intent": "site_work",
@@ -989,7 +1071,13 @@ def _decision_from_tool_call(name: str, arguments: str) -> dict:
             "confidence": 1,
         }
     if name == "update_task":
-        return {"intent": "reply", "reply": args.get("reply", ""), "skill": "", "title": "", "confidence": 0.5}
+        return {
+            "intent": "reply",
+            "reply": args.get("reply", ""),
+            "skill": "",
+            "title": "",
+            "confidence": 0.5,
+        }
     if name == "revise_plan":
         return {
             "intent": "revise_plan",
@@ -1004,7 +1092,9 @@ def _decision_from_tool_call(name: str, arguments: str) -> dict:
 
 
 def _snapshot_summary(snapshot: WorldSnapshot, player_index: int) -> dict[str, Any]:
-    player = next((value for value in snapshot.players if value.index == player_index), None)
+    player = next(
+        (value for value in snapshot.players if value.index == player_index), None
+    )
     return {
         "tick": snapshot.tick,
         "paused": snapshot.paused,
@@ -1093,8 +1183,126 @@ def _architecture_from_text(text: str) -> str:
     return "auto"
 
 
+MISSION_KIND_FRESH_START = "fresh_start"
+_FRESH_START_TITLES = {
+    "": "Start a base",
+    "starter": "First plates by hand",
+    "power": "Steam power from nothing",
+    "gather": "Gather by hand",
+}
+_FRESH_START_REPLIES = {
+    "": (
+        "I can start the base from nothing. Approve the mission and I "
+        "will survey on foot, mine and smelt the first plates by hand, "
+        "then build steam power, a supply depot, electric mining and "
+        "smelting."
+    ),
+    "starter": (
+        "I can do that from nothing. Approve the mission and I will survey on "
+        "foot, mine by hand, set a burner drill and stone furnaces on the ore "
+        "and smelt the first plates, then stop there."
+    ),
+    "power": (
+        "I can do that from nothing. Approve the mission and I will mine and "
+        "smelt the first plates by hand, then build a boiler and steam "
+        "engines by the water, and stop there."
+    ),
+    "gather": (
+        "I can gather that by hand. Approve the mission and I will find the "
+        "nearest patch on foot, mine it and hold what I mined."
+    ),
+}
+_FRESH_START_TERMS = (
+    "start a base",
+    "start my base",
+    "start the base",
+    "start a new base",
+    "start a factory",
+    "start my factory",
+    "start from scratch",
+    "start from nothing",
+    "get me started",
+    "get the base started",
+    "bootstrap",
+    "starter base",
+)
+
+
+# One early job on an empty world is the opening run up to a phase and held
+# there. The value is the phase the fresh start stops after.
+_FRESH_START_STOPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "power",
+        (
+            "set up steam power",
+            "build steam power",
+            "get steam power",
+            "steam power going",
+            "steam power running",
+        ),
+    ),
+    (
+        "starter",
+        (
+            "set up burner mining drill",
+            "place burner mining drill",
+            "build burner mining drill",
+            "set up a burner mining drill",
+            "plates, i have nothing",
+            "plates by hand",
+            "first plates",
+            "plates from scratch",
+            "plates from nothing",
+        ),
+    ),
+)
+
+
+_GATHER_ITEMS = {
+    "iron ore": "iron-ore",
+    "copper ore": "copper-ore",
+    "coal": "coal",
+    "stone": "stone",
+    "wood": "wood",
+}
+_GATHER_PATTERN = re.compile(
+    r"\b(?:mine|gather|chop|collect)\s+(?:me\s+)?(\d{1,4})\s+"
+    r"(?:pieces of\s+)?(iron ore|copper ore|coal|stone|wood)\b"
+)
+
+
+def hand_gather_request(text: str) -> tuple[str, int] | None:
+    """A request to hand-gather a count of one raw material, if it is one."""
+
+    match = _GATHER_PATTERN.search(text)
+    if match is None:
+        return None
+    return _GATHER_ITEMS[match.group(2)], int(match.group(1))
+
+
+def fresh_start_stop(text: str) -> str:
+    """The opening phase an early job ends at, or "" for the whole start."""
+
+    gather = hand_gather_request(text)
+    if gather is not None:
+        return f"gather:{gather[0]}"
+
+    for phase, terms in _FRESH_START_STOPS:
+        if any(term in text for term in terms):
+            return phase
+    return ""
+
+
+def mentions_fresh_start(text: str) -> bool:
+    return any(term in text for term in _FRESH_START_TERMS) or bool(
+        fresh_start_stop(text)
+    )
+
+
 def is_mission_request(text: str) -> bool:
     if _mentions_legacy_catalog_campaign(text):
+        return True
+    if mentions_fresh_start(text):
         return True
     if _mentions_rocket_launch(text):
         return True

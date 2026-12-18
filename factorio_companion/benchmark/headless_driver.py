@@ -36,6 +36,7 @@ COMPANION_MODS = ("factorio-companion", "factorio-companion-test-helper")
 FRESH_MARKER_MOD = ROOT / "mods" / "factorio-companion-fresh-test-marker_2.0.0"
 FRESH_MARKER = "factorio-companion-fresh-test-marker"
 FRESH_MAP_GEN_SETTINGS = "map-gen-settings-fresh.json"
+BUNDLED_EXPANSION_MODS = ("elevated-rails", "quality", "space-age", "recycler")
 ORDER_ID = 900_001
 PENDING_MISSION = frozenset({"drafted", "awaiting_approval"})
 TERMINAL_MISSION = frozenset({"complete", "blocked", "cancelled"})
@@ -227,10 +228,17 @@ class HeadlessDriver:
         if fresh:
             names.append(FRESH_MARKER)
         mod_list = {
-            "mods": [
-                {"name": name, "enabled": True} for name in dict.fromkeys(names)
-            ]
+            "mods": [{"name": name, "enabled": True} for name in dict.fromkeys(names)]
         }
+        if fresh:
+            # Factorio enables every bundled mod the list does not name. A
+            # fresh world is the game the pack says it is, so the expansion
+            # mods a pack leaves out are switched off.
+            mod_list["mods"].extend(
+                {"name": name, "enabled": False}
+                for name in BUNDLED_EXPANSION_MODS
+                if name not in names
+            )
         (scenario.mods / "mod-list.json").write_text(
             json.dumps(mod_list, indent=2), encoding="utf-8"
         )
@@ -241,6 +249,12 @@ class HeadlessDriver:
         task: BenchmarkTask,
         transcript: TaskTranscript,
     ) -> None:
+        if task.world == "fresh":
+            # The fixture site sets the game speed; a fresh world has no
+            # fixture, so the helper's watch mode sets it instead.
+            watching = scenario.remote(HELPER, "watch", {"speed": 64})
+            if not watching.get("ok"):
+                raise RuntimeError(f"could not set the game speed: {watching}")
         for step in expand_setup(task.setup):
             result = scenario.remote(HELPER, "mutate", step)
             if not result.get("ok"):
@@ -275,7 +289,42 @@ class HeadlessDriver:
             ),
             wrap_reasoner=record,
         )
+        earlier_ids: set[str] = set()
         try:
+            for number, earlier in enumerate(task.before, start=1):
+                orders.execute(
+                    PlayerOrder(
+                        text=earlier,
+                        player_index=1,
+                        force="player",
+                        surface="nauvis",
+                        order_id=ORDER_ID + 1000 + number,
+                        player_name="benchmark-player",
+                        position_x=task.standing_at[0],
+                        position_y=task.standing_at[1],
+                    )
+                )
+                # A long wait inside an earlier request, such as research, is
+                # not a stall: only its end or the timeout moves on.
+                self._drive(
+                    scenario, bridge, runtime, task, transcript, stall_seconds=600.0
+                )
+                if transcript.timed_out:
+                    raise RuntimeError(f"earlier request timed out: {earlier}")
+                self.log(f"{task.id}: finished earlier request: {earlier}")
+            if task.before:
+                # Only the scored request is scored: forget what the earlier
+                # ones said, decided and built.
+                bridge.messages.clear()
+                for recorder in recorders:
+                    recorder.decisions.clear()
+                earlier_ids.update(m.spec.id for m in bridge.missions())
+                earlier_ids.update(e.id for e in bridge.executions())
+                earlier_ids.update(
+                    str(plan.get("id") or plan.get("plan_id") or "")
+                    for plan in bridge.plans()
+                )
+                transcript.probe_before = self._probe(scenario, probe_spec)
             result = orders.execute(
                 PlayerOrder(
                     text=task.request,
@@ -304,6 +353,17 @@ class HeadlessDriver:
             transcript.replies = [value for value in bridge.messages if value]
             transcript.decisions = [*recorders[0].decisions, *supervisor_records]
             self._collect_state(bridge, transcript)
+            transcript.missions = [
+                value for value in transcript.missions if value["id"] not in earlier_ids
+            ]
+            transcript.executions = [
+                value
+                for value in transcript.executions
+                if value["id"] not in earlier_ids
+            ]
+            transcript.plans = [
+                value for value in transcript.plans if value["id"] not in earlier_ids
+            ]
             self._collect_usage(store, transcript)
             try:
                 transcript.probe_after = self._probe(scenario, probe_spec)
@@ -320,7 +380,10 @@ class HeadlessDriver:
         runtime: Any,
         task: BenchmarkTask,
         transcript: TaskTranscript,
+        *,
+        stall_seconds: float | None = None,
     ) -> None:
+        stall_after = self.stall_seconds if stall_seconds is None else stall_seconds
         deadline = time.monotonic() + task.timeout_seconds
         last_signature = ""
         last_change = time.monotonic()
@@ -345,8 +408,10 @@ class HeadlessDriver:
                 return
             signature = json.dumps(
                 [
-                    [(m.spec.id, m.status.value, m.current_stage_id, m.blocker)
-                     for m in missions],
+                    [
+                        (m.spec.id, m.status.value, m.current_stage_id, m.blocker)
+                        for m in missions
+                    ],
                     [
                         (
                             e.id,
@@ -372,7 +437,7 @@ class HeadlessDriver:
                     f"{[m.status.value for m in missions]} executions "
                     f"{[e.phase.value for e in executions]}"
                 )
-            if now - last_change > self.stall_seconds:
+            if now - last_change > stall_after:
                 return
             if now > deadline:
                 transcript.timed_out = True
@@ -409,9 +474,11 @@ class HeadlessDriver:
                     "current_stage_id": mission.current_stage_id,
                     "blocker": mission.blocker,
                     "stages": [
-                        {"id": stage.id, "kind": stage.kind, "status": str(
-                            getattr(stage.status, "value", stage.status)
-                        )}
+                        {
+                            "id": stage.id,
+                            "kind": stage.kind,
+                            "status": str(getattr(stage.status, "value", stage.status)),
+                        }
                         for stage in mission.stages
                     ],
                 }
@@ -463,7 +530,9 @@ class HeadlessDriver:
                 transcript.input_tokens += int(usage.get("input_tokens", 0))
                 transcript.output_tokens += int(usage.get("output_tokens", 0))
             transcript.tool_calls = int(
-                store.connection.execute("SELECT COUNT(*) FROM tool_traces").fetchone()[0]
+                store.connection.execute("SELECT COUNT(*) FROM tool_traces").fetchone()[
+                    0
+                ]
             )
         except Exception:
             return

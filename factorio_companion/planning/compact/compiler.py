@@ -76,6 +76,26 @@ from .types import (
 CANDIDATES_PER_FALLBACK_ANCHOR = 3
 
 
+def _is_natural_obstacle(value: Any) -> bool:
+    return (
+        str(value.get("type", "")) in {"tree", "simple-entity"}
+        and str(value.get("force", "neutral")) == "neutral"
+    )
+
+
+def _goal_clears_natural(goal: GoalSpec) -> bool:
+    """Whether the goal's own blocker list already leaves trees and rocks out.
+
+    A mission allowed to gather declares its site blockers without them. A
+    goal that declares none, or still lists them, keeps every live blocker.
+    """
+
+    declared = goal.constraints.get("site_blockers")
+    if not declared:
+        return False
+    return not any(_is_natural_obstacle(value) for value in declared)
+
+
 class CompactSolidProductionCompiler:
     """Compile enabled one-to-three-item recipe graphs through BlueprintIR."""
 
@@ -116,7 +136,12 @@ class CompactSolidProductionCompiler:
             goal, prepared, started, planner_workers
         )
         site = self._site_constraints(
-            snapshot, endpoints, allocations, fluid_endpoints, district_size
+            snapshot,
+            endpoints,
+            allocations,
+            fluid_endpoints,
+            district_size,
+            clear_natural=_goal_clears_natural(goal),
         )
         return self._compile_ranked_candidates(
             goal,
@@ -266,9 +291,18 @@ class CompactSolidProductionCompiler:
         allocations: tuple[InputAllocation, ...],
         fluid_endpoints: tuple[FluidEndpoint, ...],
         district_size: int,
+        *,
+        clear_natural: bool = False,
     ) -> CompactSiteConstraints:
         site_context = snapshot.site_context or {}
-        blocked = site_blocker_tiles(site_context.get("blockers") or ())
+        live_blockers = site_context.get("blockers") or ()
+        if clear_natural:
+            # The mission may clear trees and rocks under its own footprint,
+            # so they do not rule a site out.
+            live_blockers = [
+                value for value in live_blockers if not _is_natural_obstacle(value)
+            ]
+        blocked = site_blocker_tiles(live_blockers)
         blocked.update(site_blocker_tiles(site_context.get("power_poles") or ()))
         allocated_endpoint_ids = {
             allocation.endpoint_id

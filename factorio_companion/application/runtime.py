@@ -43,6 +43,7 @@ class CompanionRuntime:
         actions_per_step: int = 8,
         reconciliation_seconds: float = 30,
         clock: Callable[[], float] = time.monotonic,
+        driven_elsewhere: Callable[[ExecutionState], bool] | None = None,
     ) -> None:
         if event_limit <= 0 or work_limit <= 0 or actions_per_step <= 0:
             raise ValueError("runtime bounds must be positive")
@@ -59,6 +60,9 @@ class CompanionRuntime:
         self._actions_per_step = min(32, actions_per_step)
         self._reconciliation_seconds = reconciliation_seconds
         self._clock = clock
+        # Executions a mission lifecycle steps itself, such as a fresh start's
+        # hand mining. Stepping them here as well would use the wrong worker.
+        self._driven_elsewhere = driven_elsewhere or (lambda _execution: False)
         self._active: dict[str, ExecutionState] = {}
         self._next_reconciliation = clock() + reconciliation_seconds
 
@@ -66,6 +70,8 @@ class CompanionRuntime:
         page = self._events.poll(after=0, limit=self._event_limit)
         processed = self._process_events(page.events)
         advanced = self._advance_active()
+        if self._mission_lifecycle is not None:
+            self._mission_lifecycle.tick()
         reconciled = 0
         missions_reconciled = 0
         now = self._clock()
@@ -140,7 +146,7 @@ class CompanionRuntime:
         advanced = 0
         for execution_id in tuple(sorted(self._active)):
             execution = self._active[execution_id]
-            if execution.terminal:
+            if execution.terminal or self._driven_elsewhere(execution):
                 self._active.pop(execution_id, None)
                 continue
             # Step every unfinished package, not just the first: packages run

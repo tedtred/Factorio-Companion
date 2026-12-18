@@ -1,6 +1,52 @@
 local _ENV = require("fc.runtime_environment")
 
-function worker_build_entity(worker, surface, force, action)
+-- Mine the trees and rocks the approved plan lists as standing under this
+-- build. Only neutral natural entities named in the plan's own clearance
+-- list are touched, and only from within the worker's reach.
+function worker_clear_planned_natural(worker, surface, plan, action)
+  if plan == nil or not mission_api.plan_allows_natural_clearance(plan) then
+    return 0
+  end
+  local position = table_to_position(action.position)
+  if position == nil or
+    distance(worker.position, position) > WORKER_REACH_DISTANCE then
+    return 0
+  end
+  local box = mission_api.planned_collision_box({
+    name = tostring(action.entity or ""),
+    position = action.position,
+    direction = action.direction
+  })
+  local inventory = worker.get_main_inventory()
+  if box == nil or inventory == nil or not inventory.valid then
+    return 0
+  end
+  local clearances = (plan.mission_quote or {}).natural_clearances or {}
+  local cleared = 0
+  for _, entity in ipairs(surface.find_entities_filtered({
+    area = {{box.left, box.top}, {box.right, box.bottom}},
+    type = {"tree", "simple-entity"}
+  })) do
+    for _, clearance in ipairs(clearances) do
+      if mission_api.natural_clearance_matches(clearance, entity) then
+        local ok_mine, mined = pcall(function()
+          return entity.mine({
+            inventory = inventory,
+            force = true,
+            raise_destroyed = true
+          })
+        end)
+        if ok_mine and mined == true then
+          cleared = cleared + 1
+        end
+        break
+      end
+    end
+  end
+  return cleared
+end
+
+function worker_build_entity(worker, surface, force, action, plan)
   local entity_name = tostring(action.entity or "")
   local item_name = tostring(action.item or entity_name)
   local position = table_to_position(action.position)
@@ -47,6 +93,7 @@ function worker_build_entity(worker, surface, force, action)
     return false, "worker is missing " .. item_name
   end
   local direction = tonumber(action.direction) or defines.direction.north
+  worker_clear_planned_natural(worker, surface, plan, action)
   local can_place = surface.can_place_entity({
     name = entity_name,
     position = position,

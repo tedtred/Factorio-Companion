@@ -24,7 +24,9 @@ TERMINAL_MISSION_OK = frozenset({"completed", "complete"})
 
 
 def committed_actions(transcript: TaskTranscript) -> int:
-    return sum(int(value.get("committed_actions", 0)) for value in transcript.executions)
+    return sum(
+        int(value.get("committed_actions", 0)) for value in transcript.executions
+    )
 
 
 def built_entities(transcript: TaskTranscript) -> int:
@@ -49,7 +51,9 @@ def classify(transcript: TaskTranscript) -> Outcome:
         ):
             return Outcome.DONE_VERIFIED
         if committed > 0:
-            return Outcome.TIMEOUT if _still_working(transcript) else Outcome.PARTIAL_BUILD
+            return (
+                Outcome.TIMEOUT if _still_working(transcript) else Outcome.PARTIAL_BUILD
+            )
     intents = [str(value.get("intent", "")) for value in transcript.decisions]
     if committed == 0:
         if any(intent in REFUSE_INTENTS for intent in intents):
@@ -161,9 +165,7 @@ def _check_entity_delta(
     )
     low = params.get("min")
     high = params.get("max")
-    passed = (low is None or delta >= int(low)) and (
-        high is None or delta <= int(high)
-    )
+    passed = (low is None or delta >= int(low)) and (high is None or delta <= int(high))
     subject = params.get("name") or params.get("type") or "entities"
     return passed, f"{subject} changed by {delta:+d} (wanted {low}..{high})"
 
@@ -174,9 +176,7 @@ def _check_entity_count(
     count = _count(transcript.probe_after, params)
     low = params.get("min")
     high = params.get("max")
-    passed = (low is None or count >= int(low)) and (
-        high is None or count <= int(high)
-    )
+    passed = (low is None or count >= int(low)) and (high is None or count <= int(high))
     subject = params.get("name") or params.get("type") or "entities"
     return passed, f"{subject} count is {count} (wanted {low}..{high})"
 
@@ -241,7 +241,27 @@ def _check_probe(
     return passed, f"{key} is {value:g} (wanted {low}..{high})"
 
 
+def _check_mission_status(
+    params: dict[str, Any], transcript: TaskTranscript
+) -> tuple[bool, str]:
+    """Every mission ended in the wanted status (``completed`` by default).
+
+    Finished plans do not prove a finished mission: a mission of many plans
+    can stop between two of them with every plan so far complete.
+    """
+
+    wanted = str(params.get("status", "completed"))
+    statuses = [str(value.get("status", "")) for value in transcript.missions]
+    if not statuses:
+        return False, "no mission was staged"
+    return (
+        all(value == wanted for value in statuses),
+        f"missions ended as {statuses}, wanted {wanted}",
+    )
+
+
 CHECKS: dict[str, CheckFunction] = {
+    "mission_status": _check_mission_status,
     "probe": _check_probe,
     "reply_mentions": _check_reply_mentions,
     "production_rate": _check_production_rate,

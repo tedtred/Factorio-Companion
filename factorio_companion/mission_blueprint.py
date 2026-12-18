@@ -177,7 +177,9 @@ class MissionBlueprintCompiler:
             else self._expansion_zone(surface, player.position)
         )
         material_budget = self._material_budget(decision, catalog)
-        allowed_actions = ["construction", "configuration"]
+        # "gathering" lets a build clear the trees and rocks standing on its
+        # own footprint. Without it nothing can be sited on natural ground.
+        allowed_actions = ["construction", "configuration", "gathering"]
         if decision.allow_research:
             allowed_actions.append("research")
         envelope = MissionEnvelope(

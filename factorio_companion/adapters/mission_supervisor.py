@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any, Protocol
 
 from factorio_companion.adapters.mission_coordinator import MissionCoordinator
@@ -41,10 +42,17 @@ class MissionRuntimePort(Protocol):
 
 
 class LegacyMissionProgressAdapter:
-    def __init__(self, runtime: MissionRuntimePort) -> None:
+    def __init__(
+        self,
+        runtime: MissionRuntimePort,
+        skip: Callable[[str], bool] | None = None,
+    ) -> None:
         self._runtime = runtime
+        self._skip = skip or (lambda _mission_id: False)
 
     def handle_event(self, event: DurableEvent) -> None:
+        if self._skip(event.mission_id):
+            return
         self._runtime.handle_event(_legacy_event(event))
 
     def advance_mission(
@@ -53,6 +61,8 @@ class LegacyMissionProgressAdapter:
         *,
         reconsider: bool = False,
     ) -> MissionState | None:
+        if self._skip(mission_id):
+            return None
         return self._runtime.advance_mission(
             mission_id,
             reconsider=reconsider,
@@ -133,6 +143,7 @@ class EventDrivenMissionSupervisor:
         store: CompanionStateStore,
         telemetry: TelemetryPort | None = None,
         engine: MissionRuntimePort | None = None,
+        skip_mission: Callable[[str], bool] | None = None,
     ) -> None:
         self._missions = missions
         self._telemetry = telemetry
@@ -141,7 +152,8 @@ class EventDrivenMissionSupervisor:
             planner=ProceduralPlanner(),
             state_store=store,
         )
-        progress = LegacyMissionProgressAdapter(self._engine)
+        # Missions another lifecycle runs itself are left alone here.
+        progress = LegacyMissionProgressAdapter(self._engine, skip_mission)
         self._handle_event = HandleMissionEvent(progress)
         self._reconcile = ReconcileMission(missions, progress, telemetry)
 
@@ -160,6 +172,9 @@ class EventDrivenMissionSupervisor:
 
     def reconcile(self, limit: int = 100) -> int:
         return self._reconcile.execute(limit)
+
+    def tick(self) -> None:
+        return None
 
     def _increment(self, name: str, amount: float = 1) -> None:
         if self._telemetry is not None:

@@ -482,7 +482,10 @@ mission_api.planned_rail_dependent_placement_valid = function(
   return true
 end
 
-mission_api.plan_allows_natural_clearance = function(plan)
+-- proposal: the plan is only being checked for a player who has not approved
+-- its mission yet. Nothing is built from such a check, so the clearances the
+-- plan lists are taken as proposed. Building always needs the active grant.
+mission_api.plan_allows_natural_clearance = function(plan, proposal)
   local clearances =
     (plan.mission_quote or {}).natural_clearances or {}
   if #clearances == 0 then
@@ -492,6 +495,12 @@ mission_api.plan_allows_natural_clearance = function(plan)
   local mission_id = trim(plan.mission_id)
   local mission = state.missions[mission_id]
   local grant = state.mission_grants[mission_id]
+  if proposal == true and mission_id ~= "" and grant == nil then
+    return mission == nil or mission_api.value_in_list(
+      (mission.envelope or {}).allowed_actions,
+      "gathering"
+    )
+  end
   if mission == nil or grant == nil or grant.status ~= "active" or
     grant.envelope_hash ~= mission_api.envelope_hash(mission) or
     trim(plan.mission_envelope_hash) ~= grant.envelope_hash then
@@ -524,9 +533,10 @@ mission_api.planned_natural_clearance_valid = function(
   surface,
   force,
   plan,
-  ghost
+  ghost,
+  proposal
 )
-  if not mission_api.plan_allows_natural_clearance(plan) then
+  if not mission_api.plan_allows_natural_clearance(plan, proposal) then
     return false
   end
   local box = mission_api.planned_collision_box(ghost)
@@ -601,7 +611,8 @@ end
 
 function validate_plan_placements(
   plan,
-  allow_planned_natural_clearance
+  allow_planned_natural_clearance,
+  allow_proposed_natural_clearance
 )
   local surface = get_surface(plan.surface)
   local force = get_force(plan.force)
@@ -624,7 +635,8 @@ function validate_plan_placements(
         surface,
         force,
         plan,
-        ghost
+        ghost,
+        allow_proposed_natural_clearance
       ) then
       ok = true
       error_message = nil
@@ -699,7 +711,7 @@ function bridge_validate_plan(payload)
   if not ok then
     return {ok = false, error = error_message}
   end
-  local errors = validate_plan_placements(plan, true)
+  local errors = validate_plan_placements(plan, true, true)
   if #errors > 0 then
     return {ok = true, status = "blocked", errors = errors}
   end
