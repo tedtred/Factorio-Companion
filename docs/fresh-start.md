@@ -110,3 +110,7 @@ The start pauses, tells the player what is done, and carries on when asked to
 
 "Mine 50 iron ore for me" (also copper ore, coal, stone, wood, up to 400) is a
 hand-gathering job: survey, mine, hold, then pause. Passes headless in 92 s.
+
+"Research automation" on an empty world is the opening run up to its research
+phase (first plates, steam power, a lab, then automation and electric mining
+drills) and held there. Passes headless in 360 s.

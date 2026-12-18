@@ -1194,7 +1194,10 @@ def _plan_radius(plan: PlanRevision, center: Position) -> int:
     return min(BOOTSTRAP_RADIUS, max(96, int(math.ceil(extent + 8))))
 
 
-STOP_PHASES = frozenset({"starter", "power", "gather"})
+STOP_PHASES = frozenset({"starter", "power", "research", "gather"})
+# Technologies the opening researches on its way; asking for one of these on
+# an empty world is the opening run up to its research phase.
+OPENING_RESEARCH = ("automation", "electric mining drill", "electric-mining-drill")
 GATHERABLE = frozenset({"iron-ore", "copper-ore", "coal", "stone", "wood"})
 # The mission stage a gathering plan belongs to, by the phase reached.
 GATHER_STAGE = {
@@ -1215,6 +1218,11 @@ PAUSE_NOTES = {
     "power": (
         "Steam power is running. Say 'start a base' and I will carry on with "
         "the depot, electric mining and smelting."
+    ),
+    "research": (
+        "That research is done, with steam power and a lab running. Say "
+        "'start a base' and I will carry on with the depot, electric mining "
+        "and smelting."
     ),
     "gather": (
         "Say 'start a base' and I will carry on with the first plates, steam "
@@ -1291,6 +1299,22 @@ class FreshStartSupervisor:
             raise MissionEngineError(
                 "a rocket needs a working base first and nothing is built here "
                 f"yet. {START_HINT}"
+            )
+        wanted = str(event.payload.get("text", "")).lower()
+        if (
+            ("research" in wanted or "unlock" in wanted)
+            and any(name in wanted for name in OPENING_RESEARCH)
+            and self._unstarted(event, snapshot)
+        ):
+            return self.stage_from_decision(
+                event,
+                snapshot,
+                replace(
+                    decision,
+                    mission_kind=MISSION_KIND,
+                    completion_target="research",
+                    completion_amount=0.0,
+                ),
             )
         try:
             return self._inner.stage_from_decision(event, snapshot, decision)

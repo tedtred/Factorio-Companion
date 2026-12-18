@@ -288,6 +288,22 @@ class FreshStartTest(unittest.TestCase):
                 *order("mine 5000 coal"), too_many
             )
 
+    def test_opening_research_on_an_empty_world_is_a_start_to_research(self) -> None:
+        text = "Research automation"
+        decision = ReasonerDecision(
+            intent="create_mission",
+            reply="",
+            skill="",
+            title="",
+            mission_kind="technology_progression",
+        )
+        supervisor, inner = self.supervisor(FakeBridge())
+        mission = supervisor.stage_from_decision(*order(text), decision)
+        saved = FreshStartProgressStore(self.store).load(mission.spec.id)
+        self.assertEqual(saved["stop_after"], "research")
+        started, inner_started = self.supervisor(FakeBridge(depot=True))
+        self.assertEqual(started.stage_from_decision(*order(text), decision), "inner")
+
     def test_the_stop_phase_is_saved_with_the_staged_start(self) -> None:
         bridge = FakeBridge()
         supervisor, _ = self.supervisor(bridge)
