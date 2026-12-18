@@ -554,6 +554,13 @@ class FreshStartCampaign:
                 raise FreshStartBlocked("the smelting plan was not saved")
             yield from self._run_plan("smelting", lambda: smelting)
             yield from self._power_gate(site, engines)
+            kit = replace(smelting, required_items=dict(STARTER_KIT))
+            yield from self._replenish("kit", kit, site, observed, furnaces)
+            self._say(
+                "The depot now holds a starter kit of belts, inserters, poles "
+                "and assemblers for your first builds.",
+                f"fresh-start:{self.mission_id}:kit",
+            )
             yield from self._finalize(bootstrap.id)
             self._finish("plates")
 
@@ -1201,6 +1208,20 @@ def _plan_radius(plan: PlanRevision, center: Position) -> int:
     )
     return min(BOOTSTRAP_RADIUS, max(96, int(math.ceil(extent + 8))))
 
+
+# Building stock left in the depot when the start ends. A new base has no
+# mall, so without this every later build waits on belts and inserters that
+# nothing makes. It covers a first science line or a first mall.
+STARTER_KIT = {
+    "transport-belt": 400,
+    "underground-belt": 30,
+    "inserter": 30,
+    "long-handed-inserter": 10,
+    "iron-chest": 4,
+    "small-electric-pole": 40,
+    "assembling-machine-1": 8,
+    "wooden-chest": 6,
+}
 
 STOP_PHASES = frozenset({"starter", "power", "research", "gather"})
 # Technologies the opening researches on its way; asking for one of these on
