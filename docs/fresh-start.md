@@ -140,3 +140,10 @@ the 387 belts, 30 poles, 24 underground belts, 18 inserters and 6 assemblers
 the line needs. Stocking building materials on a young base is the next gap.
 The tree clearing itself has not run in a headless test yet, because the
 build never gets its materials.
+
+Result: `fresh.red-science-after-start` passes with the rule-based reasoner
+(977 s, 30.4 red science a minute verified). The start now ends by stocking a
+starter kit in the depot (belts, underground belts, inserters, long-handed
+inserters, poles, assemblers, chests), hand-crafted from the plate chests,
+so the first builds after it have their materials. Anything a later build
+needs beyond the kit still waits on the player or a mall.
