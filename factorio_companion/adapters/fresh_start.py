@@ -93,6 +93,10 @@ PHASES = (
 )
 STARTER_TRIGGER_TECHNOLOGIES = ("electronics", "steam-power")
 MISSION_RESEARCH_TECHNOLOGIES = ("automation", "electric-mining-drill")
+# Researched on top of the certified opening when the start comes from a
+# request. Without underground belts nothing built later can cross the long
+# belt lines the opening lays, so the base it leaves could not be extended.
+EXTRA_RESEARCH_TECHNOLOGIES = ("logistics",)
 MINING_RATES = {"iron-ore": 60.0, "copper-ore": 30.0, "coal": 30.0, "stone": 15.0}
 PLATE_RATES = {"iron-plate": 60.0, "copper-plate": 30.0}
 # Game ticks a technology or the power network may take to settle before the
@@ -729,8 +733,14 @@ class FreshStartCampaign:
         lab = _entity_position(power, "lab")
         graph = TechnologyGraph(self.bridge.technologies(self.force))
         capabilities = self.bridge.capabilities(self.force)
+        wanted = tuple(
+            str(name)
+            for name in self._mission().spec.constraints.get(
+                "allowed_technologies", MISSION_RESEARCH_TECHNOLOGIES
+            )
+        )
         research = graph.make_research_plan(
-            self.mission_id, MISSION_RESEARCH_TECHNOLOGIES, capabilities.fingerprint
+            self.mission_id, wanted, capabilities.fingerprint
         )
         packs = {
             str(name): int(count)
@@ -777,9 +787,7 @@ class FreshStartCampaign:
         )
         if str(queued.get("status", "")) not in {"queued", "already_researched"}:
             raise FreshStartBlocked(f"the research queue was rejected: {queued}")
-        yield from self._wait_for_technologies(
-            MISSION_RESEARCH_TECHNOLOGIES, "the first research"
-        )
+        yield from self._wait_for_technologies(wanted, "the first research")
         self._advance_stage()
         self._finish("research")
 
@@ -1382,7 +1390,16 @@ class FreshStartSupervisor:
             spec=replace(
                 mission.spec,
                 title="Start a base",
-                constraints={**mission.spec.constraints, "mission_kind": MISSION_KIND},
+                constraints={
+                    **mission.spec.constraints,
+                    "mission_kind": MISSION_KIND,
+                    "allowed_technologies": [
+                        *mission.spec.constraints.get(
+                            "allowed_technologies", MISSION_RESEARCH_TECHNOLOGIES
+                        ),
+                        *EXTRA_RESEARCH_TECHNOLOGIES,
+                    ],
+                },
             ),
         )
         response = self._bridge.stage_mission(mission)

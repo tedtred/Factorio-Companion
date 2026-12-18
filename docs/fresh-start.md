@@ -114,3 +114,20 @@ hand-gathering job: survey, mine, hold, then pause. Passes headless in 92 s.
 "Research automation" on an empty world is the opening run up to its research
 phase (first plates, steam power, a lab, then automation and electric mining
 drills) and held there. Passes headless in 360 s.
+
+## Red science after a fresh start (in progress)
+
+`fresh.red-science-after-start` asks for 30 red science a minute on the base a
+fresh start leaves. Found and fixed so far:
+
+- Ordinary missions could not clear trees; a natural map has about 1,600
+  around the base. They may now gather, and the compact layout search leaves
+  trees and rocks out when the mission's blocker list does.
+- The opening's long belt lines fence the plate chests in. Nothing can cross
+  them without underground belts, so a requested start also researches
+  logistics.
+
+Still open: the plan is laid out and routed, but the game refuses the belts
+that stand on trees. Natural clearance is only accepted for a mission that is
+already approved, and placement is validated before approval; execution also
+re-checks placement without clearance. That is the next piece.

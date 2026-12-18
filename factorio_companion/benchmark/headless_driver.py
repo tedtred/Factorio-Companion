@@ -304,7 +304,11 @@ class HeadlessDriver:
                         position_y=task.standing_at[1],
                     )
                 )
-                self._drive(scenario, bridge, runtime, task, transcript)
+                # A long wait inside an earlier request, such as research, is
+                # not a stall: only its end or the timeout moves on.
+                self._drive(
+                    scenario, bridge, runtime, task, transcript, stall_seconds=600.0
+                )
                 if transcript.timed_out:
                     raise RuntimeError(f"earlier request timed out: {earlier}")
                 self.log(f"{task.id}: finished earlier request: {earlier}")
@@ -376,7 +380,10 @@ class HeadlessDriver:
         runtime: Any,
         task: BenchmarkTask,
         transcript: TaskTranscript,
+        *,
+        stall_seconds: float | None = None,
     ) -> None:
+        stall_after = self.stall_seconds if stall_seconds is None else stall_seconds
         deadline = time.monotonic() + task.timeout_seconds
         last_signature = ""
         last_change = time.monotonic()
@@ -430,7 +437,7 @@ class HeadlessDriver:
                     f"{[m.status.value for m in missions]} executions "
                     f"{[e.phase.value for e in executions]}"
                 )
-            if now - last_change > self.stall_seconds:
+            if now - last_change > stall_after:
                 return
             if now > deadline:
                 transcript.timed_out = True
