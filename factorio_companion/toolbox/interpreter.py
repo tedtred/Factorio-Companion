@@ -28,6 +28,7 @@ from .catalog_index import CatalogIndex, Resolution, display_name, tokens
 from .lexicon import NUMBER_WORDS, QUALITY_WORDS
 from .operations import SELF_CONTAINED_TYPES
 from .stock_orders import (
+    STARTER_MALL,
     production_obstacle,
     resolve_stock_order,
     standing_stock_request,
@@ -259,7 +260,9 @@ def _fortify_side(text: str) -> str | None:
     if any(word in text for word in _COMBAT):
         return None
     if not (
-        _WALL_WORD.search(text) or _TURRET_WORD.search(text) or _DEFEND_WORD.search(text)
+        _WALL_WORD.search(text)
+        or _TURRET_WORD.search(text)
+        or _DEFEND_WORD.search(text)
     ):
         return None
     return side.group(1)
@@ -469,11 +472,16 @@ class CatalogReasoner:
                 (match.group("item"), int(match.group("count")))
                 for match in _MALL_ITEM.finditer(text)
             ]
+            if not wanted and re.search(
+                r"\b(?:starter|startup|start-up|basic|first|early)\b", text
+            ):
+                return self._stock(raw, list(STARTER_MALL), index, force, mall=True)
             if not wanted:
                 return _ask(
                     "Which items should the mall keep ready, and how many of "
                     "each? For example 'a mall that keeps 50 yellow belts and 50 "
-                    "inserters ready'."
+                    "inserters ready'. Or say 'set up a starter mall' for belts, "
+                    "underground belts, inserters and assemblers."
                 )
             return self._stock(
                 raw,
@@ -645,9 +653,7 @@ class CatalogReasoner:
             "are low on power."
         )
 
-    def _research(
-        self, raw: str, phrase: str, force: str
-    ) -> ReasonerDecision | None:
+    def _research(self, raw: str, phrase: str, force: str) -> ReasonerDecision | None:
         """A 'research oil processing' order, when it names one technology."""
 
         try:
@@ -673,9 +679,7 @@ class CatalogReasoner:
             return _reply(f"{shown.capitalize()} is already researched.")
         missing = index.missing_research(name)
         triggered = [
-            value
-            for value in missing
-            if index.technologies[value].research_trigger
+            value for value in missing if index.technologies[value].research_trigger
         ]
         steps = f"That takes {_listing(missing)}." if len(missing) > 1 else ""
         if triggered:
@@ -951,7 +955,7 @@ class CatalogReasoner:
     def _stock(
         self,
         raw: str,
-        wanted: list[tuple[str, int]],
+        wanted: list[tuple[str, int]] | list[tuple[str, int, float]],
         index: CatalogIndex,
         force: str,
         *,
@@ -966,7 +970,12 @@ class CatalogReasoner:
                 title=raw[:64],
                 confidence=0.9,
                 stock_targets=tuple(
-                    {"item": item.strip(), "count": count} for item, count in wanted
+                    {
+                        "item": str(entry[0]).strip(),
+                        "count": entry[1],
+                        **({"rate": entry[2]} if len(entry) > 2 else {}),
+                    }
+                    for entry in wanted
                 ),
                 stock_mall=mall,
                 stock_robots=robots,

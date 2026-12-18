@@ -84,7 +84,9 @@ def robot_index() -> CatalogIndex:
     return CatalogIndex(catalog, INDEX.technologies.values())
 
 
-def keep(items, *, mall=False, robots=False, supply=None, index=None) -> ReasonerDecision:
+def keep(
+    items, *, mall=False, robots=False, supply=None, index=None
+) -> ReasonerDecision:
     return resolve_stock_order(
         ReasonerDecision(
             "keep_stocked",
@@ -167,8 +169,31 @@ class StockOrderTests(unittest.TestCase):
         self.assertIn("no robots", decision.reply)
         self.assertIn("no passive provider chests", decision.reply)
 
+    def test_a_starter_mall_is_the_building_basics_at_small_rates(self):
+        decision = decide("Set up a starter mall")
+
+        self.assertEqual(decision.mission_kind, "stock_campaign")
+        self.assertEqual(
+            [
+                (value["item"], value["count"], value["rate"])
+                for value in decision.stock_targets
+            ],
+            [
+                ("transport-belt", 200, 4.0),
+                ("underground-belt", 20, 1.0),
+                ("inserter", 30, 2.0),
+                ("assembling-machine-1", 10, 0.5),
+            ],
+        )
+        self.assertEqual(decision.operations, ())
+
+    def test_a_mall_without_items_still_asks(self):
+        self.assertEqual(decide("Set up a mall").intent, "ask_clarifying_question")
+
     def test_plain_belts_in_a_mall_mean_the_basic_belt(self):
-        decision = decide("Set up a bot mall that keeps 50 belts and 50 inserters ready")
+        decision = decide(
+            "Set up a bot mall that keeps 50 belts and 50 inserters ready"
+        )
 
         self.assertEqual(
             [value["item"] for value in decision.stock_targets],

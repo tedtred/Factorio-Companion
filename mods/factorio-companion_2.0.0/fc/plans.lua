@@ -512,6 +512,26 @@ mission_api.plan_allows_natural_clearance = function(plan, proposal)
   )
 end
 
+-- True when the plan's mission holds an active grant that allows gathering.
+mission_api.plan_grants_gathering = function(plan)
+  if plan == nil then
+    return false
+  end
+  local state = ensure_storage()
+  local mission_id = trim(plan.mission_id)
+  local mission = state.missions[mission_id]
+  local grant = state.mission_grants[mission_id]
+  if mission == nil or grant == nil or grant.status ~= "active" or
+    grant.envelope_hash ~= mission_api.envelope_hash(mission) or
+    trim(plan.mission_envelope_hash) ~= grant.envelope_hash then
+    return false
+  end
+  return mission_api.value_in_list(
+    (mission.envelope or {}).allowed_actions,
+    "gathering"
+  )
+end
+
 mission_api.natural_clearance_matches = function(clearance, entity)
   if entity == nil or not entity.valid or
     entity.force == nil or entity.force.name ~= "neutral" or

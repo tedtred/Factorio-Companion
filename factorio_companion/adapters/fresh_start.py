@@ -1214,11 +1214,11 @@ def _plan_radius(plan: PlanRevision, center: Position) -> int:
 # nothing makes. It covers a first science line or a first mall.
 STARTER_KIT = {
     "transport-belt": 400,
-    "underground-belt": 30,
+    "underground-belt": 80,
     "inserter": 30,
     "long-handed-inserter": 10,
     "iron-chest": 4,
-    "small-electric-pole": 40,
+    "small-electric-pole": 100,
     "assembling-machine-1": 8,
     "wooden-chest": 6,
 }

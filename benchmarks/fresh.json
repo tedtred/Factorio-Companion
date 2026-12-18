@@ -297,6 +297,31 @@
       ],
       "checks": [],
       "timeout_seconds": 1800
+    },
+    {
+      "id": "fresh.mall-after-start",
+      "family": "fresh-start",
+      "pack": "base",
+      "world": "fresh",
+      "request": "Set up a starter mall",
+      "expect": [
+        "done_verified"
+      ],
+      "checks": [
+        {
+          "kind": "mission_status",
+          "status": "completed"
+        },
+        {
+          "kind": "entity_delta",
+          "type": "assembling-machine",
+          "min": 4
+        }
+      ],
+      "timeout_seconds": 3000,
+      "before": [
+        "Start a base for me"
+      ]
     }
   ]
 }

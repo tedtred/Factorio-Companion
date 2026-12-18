@@ -397,5 +397,70 @@ class FreshStartTest(unittest.TestCase):
         self.assertEqual(mission.status, MissionStatus.DRAFTED)
 
 
+class StockLineInputFitTest(unittest.TestCase):
+    """A stock line is slowed to its inputs; a rate line keeps its rate."""
+
+    @staticmethod
+    def _planner(minimum_supply_count: int, calls: list[float]):
+        from types import SimpleNamespace
+
+        from factorio_companion.capabilities.solid_assembly import (
+            SolidAssemblyCapabilityPlanner,
+        )
+        from factorio_companion.planning.types import MissingInputError
+
+        def compiler(goal):
+            calls.append(goal.target_rate)
+            if goal.target_rate > 9:
+                raise MissingInputError(
+                    {"iron-plate": 2.5},
+                    {
+                        "iron-plate": {
+                            "required": 40.0,
+                            "declared": 60.0,
+                            "usable": 37.5,
+                            "missing": 2.5,
+                        }
+                    },
+                )
+            return "plan"
+
+        stage = SimpleNamespace(
+            verification={"minimum_supply_count": minimum_supply_count}
+        )
+        planner = SimpleNamespace(stage=stage, _goal_compiler=compiler)
+        return lambda goal, rate: (
+            SolidAssemblyCapabilityPlanner._compile_within_inputs(planner, goal, rate)
+        )
+
+    @staticmethod
+    def _goal(rate: float):
+        from factorio_companion.domain.gameplay import GoalSpec
+
+        return GoalSpec(
+            id="g",
+            text="",
+            title="",
+            player_index=1,
+            force="player",
+            surface="nauvis",
+            target_item="inserter",
+            target_rate=rate,
+        )
+
+    def test_stock_line_is_slowed_to_fit(self) -> None:
+        calls: list[float] = []
+        plan, rate = self._planner(50, calls)(self._goal(10.0), 10.0)
+        self.assertEqual(plan, "plan")
+        self.assertEqual(calls, [10.0, 8.9])
+        self.assertEqual(rate, 8.9)
+
+    def test_rate_line_reports_the_shortfall(self) -> None:
+        from factorio_companion.planning.types import MissingInputError
+
+        with self.assertRaises(MissingInputError):
+            self._planner(0, [])(self._goal(10.0), 10.0)
+
+
 if __name__ == "__main__":
     unittest.main()

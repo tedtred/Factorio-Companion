@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 from factorio_companion.models import BridgeEvent, BuildIntent, WorldSnapshot
@@ -35,6 +35,17 @@ MAXIMUM_RATE = 30.0
 FILL_MINUTES = 10.0
 # A level below twice the minimum rate is reached in about this many minutes.
 SMALL_FILL_MINUTES = 2.0
+
+# "Set up a starter mall": the building basics a young base runs out of
+# first, as (item, level to keep, items per minute). The rates are small on
+# purpose. A base fresh from its start makes about 60 iron plates a minute,
+# and these four lines together draw about 43 of them.
+STARTER_MALL = (
+    ("transport-belt", 200, 4.0),
+    ("underground-belt", 20, 1.0),
+    ("inserter", 30, 2.0),
+    ("assembling-machine-1", 10, 0.5),
+)
 
 
 _STANDING_ORDER = re.compile(
@@ -72,9 +83,13 @@ class StockTarget:
     have: int
     # The chest the line leaves its product in; empty for the usual one.
     output_chest: str = ""
+    # Items per minute when the order names one; otherwise from the level.
+    asked_rate: float = 0.0
 
     @property
     def rate(self) -> float:
+        if self.asked_rate > 0:
+            return min(MAXIMUM_RATE, self.asked_rate)
         return stock_rate(self.count)
 
     def to_dict(self) -> dict[str, Any]:
@@ -202,7 +217,13 @@ def resolve_stock_order(
         if name in seen:
             continue
         seen.add(name)
-        targets.append(StockTarget(name, count, int(supply.get(name, 0))))
+        try:
+            asked_rate = max(0.0, float(raw.get("rate", 0) or 0))
+        except (TypeError, ValueError):
+            asked_rate = 0.0
+        targets.append(
+            StockTarget(name, count, int(supply.get(name, 0)), asked_rate=asked_rate)
+        )
 
     build = [
         target
@@ -276,10 +297,7 @@ def resolve_stock_order(
         )
         if providers:
             provider = providers[0]
-            build = [
-                StockTarget(target.item, target.count, target.have, provider)
-                for target in build
-            ]
+            build = [replace(target, output_chest=provider) for target in build]
         robots = sorted(
             display_name(entity.item or entity.name) + "s"
             for entity in index.catalog.entities.values()

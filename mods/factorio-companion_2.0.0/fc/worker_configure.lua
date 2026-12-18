@@ -140,6 +140,71 @@ mission_api.validate_input_source = function(surface, force, action)
   return true, nil
 end
 
+-- Names what stands on a blocked egress tile, so the player can clear it.
+mission_api.egress_blocker_text = function(surface, position)
+  local names = {}
+  local seen = {}
+  for _, entity in ipairs(surface.find_entities_filtered({
+    area = {
+      {position.x - 0.49, position.y - 0.49},
+      {position.x + 0.49, position.y + 0.49}
+    }
+  })) do
+    if entity.valid and entity.type ~= "character" and
+      entity.type ~= "resource" and not seen[entity.name] then
+      seen[entity.name] = true
+      table.insert(names, entity.name)
+    end
+  end
+  if #names == 0 then
+    return " at " .. position.x .. "," .. position.y
+  end
+  return " by " .. table.concat(names, ", ") ..
+    " at " .. position.x .. "," .. position.y
+end
+
+-- A chest's way out is two tiles the approved plan names. Trees and rocks
+-- standing on them are mined when the mission's grant allows gathering.
+mission_api.clear_natural_egress = function(worker, surface, plan, action)
+  if not mission_api.plan_grants_gathering(plan) then
+    return 0
+  end
+  local inventory = worker.get_main_inventory()
+  if inventory == nil or not inventory.valid then
+    return 0
+  end
+  local cleared = 0
+  for _, raw in ipairs({
+    action.egress_inserter_position,
+    action.egress_belt_position
+  }) do
+    local position = table_to_position(raw)
+    if position ~= nil and
+      distance(worker.position, position) <= WORKER_REACH_DISTANCE then
+      for _, entity in ipairs(surface.find_entities_filtered({
+        area = {
+          {position.x - 0.49, position.y - 0.49},
+          {position.x + 0.49, position.y + 0.49}
+        },
+        type = {"tree", "simple-entity"},
+        force = "neutral"
+      })) do
+        local ok_mine, mined = pcall(function()
+          return entity.mine({
+            inventory = inventory,
+            force = true,
+            raise_destroyed = true
+          })
+        end)
+        if ok_mine and mined == true then
+          cleared = cleared + 1
+        end
+      end
+    end
+  end
+  return cleared
+end
+
 function validate_input_egress(surface, force, action)
   local source_mode = trim(action.source_mode)
   if source_mode == "local_output_buffer" or
@@ -168,7 +233,8 @@ function validate_input_egress(surface, force, action)
     force = force
   })
   if not ok_inserter then
-    return false, "input endpoint inserter egress is blocked"
+    return false, "input endpoint inserter egress is blocked" ..
+      mission_api.egress_blocker_text(surface, inserter_position)
   end
   local ok_belt = surface.can_place_entity({
     name = "transport-belt",
@@ -177,7 +243,8 @@ function validate_input_egress(surface, force, action)
     force = force
   })
   if not ok_belt then
-    return false, "input endpoint belt egress is blocked"
+    return false, "input endpoint belt egress is blocked" ..
+      mission_api.egress_blocker_text(surface, belt_position)
   end
   local endpoint_position = table_to_position(action.position)
   local offset = ({
@@ -206,7 +273,14 @@ function validate_input_egress(surface, force, action)
   return true, nil
 end
 
-mission_api.worker_register_input = function(worker, surface, force, action, owner_player)
+mission_api.worker_register_input = function(
+  worker,
+  surface,
+  force,
+  action,
+  owner_player,
+  plan
+)
   local position = table_to_position(action.position)
   local item = tostring(action.item or "")
   local rate = tonumber(action.rate_per_minute)
@@ -216,6 +290,7 @@ mission_api.worker_register_input = function(worker, surface, force, action, own
   if distance(worker.position, position) > WORKER_REACH_DISTANCE then
     return false, "worker is too far from the input endpoint"
   end
+  mission_api.clear_natural_egress(worker, surface, plan, action)
   local egress_ok, egress_error =
     validate_input_egress(surface, force, action)
   if not egress_ok then

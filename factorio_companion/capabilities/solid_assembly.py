@@ -51,6 +51,10 @@ from factorio_companion.planning.kernel import ProceduralPlanner
 from factorio_companion.planning.packages import (
     make_work_packages as _make_work_packages,
 )
+from factorio_companion.planning.types import MissingInputError
+
+# A stock line slowed to fit its inputs is still built down to this rate.
+MINIMUM_STOCK_LINE_RATE = 1.0
 
 
 class SolidAssemblyCapabilityPlanner:
@@ -328,7 +332,8 @@ class SolidAssemblyCapabilityPlanner:
                 ),
             },
         )
-        base = self._goal_compiler(goal)
+        base, target_rate = self._compile_within_inputs(goal, target_rate)
+        goal = replace(goal, target_rate=target_rate)
         wanted_chest = str(goal.constraints["output_buffer_entity"])
         if wanted_chest:
             spec = self.catalog.entities.get(wanted_chest)
@@ -368,6 +373,39 @@ class SolidAssemblyCapabilityPlanner:
         )
         self._compiled[sketch.id] = plan
         return plan
+
+    def _compile_within_inputs(
+        self,
+        goal: GoalSpec,
+        target_rate: float,
+    ) -> tuple[PlanRevision, float]:
+        """Compile the line, slowing a stock line to what its inputs can feed.
+
+        A stock line is judged by the level its chest reaches, not by its
+        rate, so on a young base it is better built slower than not at all.
+        A line asked for by rate keeps its rate and reports the shortfall.
+        """
+
+        try:
+            return self._goal_compiler(goal), target_rate
+        except MissingInputError as exc:
+            if int(self.stage.verification.get("minimum_supply_count", 0) or 0) <= 0:
+                raise
+            fit = min(
+                (
+                    values["usable"] / values["required"]
+                    for values in exc.diagnostics.values()
+                    if values["missing"] > 0 and values["required"] > 0
+                ),
+                default=0.0,
+            )
+            slower = math.floor(target_rate * fit * 0.95 * 10) / 10
+            if slower < MINIMUM_STOCK_LINE_RATE:
+                raise
+            return (
+                self._goal_compiler(replace(goal, target_rate=slower)),
+                slower,
+            )
 
     def _item_source_requirements(
         self,

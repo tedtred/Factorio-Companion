@@ -626,8 +626,15 @@ function bridge_work_package_step(payload)
       package.status = "waiting_supply"
       record.status = "waiting_supply"
       task.status = "working"
+      local wanted = {}
+      for _, name in ipairs(sorted_keys(needed_items)) do
+        if #wanted < 4 then
+          table.insert(wanted, tostring(needed_items[name]) .. " " .. name)
+        end
+      end
       task.progress_note = package.id ..
-        " found no required items at the selected depot"
+        " found no required items at the selected depot (still needs " ..
+        table.concat(wanted, ", ") .. ")"
       return work_package_response(
         task,
         package,
@@ -997,7 +1004,8 @@ function bridge_work_package_step(payload)
       surface,
       force,
       action_payload,
-      task.owner_player or task.target_player
+      task.owner_player or task.target_player,
+      ensure_storage().plans[tostring(task.plan_id or "")]
     )
   elseif action_type == "register_fluid" then
     ok_action, action_message = mission_api.worker_register_fluid(

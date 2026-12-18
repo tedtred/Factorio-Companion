@@ -812,6 +812,13 @@ class LuaStaticTests(unittest.TestCase):
             "if proposal == true and mission_id ~= \"\" and grant == nil then",
             CONTROL,
         )
+        # A chest's way out is cleared only under an active gathering grant.
+        self.assertIn("mission_api.clear_natural_egress = function(", CONTROL)
+        self.assertIn(
+            "if not mission_api.plan_grants_gathering(plan) then",
+            CONTROL,
+        )
+        self.assertIn('"input endpoint belt egress is blocked" ..', CONTROL)
         # The worker mines only what the granted plan lists, within reach.
         self.assertIn("function worker_clear_planned_natural(", CONTROL)
         self.assertIn(
