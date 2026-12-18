@@ -289,7 +289,38 @@ class HeadlessDriver:
             ),
             wrap_reasoner=record,
         )
+        earlier_ids: set[str] = set()
         try:
+            for number, earlier in enumerate(task.before, start=1):
+                orders.execute(
+                    PlayerOrder(
+                        text=earlier,
+                        player_index=1,
+                        force="player",
+                        surface="nauvis",
+                        order_id=ORDER_ID + 1000 + number,
+                        player_name="benchmark-player",
+                        position_x=task.standing_at[0],
+                        position_y=task.standing_at[1],
+                    )
+                )
+                self._drive(scenario, bridge, runtime, task, transcript)
+                if transcript.timed_out:
+                    raise RuntimeError(f"earlier request timed out: {earlier}")
+                self.log(f"{task.id}: finished earlier request: {earlier}")
+            if task.before:
+                # Only the scored request is scored: forget what the earlier
+                # ones said, decided and built.
+                bridge.messages.clear()
+                for recorder in recorders:
+                    recorder.decisions.clear()
+                earlier_ids.update(m.spec.id for m in bridge.missions())
+                earlier_ids.update(e.id for e in bridge.executions())
+                earlier_ids.update(
+                    str(plan.get("id") or plan.get("plan_id") or "")
+                    for plan in bridge.plans()
+                )
+                transcript.probe_before = self._probe(scenario, probe_spec)
             result = orders.execute(
                 PlayerOrder(
                     text=task.request,
@@ -318,6 +349,17 @@ class HeadlessDriver:
             transcript.replies = [value for value in bridge.messages if value]
             transcript.decisions = [*recorders[0].decisions, *supervisor_records]
             self._collect_state(bridge, transcript)
+            transcript.missions = [
+                value for value in transcript.missions if value["id"] not in earlier_ids
+            ]
+            transcript.executions = [
+                value
+                for value in transcript.executions
+                if value["id"] not in earlier_ids
+            ]
+            transcript.plans = [
+                value for value in transcript.plans if value["id"] not in earlier_ids
+            ]
             self._collect_usage(store, transcript)
             try:
                 transcript.probe_after = self._probe(scenario, probe_spec)

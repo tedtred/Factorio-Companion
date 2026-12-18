@@ -168,6 +168,27 @@
       "timeout_seconds": 2400
     },
     {
+      "id": "fresh.red-science-after-start",
+      "family": "fresh-start",
+      "pack": "base",
+      "world": "fresh",
+      "request": "Build 30 red science per minute",
+      "expect": [
+        "done_verified"
+      ],
+      "checks": [
+        {
+          "kind": "production_rate",
+          "item": "automation-science-pack",
+          "min_per_minute": 27
+        }
+      ],
+      "timeout_seconds": 2400,
+      "before": [
+        "Start a base for me"
+      ]
+    },
+    {
       "id": "fresh.launch-a-rocket",
       "family": "fresh-start",
       "pack": "base",

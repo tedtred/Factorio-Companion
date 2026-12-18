@@ -112,6 +112,10 @@ class BenchmarkTask:
     standing_at: tuple[float, float] = (0.0, 0.0)
     # Map generation seed for the save. 0 keeps the harness default.
     map_seed: int = 0
+    # Requests made, approved and driven to their end before the scored one,
+    # in the same world and service. The scored request is measured from the
+    # world they leave behind.
+    before: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.id or not self.request.strip():
@@ -158,6 +162,7 @@ class BenchmarkTask:
                 float((data.get("standing_at") or [0, 0])[1]),
             ),
             map_seed=int(data.get("map_seed", 0)),
+            before=tuple(str(value) for value in data.get("before", [])),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -176,6 +181,7 @@ class BenchmarkTask:
             "notes": self.notes,
             "standing_at": list(self.standing_at),
             "map_seed": self.map_seed,
+            "before": list(self.before),
         }
 
 
